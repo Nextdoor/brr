@@ -39,11 +39,13 @@ jobs:
           cache: npm
           cache-dependency-path: docs/package-lock.json
 
-      - name: Set Pages base path
-        run: echo "DOCS_BASE=/" >> "$GITHUB_ENV"
-
+      # VitePress base path. Defaults to "/" (site served at a domain root);
+      # set the DOCS_BASE repository variable (e.g. "/brr/") when the site is
+      # served as a project page under a sub-path.
       - name: Build docs
         working-directory: docs
+        env:
+          DOCS_BASE: ${{ vars.DOCS_BASE || '/' }}
         run: |
           npm ci
           npm run docs:build
