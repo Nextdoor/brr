@@ -78,6 +78,30 @@ jobs:
                       --app-version "$VERSION" \
                       --destination "$RUNNER_TEMP/chart"
 
+            # Lint renders the checkout, whose appVersion is a placeholder;
+            # check the image the packaged archive actually renders.
+            - name: Check packaged image
+              env:
+                  VERSION: ${{ steps.version.outputs.version }}
+              run: |
+                  set -euo pipefail
+                  chart="$RUNNER_TEMP/chart/brr-$VERSION.tgz"
+                  render() {
+                      helm template t "$chart" --show-only templates/statefulset.yaml \
+                          --set shards=1 \
+                          --set config.storage.manifestPath=s3://example/manifests/ \
+                          --set aws.region=us-east-1 "$@" \
+                          | sed -n 's/^ *image: "\(.*\)"$/\1/p'
+                  }
+                  check() {
+                      if [[ "$1" != "$2" ]]; then
+                          echo "::error::packaged chart renders image '$1', expected '$2'"
+                          exit 1
+                      fi
+                  }
+                  check "$(render)" "ghcr.io/nextdoor/brr:$VERSION"
+                  check "$(render --set image.tag=override)" "ghcr.io/nextdoor/brr:override"
+
             - name: Login to GHCR
               if: inputs.push
               env:
@@ -95,3 +119,20 @@ jobs:
                   helm push "$RUNNER_TEMP/chart/brr-$VERSION.tgz" \
                       "oci://ghcr.io/${GITHUB_REPOSITORY_OWNER,,}/charts"
                   echo "::notice::published oci://ghcr.io/${GITHUB_REPOSITORY_OWNER,,}/charts/brr:$VERSION"
+
+            # GHCR creates a new package private, so the first release's push
+            # succeeds while the documented anonymous install fails. Pull with
+            # no credentials to make that loud.
+            - name: Verify anonymous pull
+              if: inputs.push
+              env:
+                  VERSION: ${{ steps.version.outputs.version }}
+              run: |
+                  set -euo pipefail
+                  ref="oci://ghcr.io/${GITHUB_REPOSITORY_OWNER,,}/charts/brr"
+                  export HELM_REGISTRY_CONFIG="$RUNNER_TEMP/empty-registry.json"
+                  echo '{}' > "$HELM_REGISTRY_CONFIG"
+                  if ! helm pull "$ref" --version "$VERSION" --destination "$RUNNER_TEMP/pull"; then
+                      echo "::error::$ref:$VERSION was pushed but cannot be pulled anonymously. A package admin must set the charts/brr package's visibility to public in the org's package settings, then re-run this job."
+                      exit 1
+                  fi

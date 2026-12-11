@@ -25,7 +25,8 @@ Brr ships a Helm chart (`charts/brr/`, published as `oci://ghcr.io/nextdoor/char
 ### Helm Quick Start
 
 ```bash
-helm install brr oci://ghcr.io/nextdoor/charts/brr --version <version> \
+BRR_VERSION=1.2.3  # a published release, without the leading "v"
+helm install brr oci://ghcr.io/nextdoor/charts/brr --version "$BRR_VERSION" \
   --set config.storage.manifestPath=s3://my-bucket/brr/manifests/ \
   --set aws.region=us-east-1 \
   --set shards=3 \
