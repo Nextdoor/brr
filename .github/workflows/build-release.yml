@@ -26,6 +26,20 @@ jobs:
             target: tools
             push: true
 
+    # Publishes charts/brr as oci://ghcr.io/<owner>/charts/brr at the release
+    # version. Waits for the server image so the chart's default image tag
+    # (its appVersion) exists by the time the chart can be pulled.
+    helm-chart:
+        name: Helm Chart
+        needs: [docker]
+        uses: ./.github/workflows/component-helm-chart.yml
+        secrets: inherit
+        permissions:
+            contents: read
+            packages: write
+        with:
+            push: true
+
     # The Spark JARs are attached to the draft by release-drafter.yml, since a
     # published (immutable) release takes no new assets. Fail loudly if the
     # release went out without them, or with JARs from a different commit

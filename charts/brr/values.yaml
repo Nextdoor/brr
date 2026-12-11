@@ -18,10 +18,11 @@ dangerouslyAllowShardCountChange: false
 replicas: 2
 
 image:
-  # -- Container image repository (REQUIRED)
-  repository: ""
-  # -- Container image tag
-  tag: "latest"
+  # -- Container image repository
+  repository: ghcr.io/nextdoor/brr
+  # -- Container image tag. Defaults to the chart's appVersion, which a
+  # published chart sets to its release's version.
+  tag: ""
   # -- Image pull policy
   pullPolicy: IfNotPresent
 

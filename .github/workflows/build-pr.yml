@@ -16,6 +16,7 @@ jobs:
             pull-requests: read
         outputs:
             code: ${{ steps.filter.outputs.code == 'true' || steps.filter.outputs.benchmark-chart == 'true' }}
+            brr-chart: ${{ steps.filter.outputs.brr-chart == 'true' || steps.filter.outputs.helm-chart-workflow == 'true' }}
         steps:
             - uses: dorny/paths-filter@v4
               id: filter
@@ -28,6 +29,12 @@ jobs:
                         - '!**/*.md'
                       benchmark-chart:
                         - 'charts/benchmark/**'
+                      # One pattern per filter: with `every`, a file must
+                      # match all of a filter's patterns.
+                      brr-chart:
+                        - 'charts/brr/**'
+                      helm-chart-workflow:
+                        - '.github/workflows/component-helm-chart.yml'
 
     docker:
         name: Docker
@@ -94,6 +101,20 @@ jobs:
             docker-tag: ${{ needs.docker.outputs.tag }}
             image-artifact: ${{ needs.docker.outputs.image-artifact }}
             tools-image-artifact: ${{ needs.docker-tools.outputs.image-artifact }}
+
+    # Lints and packages the published chart without pushing, so a change
+    # that breaks packaging fails here rather than at release time.
+    helm-chart:
+        name: Helm Chart
+        needs: [changes]
+        if: needs.changes.outputs.brr-chart == 'true'
+        uses: ./.github/workflows/component-helm-chart.yml
+        secrets: inherit
+        permissions:
+            contents: read
+            packages: write
+        with:
+            push: false
 
     performance:
         name: Performance
