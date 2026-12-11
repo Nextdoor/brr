@@ -39,6 +39,8 @@ deployment wrapper charts that consume `charts/brr` as a subchart.
   Patterns should follow conventions established by well-regarded OSS charts
   (Bitnami, Prometheus community, Strimzi) so the chart is familiar on first
   read.
+- Installable from the registry with no image values: the default image is
+  the brr image of the chart's own release.
 - Batteries-included for the brr workload itself: StatefulSets, headless and
   client Services, ConfigMaps, optional NodePort exposure.
 - No observability vendor resources. Dashboards and monitors that describe
@@ -89,8 +91,8 @@ cluster.
 
 **Contract.**
 
-- Depends on `charts/brr` as a subchart. Until the chart is published, the
-  operator vendors it into their own repository. Every brr-workload value
+- Depends on `charts/brr` as a subchart, pinned by version from
+  `oci://ghcr.io/<owner>/charts`. Every brr-workload value
   flows down to that subchart through the `brr:` key in `values.yaml`;
   nothing about pod topology or the server config is re-templated here.
 - Observability resources that describe this cluster, such as dashboards and
@@ -177,15 +179,21 @@ monitor generalizes into the deployment layer's shared chart, not into
   strictly need. This is the price of being redistributable: every
   operator-specific behavior in a wrapper chart must be expressible as an
   override the base chart already understands.
-- The base chart is not yet published to a registry, so wrapper charts
-  consume it by vendoring `charts/brr` into their deployment repository.
-  A base-chart change reaches a deployment only when that repository
-  re-vendors it. A release whose image needs a new chart value has to be
-  rolled out together with the matching vendor refresh. Once the chart is
-  published, vendoring gives way to a registry version pin.
-- A brr release publishes images only. It changes no chart values and moves
-  no git refs in this repository. Each deployment repository pins the image
-  tag it runs and rolls a release out by bumping that pin.
+- The base chart is published only by a brr release, as an OCI artifact at
+  `oci://ghcr.io/<owner>/charts/brr`, with its chart version and appVersion
+  both set to the release's version (tag `v1.2.3` publishes `1.2.3`). The
+  version in `charts/brr/Chart.yaml` is a placeholder and is never
+  published as-is. Merges to main publish no chart, so a base-chart change
+  reaches a deployment only through a release.
+- The chart's default image is `ghcr.io/nextdoor/brr` at the chart's
+  appVersion (a fork publishing its own chart overrides `image.repository`), so chart and image move together: a deployment that pins the
+  chart version runs the image of the same release, and a release whose
+  image needs a new chart value ships both in one step. A deployment may
+  still override `image.tag` to run a different build, at the risk of a
+  chart/image mismatch.
+- A brr release moves no git refs and changes no files in this repository.
+  Each deployment repository pins the chart version it runs and rolls a
+  release out by bumping that pin.
 - A sibling chart that describes the workload cannot see `charts/brr`'s
   values, so whatever it needs from the workload — at minimum the cluster
   fullname — is repeated in the wrapper rather than derived. Helm gives
@@ -201,7 +209,8 @@ monitor generalizes into the deployment layer's shared chart, not into
 | A new brr feature is added that needs a chart-side knob | The knob is added to `charts/brr/values.yaml` with a sensible default and documented inline; wrapper charts override only if they diverge |
 | An operator introduces a new internal annotation key brr pods must carry | The annotation is added to the wrapper chart's `podAnnotations`; the base chart already understands `podAnnotations` |
 | A new brr cluster is needed with its own identity | A new wrapper chart is created in the operator's deployment repository; the base chart is not modified |
-| A brr release is published | Images are pushed; nothing under `charts/` changes. Deployments roll out by bumping their own pinned image tag |
+| A brr release is published | Images are pushed, then `charts/brr` is pushed at the release's version; nothing under `charts/` changes in git. Deployments roll out by bumping their pinned chart version |
+| A change to `charts/brr` merges to main | No chart is published; the change ships with the next release |
 | A wrapper chart or deployment-specific values are proposed for this repository | Wrong repository: they belong in the operator's deployment repository |
 | The base chart needs an operator-only resource (an IAM custom resource, an internal CRD) | Wrong layer — that resource belongs in a wrapper chart's own `templates/`, not in `charts/brr` |
 | The benchmark needs a production-shaped brr cluster | Wrong chart — production-shape testing uses a wrapper chart in a deployment repository, not `charts/benchmark` |

@@ -2,11 +2,20 @@ apiVersion: v2
 name: brr
 description: BRR — a read-only Valkey-compatible cluster serving batch-computed data from S3
 type: application
-version: 0.1.0
-appVersion: "0.1.0"
+# version and appVersion are placeholders, never published: the release
+# workflow packages the chart with both set to the release's version (tag
+# v1.2.3 -> 1.2.3), so the published chart's default image tag is the image
+# that release shipped. Charts that depend on this one from a checkout pin
+# 0.0.0.
+version: 0.0.0
+appVersion: "0.0.0"
 keywords:
   - valkey
   - readonly
   - rocksdb
   - cache
 home: https://github.com/Nextdoor/brr
+# Helm copies sources[0] into the OCI org.opencontainers.image.source
+# annotation, which links the GHCR package to this repository.
+sources:
+  - https://github.com/Nextdoor/brr

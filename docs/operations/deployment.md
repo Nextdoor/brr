@@ -20,18 +20,25 @@ Size your instances so the hot portion of your dataset fits in memory. brr works
 
 ## Kubernetes
 
-Brr ships a Helm chart (`charts/brr/`) that provisions StatefulSets, headless Services, and a cluster entry-point Service. The chart is the recommended way to deploy brr on Kubernetes.
+Brr ships a Helm chart (`charts/brr/`, published as `oci://ghcr.io/nextdoor/charts/brr`) that provisions StatefulSets, headless Services, and a cluster entry-point Service. The chart is the recommended way to deploy brr on Kubernetes.
 
 ### Helm Quick Start
 
 ```bash
-helm install brr ./charts/brr \
+BRR_VERSION=1.2.3  # a published release, without the leading "v"
+helm install brr oci://ghcr.io/nextdoor/charts/brr --version "$BRR_VERSION" \
   --set config.storage.manifestPath=s3://my-bucket/brr/manifests/ \
   --set aws.region=us-east-1 \
   --set shards=3 \
-  --set replicas=2 \
-  --set image.repository="<your-registry>/brr"
+  --set replicas=2
 ```
+
+Each brr release publishes the chart at the release's version (release
+`v1.2.3` is chart version `1.2.3`), and the chart runs the
+`ghcr.io/nextdoor/brr` image of that same release unless `image.repository`
+or `image.tag` override it. Installing from a checkout (`./charts/brr`)
+works too, but set `image.tag` to a published image, since the in-repo
+chart's version is a placeholder.
 
 This creates:
 
