@@ -1,0 +1,52 @@
+[package]
+name = "brr-sstdb-fuzz"
+version = "0.0.0"
+publish = false
+edition = "2021"
+
+[workspace]
+
+[package.metadata]
+cargo-fuzz = true
+
+[dependencies]
+libfuzzer-sys = "0.4"
+# Mirror the workspace's rocksdb line: the harness materializes layers with the
+# same SstFileWriter the tests and production tooling use.
+rocksdb = "0.24"
+tempfile = "3"
+# "time" is needed by the get_path target: opening a store with a live block
+# cache spawns the cache's background core, whose maintenance loop uses
+# `tokio::time::sleep`, which panics without the time driver.
+tokio = { version = "1", features = ["rt", "time"] }
+
+[dependencies.brr-sstdb]
+path = ".."
+
+# `MmapReclaimer`, pinned for the process lifetime by the get_path target so
+# mmap iterations do not each start and tear down a reclaimer thread.
+[dependencies.brr-sstfile]
+path = "../../brr-sstfile"
+
+# `SstBuilder`, the SST-writing helper the sstdb tests use.
+[dependencies.brr-testutil]
+path = "../../brr-testutil"
+
+# Target: positioned SCAN over a real two-layer store — cursor livelock,
+# completeness, and hostile-cursor robustness invariants.
+[[bin]]
+name = "scan_cursor"
+path = "fuzz_targets/scan_cursor.rs"
+test = false
+doc = false
+bench = false
+
+# Target: point lookups (get / multi_get / exists / scan) over a real snapshot
+# store opened *with* a block cache — exercises the cache miss/insert/hit cycle
+# and the store's overhead reservation against a precise value oracle.
+[[bin]]
+name = "get_path"
+path = "fuzz_targets/get_path.rs"
+test = false
+doc = false
+bench = false

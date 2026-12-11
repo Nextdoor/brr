@@ -1,0 +1,29 @@
+name: PR Benchmarks
+
+on:
+    pull_request:
+        types: [labeled, synchronize, reopened]
+
+concurrency:
+    group: ${{ github.workflow }}-${{ github.ref }}
+    cancel-in-progress: true
+
+jobs:
+    performance:
+        name: Performance
+        # The sweep needs NVMe instance storage (BENCH_RUNNER); repos without
+        # it leave BENCHMARKS_ENABLED unset and the label does nothing here.
+        if: vars.BENCHMARKS_ENABLED == 'true' && contains(github.event.pull_request.labels.*.name, 'run-benchmarks')
+        uses: ./.github/workflows/component-performance.yml
+        secrets: inherit
+        with:
+            publish: false
+            run-perf-check: false
+            run-benchmarks: true
+
+    report:
+        name: Report
+        needs: [performance]
+        if: needs.performance.result == 'success' && vars.BENCHMARKS_ENABLED == 'true' && contains(github.event.pull_request.labels.*.name, 'run-benchmarks')
+        uses: ./.github/workflows/component-report.yml
+        secrets: inherit

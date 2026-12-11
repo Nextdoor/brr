@@ -1,0 +1,146 @@
+name: PR
+
+on:
+    pull_request:
+        types: [opened, synchronize, reopened]
+
+concurrency:
+    group: ${{ github.workflow }}-${{ github.ref }}
+    cancel-in-progress: true
+
+jobs:
+    changes:
+        name: Detect Changes
+        runs-on: ubuntu-latest
+        permissions:
+            pull-requests: read
+        outputs:
+            code: ${{ steps.filter.outputs.code == 'true' || steps.filter.outputs.benchmark-chart == 'true' }}
+        steps:
+            - uses: dorny/paths-filter@v4
+              id: filter
+              with:
+                  predicate-quantifier: every
+                  filters: |
+                      code:
+                        - '!charts/**'
+                        - '!docs/**'
+                        - '!**/*.md'
+                      benchmark-chart:
+                        - 'charts/benchmark/**'
+
+    docker:
+        name: Docker
+        needs: [changes]
+        if: needs.changes.outputs.code == 'true'
+        uses: ./.github/workflows/component-docker.yml
+        secrets: inherit
+        permissions:
+            contents: read
+            packages: write
+        with:
+            # PR images go to consumers as an artifact, never to a registry.
+            push: false
+
+    # The tools image (brr-testgen, brr-valkey-loader) builds
+    # in its own call so only the benchmark chart waits on its RocksDB build.
+    docker-tools:
+        name: Docker tools
+        needs: [changes]
+        if: needs.changes.outputs.code == 'true'
+        uses: ./.github/workflows/component-docker.yml
+        secrets: inherit
+        permissions:
+            contents: read
+            packages: write
+        with:
+            target: tools
+            push: false
+
+    unit-tests:
+        name: Unit Tests
+        needs: [changes]
+        if: needs.changes.outputs.code == 'true'
+        uses: ./.github/workflows/component-unit-tests.yml
+        secrets: inherit
+        with:
+            publish: false
+
+    integration-tests:
+        name: Integration Tests
+        needs: [changes, docker]
+        if: needs.changes.outputs.code == 'true'
+        permissions:
+            id-token: write
+            contents: read
+            checks: write
+            packages: read
+        uses: ./.github/workflows/component-integration-tests.yml
+        secrets: inherit
+        with:
+            docker-tag: ${{ needs.docker.outputs.tag }}
+            image-artifact: ${{ needs.docker.outputs.image-artifact }}
+
+    benchmark-chart:
+        name: Benchmark Chart
+        needs: [changes, docker, docker-tools]
+        if: needs.changes.outputs.code == 'true'
+        permissions:
+            contents: read
+            packages: read
+        uses: ./.github/workflows/component-benchmark-chart.yml
+        secrets: inherit
+        with:
+            docker-tag: ${{ needs.docker.outputs.tag }}
+            image-artifact: ${{ needs.docker.outputs.image-artifact }}
+            tools-image-artifact: ${{ needs.docker-tools.outputs.image-artifact }}
+
+    performance:
+        name: Performance
+        needs: [changes]
+        if: needs.changes.outputs.code == 'true'
+        uses: ./.github/workflows/component-performance.yml
+        secrets: inherit
+        with:
+            publish: false
+            run-perf-check: true
+            run-benchmarks: false
+
+    fuzz:
+        name: Fuzz Tests
+        needs: [changes]
+        if: needs.changes.outputs.code == 'true'
+        uses: ./.github/workflows/component-fuzz.yml
+        secrets: inherit
+        with:
+            duration: 30
+
+    miri:
+        name: Miri
+        needs: [changes]
+        if: needs.changes.outputs.code == 'true'
+        uses: ./.github/workflows/component-miri.yml
+        secrets: inherit
+
+    asan:
+        name: ASan Tests
+        needs: [changes]
+        if: needs.changes.outputs.code == 'true'
+        uses: ./.github/workflows/component-asan-tests.yml
+        secrets: inherit
+
+    tsan:
+        name: TSan Tests
+        needs: [changes]
+        if: needs.changes.outputs.code == 'true'
+        uses: ./.github/workflows/component-tsan-tests.yml
+        secrets: inherit
+
+    report:
+        name: Report
+        needs: [changes, unit-tests, integration-tests, benchmark-chart, performance, fuzz, miri, asan, tsan]
+        # A run-benchmarks PR gets its report from benchmark-pr.yml instead,
+        # but only where that workflow actually runs the sweep.
+        if: always() && needs.changes.outputs.code == 'true' && !(vars.BENCHMARKS_ENABLED == 'true' && contains(github.event.pull_request.labels.*.name, 'run-benchmarks'))
+        uses: ./.github/workflows/component-report.yml
+        secrets: inherit

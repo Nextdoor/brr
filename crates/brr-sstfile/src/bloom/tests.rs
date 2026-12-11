@@ -1,0 +1,590 @@
+use super::*;
+use bytes::Bytes;
+use proptest::prelude::*;
+
+/// Build a bloom filter block in the new (RocksDB 8.x+) format.
+fn build_new_format_block(num_lines: u32, num_probes: u8, fill_byte: u8) -> Vec<u8> {
+    let data_len = num_lines as usize * 64;
+    let mut block = vec![fill_byte; data_len];
+    block.push(0xFF); // marker for newer bloom
+    block.push(0x00); // sub_impl = FastLocalBloom
+    block.push(num_probes & 31); // block_and_probes (64-byte blocks = top 3 bits 0)
+    block.push(0x00); // reserved
+    block.push(0x00); // reserved
+    block
+}
+
+/// Build a bloom filter block in the legacy format.
+fn build_legacy_format_block(num_lines: u32, num_probes: u8, fill_byte: u8) -> Vec<u8> {
+    build_legacy_format_block_with_line_bytes(num_lines, 64, num_probes, fill_byte)
+}
+
+fn build_legacy_format_block_with_line_bytes(
+    num_lines: u32,
+    line_bytes: usize,
+    num_probes: u8,
+    fill_byte: u8,
+) -> Vec<u8> {
+    let data_len = num_lines as usize * line_bytes;
+    let mut block = vec![fill_byte; data_len];
+    block.push(num_probes);
+    block.extend_from_slice(&num_lines.to_le_bytes());
+    block
+}
+
+fn legacy_insert_key(
+    data: &mut [u8],
+    num_lines: u32,
+    log2_cache_line_bytes: u8,
+    key: &[u8],
+    num_probes: u8,
+) {
+    let mut h = legacy_bloom_hash(key);
+    let delta = h.rotate_right(17);
+    let line_bytes = 1usize << log2_cache_line_bytes;
+    let line_idx = (h % num_lines) as usize;
+    let line_start = line_idx * line_bytes;
+    let log2_cache_line_bits = log2_cache_line_bytes as u32 + 3;
+    let line = &mut data[line_start..line_start + line_bytes];
+
+    for _ in 0..num_probes {
+        let bit_pos = h & ((1u32 << log2_cache_line_bits) - 1);
+        let byte_idx = (bit_pos / 8) as usize;
+        let bit_mask = 1u8 << (bit_pos % 8);
+        line[byte_idx] |= bit_mask;
+        h = h.wrapping_add(delta);
+    }
+}
+
+#[test]
+fn test_parse_new_format() {
+    let block = build_new_format_block(4, 7, 0);
+    let filter = BloomFilter::from_block(Bytes::from(block)).unwrap();
+    assert_eq!(filter.num_lines, 4);
+    assert_eq!(filter.num_probes, 7);
+    assert_eq!(filter.data.len(), 256);
+}
+
+#[test]
+fn test_parse_legacy_format() {
+    let block = build_legacy_format_block(4, 6, 0);
+    let filter = BloomFilter::from_block(Bytes::from(block)).unwrap();
+    assert_eq!(filter.num_lines, 4);
+    assert_eq!(filter.num_probes, 6);
+    assert_eq!(filter.data.len(), 256);
+}
+
+#[test]
+fn test_parse_legacy_format_with_non_native_cache_line_size() {
+    let block = build_legacy_format_block_with_line_bytes(8, 32, 6, 0);
+    let filter = BloomFilter::from_block(Bytes::from(block)).unwrap();
+    assert_eq!(filter.num_lines, 8);
+    assert_eq!(filter.num_probes, 6);
+    assert_eq!(filter.data.len(), 256);
+}
+
+#[test]
+fn test_parse_legacy_format_rejects_non_power_of_two_cache_line_size() {
+    let block = build_legacy_format_block_with_line_bytes(3, 48, 6, 0);
+    let err = match BloomFilter::from_block(Bytes::from(block)) {
+        Ok(_) => panic!("non power-of-two cache line size should be rejected"),
+        Err(err) => err,
+    };
+    assert!(
+        matches!(err, Error::Format(ref message) if message.contains("not a power of two")),
+        "unexpected error: {err:?}"
+    );
+}
+
+#[test]
+fn test_legacy_filter_matches_inserted_key() {
+    let mut block = build_legacy_format_block(4, 6, 0);
+    let data_len = block.len() - METADATA_LEN;
+    legacy_insert_key(&mut block[..data_len], 4, 6, b"legacy-key", 6);
+    let filter = BloomFilter::from_block(Bytes::from(block)).unwrap();
+    assert!(filter.may_contain(b"legacy-key"));
+    assert!(!filter.may_contain(b"different-key"));
+}
+
+#[test]
+fn test_legacy_filter_matches_inserted_key_with_non_native_cache_line_size() {
+    let mut block = build_legacy_format_block_with_line_bytes(8, 32, 5, 0);
+    let data_len = block.len() - METADATA_LEN;
+    legacy_insert_key(&mut block[..data_len], 8, 5, b"legacy-32-byte-line", 5);
+    let filter = BloomFilter::from_block(Bytes::from(block)).unwrap();
+    assert!(filter.may_contain(b"legacy-32-byte-line"));
+    assert!(!filter.may_contain(b"different-key"));
+}
+
+#[test]
+fn test_parse_too_short() {
+    assert!(BloomFilter::from_block(Bytes::from(vec![0; 3])).is_err());
+}
+
+#[test]
+fn test_parse_new_format_bad_sub_impl() {
+    let mut block = build_new_format_block(1, 7, 0);
+    block[64 + 1] = 0x01; // invalid sub_impl
+    assert!(BloomFilter::from_block(Bytes::from(block)).is_err());
+}
+
+#[test]
+fn test_parse_new_format_bad_probes() {
+    // num_probes = 0 is reserved
+    let block = build_new_format_block(1, 0, 0);
+    assert!(BloomFilter::from_block(Bytes::from(block)).is_err());
+}
+
+#[test]
+fn test_parse_rejects_unknown_format_marker() {
+    let mut block = build_new_format_block(1, 7, 0);
+    block[64] = 0;
+    let err = match BloomFilter::from_block(Bytes::from(block)) {
+        Ok(_) => panic!("unknown format marker should be rejected"),
+        Err(err) => err,
+    };
+    assert!(
+        matches!(err, Error::Format(ref message) if message.contains("format marker")),
+        "unexpected error: {err:?}"
+    );
+}
+
+#[test]
+fn test_parse_new_format_rejects_non_64_byte_block_size() {
+    let mut block = build_new_format_block(1, 7, 0);
+    block[64 + 2] = (1 << 5) | 7;
+    let err = match BloomFilter::from_block(Bytes::from(block)) {
+        Ok(_) => panic!("unsupported bloom block size should be rejected"),
+        Err(err) => err,
+    };
+    assert!(
+        matches!(err, Error::Format(ref message) if message.contains("block size")),
+        "unexpected error: {err:?}"
+    );
+}
+
+#[test]
+fn test_parse_new_format_rejects_unaligned_data_region() {
+    let mut block = vec![0u8; 63];
+    block.push(0xFF);
+    block.push(0x00);
+    block.push(7);
+    block.push(0x00);
+    block.push(0x00);
+    let err = match BloomFilter::from_block(Bytes::from(block)) {
+        Ok(_) => panic!("unaligned bloom payload should be rejected"),
+        Err(err) => err,
+    };
+    assert!(
+        matches!(err, Error::Format(ref message) if message.contains("cache lines")),
+        "unexpected error: {err:?}"
+    );
+}
+
+#[test]
+fn test_parse_new_format_rejects_reserved_bytes() {
+    let mut block = build_new_format_block(1, 7, 0);
+    block[64 + 3] = 1;
+    let err = match BloomFilter::from_block(Bytes::from(block)) {
+        Ok(_) => panic!("non-zero reserved bytes should be rejected"),
+        Err(err) => err,
+    };
+    assert!(
+        matches!(err, Error::Format(ref message) if message.contains("reserved")),
+        "unexpected error: {err:?}"
+    );
+}
+
+#[test]
+fn test_parse_legacy_data_length_mismatch() {
+    // Claim 2 lines but provide 96 bytes of data, which implies a
+    // non-power-of-two 48-byte cache line size and should be rejected.
+    let mut block = vec![0u8; 96];
+    block.push(6); // num_probes
+    block.extend_from_slice(&2u32.to_le_bytes()); // num_lines = 2
+    assert!(BloomFilter::from_block(Bytes::from(block)).is_err());
+}
+
+#[test]
+#[cfg_attr(miri, ignore = "exercises the xxph3 C shim")]
+fn test_all_zeros_filter_rejects_everything() {
+    let block = build_new_format_block(4, 7, 0x00);
+    let filter = BloomFilter::from_block(Bytes::from(block)).unwrap();
+    assert!(!filter.may_contain(b"any_key"));
+    assert!(!filter.may_contain(b"another_key"));
+    assert!(!filter.may_contain(b""));
+}
+
+#[test]
+#[cfg_attr(miri, ignore = "exercises the xxph3 C shim")]
+fn test_all_ones_filter_accepts_everything() {
+    let block = build_new_format_block(4, 7, 0xFF);
+    let filter = BloomFilter::from_block(Bytes::from(block)).unwrap();
+    assert!(filter.may_contain(b"any_key"));
+    assert!(filter.may_contain(b"another_key"));
+    assert!(filter.may_contain(b""));
+}
+
+#[test]
+fn test_fastrange32() {
+    assert_eq!(fastrange32(0, 100), 0);
+    assert_eq!(fastrange32(u32::MAX, 100), 99);
+    // Midpoint should be ~50
+    let mid = fastrange32(u32::MAX / 2, 100);
+    assert!((49..=50).contains(&mid));
+}
+
+#[test]
+#[cfg_attr(miri, ignore = "exercises the xxph3 C shim")]
+fn test_partitioned_routing() {
+    // Create partitions with all-ones filters (accept everything)
+    let filter_accept =
+        BloomFilter::from_block(Bytes::from(build_new_format_block(1, 7, 0xFF))).unwrap();
+    // Create a partition with all-zeros filter (reject everything)
+    let filter_reject =
+        BloomFilter::from_block(Bytes::from(build_new_format_block(1, 7, 0x00))).unwrap();
+
+    let bloom = SstBloomFilter::partitioned(vec![
+        (
+            b"key_b".to_vec(),
+            PartitionBloomFilter::Parsed(filter_reject.clone()),
+        ),
+        (
+            b"key_d".to_vec(),
+            PartitionBloomFilter::Parsed(filter_accept.clone()),
+        ),
+        (
+            b"key_f".to_vec(),
+            PartitionBloomFilter::Parsed(filter_reject.clone()),
+        ),
+    ]);
+
+    // "key_a" < "key_b" → routes to partition 0 (reject)
+    assert!(!bloom.may_contain(b"key_a"));
+    // "key_b" == "key_b" → routes to partition 0 (reject)
+    assert!(!bloom.may_contain(b"key_b"));
+    // "key_c" < "key_d" → routes to partition 1 (accept)
+    assert!(bloom.may_contain(b"key_c"));
+    // "key_d" → routes to partition 1 (accept)
+    assert!(bloom.may_contain(b"key_d"));
+    // "key_e" < "key_f" → routes to partition 2 (reject)
+    assert!(!bloom.may_contain(b"key_e"));
+    // "key_z" > all separators → check last partition, matching RocksDB.
+    assert!(!bloom.may_contain(b"key_z"));
+}
+
+#[test]
+#[cfg_attr(miri, ignore = "exercises the xxph3 C shim")]
+fn test_partitioned_routing_uses_last_partition_beyond_all_separators() {
+    let filter_reject =
+        BloomFilter::from_block(Bytes::from(build_new_format_block(1, 7, 0x00))).unwrap();
+    let filter_accept =
+        BloomFilter::from_block(Bytes::from(build_new_format_block(1, 7, 0xFF))).unwrap();
+
+    let bloom = SstBloomFilter::partitioned(vec![
+        (
+            b"key_b".to_vec(),
+            PartitionBloomFilter::Parsed(filter_reject),
+        ),
+        (
+            b"key_d".to_vec(),
+            PartitionBloomFilter::Parsed(filter_accept),
+        ),
+    ]);
+
+    assert!(bloom.may_contain(b"key_z"));
+}
+
+#[test]
+fn test_empty_partitioned_filter() {
+    let bloom = SstBloomFilter::partitioned(vec![]);
+    // Empty partitioned filter is permissive
+    assert!(bloom.may_contain(b"anything"));
+}
+
+#[test]
+#[cfg_attr(miri, ignore = "exercises the xxph3 C shim")]
+fn test_full_wrapper_dispatch_and_heap_size() {
+    let filter = BloomFilter::from_block(Bytes::from(build_new_format_block(2, 7, 0xFF))).unwrap();
+    let raw_size = filter.data.len();
+    let bloom = SstBloomFilter::full(filter);
+
+    assert!(bloom.may_contain(b"any_key"));
+    assert_eq!(bloom.heap_size(), raw_size);
+}
+
+#[test]
+fn test_partitioned_heap_size_includes_separators() {
+    let filter_a =
+        BloomFilter::from_block(Bytes::from(build_new_format_block(1, 7, 0xFF))).unwrap();
+    let filter_b =
+        BloomFilter::from_block(Bytes::from(build_new_format_block(2, 7, 0x00))).unwrap();
+    let expected = b"key_b".len()
+        + filter_a.data.len()
+        + b"key_d".len()
+        + filter_b.data.len()
+        + 2 * std::mem::size_of::<u64>()
+        + b"key_".len();
+
+    let bloom = SstBloomFilter::partitioned(vec![
+        (b"key_b".to_vec(), PartitionBloomFilter::Parsed(filter_a)),
+        (b"key_d".to_vec(), PartitionBloomFilter::Parsed(filter_b)),
+    ]);
+
+    assert_eq!(bloom.heap_size(), expected);
+}
+
+#[test]
+fn test_rocksdb_compatible_short_block_is_always_false() {
+    let compat = BloomFilter::from_block_rocksdb_compatible(Bytes::from_static(b"1234")).unwrap();
+    match compat {
+        CompatBloomFilter::AlwaysFalse(reason) => {
+            assert!(reason.contains("too short for metadata"));
+        }
+        _ => panic!("short bloom block should become always-false"),
+    }
+}
+
+#[test]
+fn test_rocksdb_compatible_new_format_invalid_probes_is_always_true() {
+    let compat =
+        BloomFilter::from_block_rocksdb_compatible(Bytes::from(build_new_format_block(1, 0, 0xff)))
+            .unwrap();
+    match compat {
+        CompatBloomFilter::AlwaysTrue(reason) => {
+            assert!(reason.contains("num_probes"));
+        }
+        _ => panic!("invalid new-format probe count should become always-true"),
+    }
+}
+
+#[test]
+fn test_rocksdb_compatible_new_format_unsupported_sub_impl_is_always_true() {
+    let mut block = build_new_format_block(1, 7, 0xff);
+    block[64 + 1] = 0x01;
+    let compat = BloomFilter::from_block_rocksdb_compatible(Bytes::from(block)).unwrap();
+    match compat {
+        CompatBloomFilter::AlwaysTrue(reason) => {
+            assert!(reason.contains("sub_impl/block size"));
+        }
+        _ => panic!("unsupported new-format sub-impl should become always-true"),
+    }
+}
+
+#[test]
+fn test_rocksdb_compatible_new_format_non_64_block_size_is_always_true() {
+    let mut block = build_new_format_block(1, 7, 0xff);
+    block[64 + 2] = (1 << 5) | 7;
+    let compat = BloomFilter::from_block_rocksdb_compatible(Bytes::from(block)).unwrap();
+    match compat {
+        CompatBloomFilter::AlwaysTrue(reason) => {
+            assert!(reason.contains("sub_impl/block size"));
+        }
+        _ => panic!("non-64 new-format block size should become always-true"),
+    }
+}
+
+#[test]
+fn test_rocksdb_compatible_legacy_geometry_mismatch_is_always_true() {
+    let mut block = build_legacy_format_block(2, 6, 0xff);
+    let len = block.len();
+    block[len - 4..].copy_from_slice(&3_u32.to_le_bytes());
+    let compat = BloomFilter::from_block_rocksdb_compatible(Bytes::from(block)).unwrap();
+    match compat {
+        CompatBloomFilter::AlwaysTrue(reason) => {
+            assert!(reason.contains("legacy bloom geometry"));
+        }
+        _ => panic!("legacy geometry mismatch should become always-true"),
+    }
+}
+
+#[test]
+fn test_rocksdb_compatible_legacy_non_power_of_two_line_size_is_always_true() {
+    let block = build_legacy_format_block_with_line_bytes(3, 48, 6, 0xff);
+    let compat = BloomFilter::from_block_rocksdb_compatible(Bytes::from(block)).unwrap();
+    match compat {
+        CompatBloomFilter::AlwaysTrue(reason) => {
+            assert!(reason.contains("cache line size"));
+        }
+        _ => panic!("legacy non-power-of-two line size should become always-true"),
+    }
+}
+
+#[test]
+fn test_rocksdb_compatible_unknown_negative_marker_is_always_true() {
+    let mut block = vec![0u8; 64];
+    block.push(0xfd);
+    block.extend_from_slice(&1_u32.to_le_bytes());
+    let compat = BloomFilter::from_block_rocksdb_compatible(Bytes::from(block)).unwrap();
+    match compat {
+        CompatBloomFilter::AlwaysTrue(reason) => {
+            assert!(reason.contains("future-safe bloom format marker"));
+        }
+        _ => panic!("unknown negative marker should become always-true"),
+    }
+}
+
+#[test]
+fn test_rocksdb_compatible_ribbon_marker_is_rejected() {
+    let mut block = vec![0u8; 64];
+    block.push(0xfe);
+    block.extend_from_slice(&1_u32.to_le_bytes());
+    let err = match BloomFilter::from_block_rocksdb_compatible(Bytes::from(block)) {
+        Ok(_) => panic!("Ribbon marker should be rejected"),
+        Err(err) => err,
+    };
+    assert!(
+        matches!(err, Error::Format(ref message) if message.contains("Ribbon filters not supported")),
+        "unexpected error: {err:?}"
+    );
+}
+
+#[test]
+fn test_wrapper_always_true_and_false_have_zero_heap_and_expected_semantics() {
+    let always_true = SstBloomFilter::always_true();
+    let always_false = SstBloomFilter::always_false();
+
+    assert_eq!(always_true.heap_size(), 0);
+    assert_eq!(always_false.heap_size(), 0);
+    assert!(always_true.may_contain(b"any-key"));
+    assert!(!always_false.may_contain(b"any-key"));
+}
+
+#[test]
+#[cfg_attr(miri, ignore = "exercises the xxph3 C shim")]
+fn test_partitioned_wrapper_supports_per_partition_compat_fallbacks() {
+    let filter_accept =
+        BloomFilter::from_block(Bytes::from(build_new_format_block(1, 7, 0xFF))).unwrap();
+    let bloom = SstBloomFilter::partitioned(vec![
+        (b"key_b".to_vec(), PartitionBloomFilter::AlwaysFalse),
+        (
+            b"key_d".to_vec(),
+            PartitionBloomFilter::Parsed(filter_accept),
+        ),
+        (b"key_f".to_vec(), PartitionBloomFilter::AlwaysTrue),
+    ]);
+
+    assert!(!bloom.may_contain(b"key_a"));
+    assert!(bloom.may_contain(b"key_c"));
+    assert!(bloom.may_contain(b"key_e"));
+}
+
+/// Compare the selected partition itself, not just the final Bloom decision:
+/// two permissive filters could otherwise hide an incorrect routing boundary.
+fn assert_partition_routing(separators: &[Vec<u8>], queries: &[Vec<u8>]) {
+    let filter = PartitionedBloomFilter::new(
+        separators
+            .iter()
+            .enumerate()
+            .map(|(i, key)| {
+                (
+                    key.clone(),
+                    if i % 2 == 0 {
+                        PartitionBloomFilter::AlwaysFalse
+                    } else {
+                        PartitionBloomFilter::AlwaysTrue
+                    },
+                )
+            })
+            .collect(),
+    );
+    let wrapper = SstBloomFilter(SstBloomFilterInner::Partitioned(filter.clone()));
+    for key in queries {
+        let expected = (!separators.is_empty()).then(|| {
+            separators
+                .partition_point(|sep| sep.as_slice() < key.as_slice())
+                .min(separators.len() - 1)
+        });
+        assert_eq!(filter.partition_index(key), expected, "query={key:?}");
+        assert_eq!(
+            wrapper.may_contain(key),
+            expected.is_none_or(|i| i % 2 == 1)
+        );
+    }
+}
+
+#[test]
+fn test_partition_prefix_boundaries_and_ties() {
+    // Zero padding must not make a shorter binary key equal to an extension.
+    // Include duplicate separators and ties that require bytes after the u64.
+    let separators = [
+        b"".as_slice(),
+        b"\0",
+        b"\0\0",
+        b"aaaaaaaa0",
+        b"aaaaaaaa0",
+        b"aaaaaaaa2",
+        b"aaaaaaaa2\0",
+        b"aaaaaaaa2\0\0",
+        b"aaaaaaab",
+        b"\xff",
+    ]
+    .into_iter()
+    .map(<[u8]>::to_vec)
+    .collect::<Vec<_>>();
+    let mut queries = separators.clone();
+    for separator in &separators {
+        for len in 0..separator.len() {
+            queries.push(separator[..len].to_vec());
+        }
+        for suffix in [0, 1, 255] {
+            let mut key = separator.clone();
+            key.push(suffix);
+            queries.push(key);
+        }
+    }
+    queries.push(b"aaaaaaaa1".to_vec());
+    queries.push(b"aaaaaaaa3".to_vec());
+    assert_partition_routing(&separators, &queries);
+
+    // Repeat the same binary boundaries after a long common prefix, and
+    // classify keys shorter than or diverging within that prefix.
+    let prefix = b"customer:features:";
+    let prepend = |key: &[u8]| [prefix.as_slice(), key].concat();
+    let prefixed = separators
+        .iter()
+        .map(|key| prepend(key))
+        .collect::<Vec<_>>();
+    let mut prefixed_queries = queries.iter().map(|key| prepend(key)).collect::<Vec<_>>();
+    prefixed_queries.extend([
+        b"".to_vec(),
+        b"customer:".to_vec(),
+        b"customer:featurer:z".to_vec(),
+        b"customer:featuret:".to_vec(),
+    ]);
+    assert_partition_routing(&prefixed, &prefixed_queries);
+    assert_partition_routing(&[], &queries);
+    assert_partition_routing(&[b"single".to_vec()], &queries);
+    assert_partition_routing(&vec![b"identical".to_vec(); 8], &queries);
+}
+
+proptest! {
+    #![proptest_config(ProptestConfig {
+        // Interpreting the nested generators is expensive; keep native coverage broad.
+        cases: if cfg!(miri) { 8 } else { 256 },
+        // Miri isolation forbids the filesystem access used for regression seeds.
+        #[cfg(miri)]
+        failure_persistence: None,
+        ..ProptestConfig::default()
+    })]
+
+    #[test]
+    fn partition_prefix_routing_matches_bytewise_search(
+        prefix in proptest::collection::vec(any::<u8>(), 0..40),
+        suffixes in proptest::collection::vec(
+            proptest::collection::vec(any::<u8>(), 0..40), 0..96),
+        probes in proptest::collection::vec(
+            proptest::collection::vec(any::<u8>(), 0..48), 1..48),
+    ) {
+        let mut separators: Vec<Vec<u8>> = suffixes
+            .iter()
+            .map(|suffix| [prefix.as_slice(), suffix].concat())
+            .collect();
+        separators.sort();
+        let mut queries = probes.clone();
+        queries.extend(probes.iter().map(|probe| [prefix.as_slice(), probe].concat()));
+        queries.extend(separators.iter().cloned());
+        queries.extend((0..=prefix.len()).map(|len| prefix[..len].to_vec()));
+        assert_partition_routing(&separators, &queries);
+    }
+}

@@ -1,0 +1,18 @@
+[package]
+name = "brr-metrics"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "Metrics initialization and pre-resolved handles for BRR"
+
+[dependencies]
+metrics.workspace = true
+metrics-exporter-prometheus.workspace = true
+metrics-exporter-dogstatsd.workspace = true
+metrics-util.workspace = true
+quanta.workspace = true
+thread_local.workspace = true
+
+[lints]
+workspace = true

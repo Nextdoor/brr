@@ -1,0 +1,111 @@
+# CI values for the benchmark chart.
+# Designed for Kind clusters: local images, small resources, no node selectors.
+# Usage: helm install benchmark charts/benchmark/ -f values.ci.yaml
+
+brr:
+  fullnameOverride: benchmark-brr
+
+  image:
+    repository: brr
+    tag: test
+    pullPolicy: Never
+
+  shards: 1
+  replicas: 1
+
+  config:
+    storage:
+      manifestPath: "s3://brr-benchmark/latest/"
+      dataDir: "/data/brr"
+      pollIntervalSecs: 5
+
+  aws:
+    region: "us-east-1"
+    endpoint: "http://benchmark-minio:9000"
+    accessKeyId: "minioadmin"
+    secretAccessKey: "minioadmin"
+
+  extraEnv:
+    - name: AWS_ALLOW_HTTP
+      value: "true"
+    - name: AWS_EC2_METADATA_DISABLED
+      value: "true"
+
+  # Kind pods carry no topology.kubernetes.io/zone label; the downward-API
+  # fieldRef would fail container creation.
+  topologyZone:
+    enabled: false
+
+  pdb:
+    create: false
+  resources:
+    requests:
+      cpu: "500m"
+      memory: "512Mi"
+    limits:
+      memory: "512Mi"
+
+valkey:
+  enabled: true
+  image:
+    repository: valkey/valkey
+    tag: "9"
+    pullPolicy: Never
+  resources:
+    requests:
+      memory: "256Mi"
+    limits:
+      memory: "512Mi"
+  args:
+    - "--maxmemory"
+    - "256mb"
+    - "--save"
+    - ""
+    - "--appendonly"
+    - "no"
+
+benchmarkPod:
+  enabled: false
+
+setupJob:
+  enabled: true
+  backoffLimit: 3
+  image:
+    repository: brr-tools
+    tag: test
+    pullPolicy: Never
+  numKeys: 1000
+  keyspace: bench
+  valueFormat: ycsb
+  seed: 42
+  s3Bucket: brr-benchmark
+  resources:
+    requests:
+      cpu: "500m"
+      memory: "512Mi"
+    limits:
+      memory: "1Gi"
+
+azAffinity:
+  enabled: false
+
+minio:
+  enabled: true
+  fullnameOverride: benchmark-minio
+  mode: standalone
+  replicas: 1
+  persistence:
+    enabled: false
+  rootUser: minioadmin
+  rootPassword: minioadmin
+  resources:
+    requests:
+      memory: 256Mi
+  service:
+    type: ClusterIP
+  image:
+    repository: minio
+    tag: test
+    pullPolicy: Never
+  consoleService:
+    type: ClusterIP

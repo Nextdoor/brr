@@ -1,0 +1,4 @@
+{
+  "description": "Multi-version SST with internal-key index separators (rocksdb.index.key.is.user.key = 0); brr must reject it at open",
+  "entries": {}
+}

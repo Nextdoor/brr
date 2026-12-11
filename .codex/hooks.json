@@ -1,0 +1,17 @@
+{
+  "hooks": {
+    "SessionStart": [
+      {
+        "matcher": "startup|resume",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "bash \"$(git rev-parse --show-toplevel)/.codex/hooks/session_start_direnv.sh\"",
+            "timeout": 600,
+            "statusMessage": "Loading direnv/Nix development environment"
+          }
+        ]
+      }
+    ]
+  }
+}

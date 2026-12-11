@@ -1,0 +1,162 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/brr-metrics",
+    "crates/brr-valkey-loader",
+    "crates/brr-storage",
+    "crates/brr-protocol",
+    "crates/brr-server",
+    "crates/brr-testgen",
+    "crates/brr-integration-tests",
+    "crates/brr-testutil",
+    "crates/brr-sstfile",
+    "crates/brr-sstdb",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+license = "Apache-2.0"
+repository = "https://github.com/nextdoor/brr"
+
+[workspace.dependencies]
+# Internal crates
+brr-metrics = { path = "crates/brr-metrics" }
+brr-valkey-loader = { path = "crates/brr-valkey-loader" }
+brr-storage = { path = "crates/brr-storage" }
+brr-protocol = { path = "crates/brr-protocol" }
+brr-testgen = { path = "crates/brr-testgen" }
+brr-testutil = { path = "crates/brr-testutil" }
+brr-sstfile = { path = "crates/brr-sstfile" }
+brr-sstdb = { path = "crates/brr-sstdb" }
+
+# Async runtime
+tokio = { version = "1", features = ["full"] }
+# Completion-based thread-per-core io_uring runtime (replaces monoio). Pure
+# io_uring driver (no `polling` feature), with the bytes IoBuf impls and the
+# zero-copy send (`io_uring` SEND_ZC) surface enabled via the umbrella features.
+compio = { version = "0.19", default-features = false, features = ["runtime", "io-uring", "io", "net", "fs", "time", "bytes", "macros"] }
+
+# HTTP client
+reqwest = { version = "0.12", features = ["stream"] }
+
+# Object store abstraction (replaces AWS SDK)
+# Pinned to arrow-rs-object-store main (past PR #690, "respect range header on
+# retry") for the ranged-retry fix. Released 0.13.2's streaming-GET body retry
+# only re-checks the ETag on resume — not the 206/Content-Range — so when S3
+# ignores the Range header it accepts a full-object 200 and duplicates bytes,
+# corrupting fanout range downloads. Revert to a crates.io release once one
+# ships after 0.13.2.
+object_store = { git = "https://github.com/apache/arrow-rs-object-store", rev = "b05890317a2e8b3c4ac5a401483ed8e7eb672ec0", features = ["aws", "http"] }
+
+# Storage
+rocksdb = { version = "0.24" }
+
+# Bounded channels
+flume = "0.11"
+
+# CRC algorithms (used for Valkey cluster slot computation)
+crc = "3"
+
+# Concurrent cache (W-TinyLFU eviction)
+moka = { version = "0.12", features = ["sync"] }
+
+# Serialization
+serde = { version = "1", features = ["derive"] }
+serde_json = { version = "1", features = ["raw_value"] }
+toml = "0.8"
+
+# Environment variable expansion in config
+shellexpand = "3"
+
+# Error handling
+thiserror = "1"
+anyhow = "1"
+
+# Lock-free concurrent access
+arc-swap = "1"
+
+# Kubernetes client
+kube = { version = "1", features = ["runtime", "client"] }
+k8s-openapi = { version = "0.25", features = ["v1_32"] }
+
+# Async traits
+async-trait = "0.1"
+
+# Logging/tracing
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter", "json"] }
+
+# Metrics
+metrics = "0.24"
+metrics-exporter-prometheus = { version = "0.16", default-features = false }
+metrics-exporter-dogstatsd = "0.9"
+metrics-util = "0.19"
+quanta = "0.12"
+
+# Networking
+bytes = "1"
+hyper = { version = "1", features = ["server", "http1"] }
+hyper-util = { version = "0.1", features = ["tokio"] }
+http-body-util = "0.1"
+socket2 = "0.6"
+
+# Cryptography
+sha2 = "0.10"
+hex = "0.4"
+
+# URL parsing
+url = "2"
+
+# System calls (nice, ioprio)
+libc = "0.2"
+
+# Safe syscall wrappers (CPU affinity, scheduling priority, page size,
+# file locking, fadvise)
+rustix = { version = "1", features = ["fs", "param", "process", "thread"] }
+
+# Allocator
+tikv-jemallocator = { version = "0.7", features = ["unprefixed_malloc_on_supported_platforms", "profiling"] }
+
+# Profiling
+pprof = { version = "0.15", default-features = false, features = ["prost-codec", "frame-pointer"] }
+# `symbolize` makes pprof_util resolve symbols using the original absolute
+# addresses captured by jemalloc, before they're rewritten to file-relative
+# offsets in the protobuf. Without it, the dumped profile has only raw offsets
+# that no tool (or in-process `backtrace::resolve`) can resolve.
+jemalloc_pprof = { version = "0.9", features = ["symbolize"] }
+
+# Thread-per-core sharding
+thread_local = "1"
+
+# Testing
+tempfile = "3"
+iai-callgrind = "0.16"
+
+[profile.release]
+lto = "fat"
+codegen-units = 1
+panic = "abort"
+debug = 1  # Line tables only — needed for pprof file:line attribution
+
+# Benchmarks inherit release settings but need symbols for callgrind
+[profile.bench]
+strip = false
+debug = 1  # Line tables only — enough for callgrind source attribution
+
+[workspace.lints.rust]
+unsafe_code = "warn"
+
+[workspace.lints.clippy]
+# Default warn-by-default groups (correctness, suspicious, complexity, perf, style)
+all = { level = "warn", priority = -1 }
+# Cherry-picked pedantic lints (don't enable the whole group)
+cloned_instead_of_copied = "warn"
+explicit_iter_loop = "warn"
+implicit_clone = "warn"
+inefficient_to_string = "warn"
+map_unwrap_or = "warn"
+needless_pass_by_value = "warn"
+redundant_closure_for_method_calls = "warn"
+semicolon_if_nothing_returned = "warn"
+unnested_or_patterns = "warn"

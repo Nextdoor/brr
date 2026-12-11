@@ -1,0 +1,518 @@
+# -- Number of shards. Each shard is a separate StatefulSet.
+# Hash slots are NOT assigned by the chart; the server handles slot ownership.
+# WARNING: Do not change this on a running cluster. Each pod derives its slot
+# ownership from shard_count, so during a rolling update old and new pods will
+# disagree on which shard owns which slots — serving stale or incorrect data.
+# The chart will refuse the change unless dangerouslyAllowShardCountChange=true.
+shards: 3
+
+# -- Set to true to allow changing the shard count on an existing deployment.
+# Only do this after taking the cluster offline or with a coordinated migration
+# plan. During a rolling update, pods with different shard counts will disagree
+# on slot ownership and serve incorrect data.
+# Usage: helm upgrade ... --set dangerouslyAllowShardCountChange=true
+dangerouslyAllowShardCountChange: false
+
+# -- Number of replicas per shard (StatefulSet replica count).
+# Pod ordinal 0 is primary for Valkey cluster protocol; rest are replicas.
+replicas: 2
+
+image:
+  # -- Container image repository (REQUIRED)
+  repository: ""
+  # -- Container image tag
+  tag: "latest"
+  # -- Image pull policy
+  pullPolicy: IfNotPresent
+
+# -- Image pull secrets for private registries
+imagePullSecrets: []
+
+# -- Override the chart name
+nameOverride: ""
+# -- Override the full release name
+fullnameOverride: ""
+
+# Brr server configuration — these map to the TOML config file.
+# Most values are omitted so the server's built-in defaults apply.
+# Only set values here when you need a K8s-specific override.
+config:
+  # -- Number of fixed slot groups used by both topology ownership and
+  # manifest validation. Must match producer output. When omitted, the
+  # server default applies.
+  # numSlotGroups: 64
+
+  # -- Cluster DNS suffix appended to the FQDN that brr advertises in
+  # CLUSTER SLOTS / SHARDS / NODES (e.g. `brr-shard-0-0.brr-shard-0.<ns>.svc.<clusterDomain>`).
+  # Defaults to "cluster.local" — uncomment and override only when the
+  # cluster's kubelet is configured with a non-default `clusterDomain`. The
+  # kubelet's value MUST match this so in-cluster resolvers and FQDN-based
+  # ACLs (Istio sidecar `egress.hosts`, TLS SAN matching, etc.) agree on
+  # the same name.
+  # clusterDomain: "cluster.local"
+
+  # Storage layer settings — maps to [storage] in the TOML config.
+  storage:
+    # -- S3 path to manifest directory (REQUIRED)
+    # Example: "s3://my-bucket/brr/manifests/"
+    # manifestPath: "s3://my-bucket/brr/manifests/"
+
+    # -- Local data directory for RocksDB files.
+    # Override the server default ("./data") for containers where a
+    # well-known absolute path is needed for volume mounts.
+    dataDir: "/data/brr"
+
+    # -- Path to metadata.json file (defaults to dataDir/metadata.json)
+    # metadataPath: ""
+
+    # -- Manifest poll interval in seconds (server default: 30).
+    # Controls how frequently brr polls for manifests. Decreasing this
+    # allows new manifests to be discovered more quickly at the cost of
+    # more S3 List commands.
+    # pollIntervalSecs: 30
+
+    # -- Maximum concurrent file downloads per keyspace during startup.
+    # Defaults to 32 when omitted.
+    # downloadConcurrency: 32
+
+    # -- Global ceiling on concurrent byte-range fetches across all keyspaces.
+    # Per-keyspace concurrency multiplied by the keyspace count would
+    # otherwise starve every stream below the S3 request timeout under a
+    # large fleet of concurrent reconciliations. Defaults to 256 when omitted.
+    # downloadGlobalRangeConcurrency: 256
+
+    # -- Ceiling on concurrent download verification hashes across all
+    # keyspaces. Hashing is CPU-bound, so this tracks core count rather than
+    # download tuning. Defaults to the pod's effective CPU core count when
+    # omitted (config value 0 = auto).
+    # downloadVerifyConcurrency: 0
+
+    # -- Opt in to one slot-group/file activation at a time during steady state.
+    # Atomic activation remains the default. Startup and initial loads are atomic.
+    # progressiveActivationSteadyState: false
+    # -- Required positive pause in milliseconds when progressive activation is
+    # enabled. Ignored when disabled. Choose through load testing.
+    # activationIntervalSteadyStateMs: 1000
+
+    # -- Maximum concurrent file downloads per keyspace after all discovered
+    # keyspaces finish initial reconciliation. Each file may fetch multiple
+    # byte ranges concurrently, subject to downloadGlobalRangeConcurrency.
+    # Defaults to 4 when omitted.
+    # downloadConcurrencySteadyState: 4
+
+    # -- Optional maximum concurrent byte ranges per file during steady state.
+    # When omitted, inherits the server's download_intra_file_fanout (default
+    # 16). Zero is clamped to 1. The global range ceiling still applies.
+    # With downloadConcurrencySteadyState: 1 and this set to 4, fetches one
+    # file at a time with up to four ranges in parallel.
+    # downloadIntraFileFanoutSteadyState: 4
+
+    # -- Enable the mmap page-cache fast path for buffered reads.
+    # When true and O_DIRECT is not active, reads optimistically serve
+    # page-cache-resident blocks via mmap after checking residence with
+    # mincore. There is a known race between the mincore check and the
+    # memcpy that makes it possible for a major page fault to temporarily
+    # stall the event loop on a disk read. Monitor major page faults when
+    # enabled.
+    # enableMmap: true
+
+    # -- Open SST files with O_DIRECT, bypassing the page cache. All reads
+    # go through io_uring with aligned buffers; downloaded SST files are
+    # evicted from the page cache via posix_fadvise(DONTNEED). Forces
+    # mmap off because mmap requires buffered I/O. Defaults to false.
+    # directIo: true
+
+    # -- Verify per-block SST checksums on every read.
+    # Computing checksums on each block at read time contributes a
+    # significant fraction of CPU and can reduce throughput in CPU-bound
+    # scenarios by ~10%, but is the safest option and generally performant
+    # enough to not be noticed.
+    # verifyChecksums: true
+
+    # -- Load SST bloom filters at open and probe them on point lookups.
+    # When false, stores open without filter blocks (zero bloom memory
+    # overhead) and absent-key lookups pay a data-block read. Worth
+    # disabling only for workloads that query almost exclusively present
+    # keys. Defaults to true.
+    # useBloomFilters: true
+
+    # -- Probe the bloom filter before the in-memory block sources (block
+    # cache, resident mmap) instead of only before the disk read. A bloom
+    # negative then skips the block-cache lookup and the residency-probe
+    # syscall entirely, at the cost of one probe on every lookup; pays off
+    # when a meaningful share of lookups are for absent keys (break-even
+    # around a 15-20% miss rate). YAML boolean; maps to
+    # [storage].bloom_filters_first (equivalent to BRR_BLOOM_FIRST=1). No
+    # effect when useBloomFilters is false. Defaults to false.
+    # bloomFiltersFirst: true
+
+    # -- Storage budget, as a Kubernetes quantity string (e.g. "100Gi").
+    # When set, any manifest whose peak on-disk footprint would exceed
+    # this budget is rejected. Leave unset to skip the check. Size this
+    # to match the backing volume's capacity — brr writes only the
+    # content-addressed store and staging to the data volume, with no
+    # logs or scratch space to reserve headroom for.
+    # storageCapacity: "100Gi"
+
+    # -- Maximum permitted value size, as a plain byte count or a
+    # Kubernetes quantity string (e.g. "5Mi"). Enforced at read time on
+    # every SST entry served; oversize entries fail the request with a
+    # corruption-class error. Defaults to 1 MiB when unset.
+    # maxValueSize: "1Mi"
+
+  # [threading] section. Process-wide CPU layout knobs, resolved before
+  # the Tokio runtime is built. Changes only take effect on the next
+  # process start.
+  threading:
+    # -- Pin one data-plane thread per available CPU and reserve the
+    # last CPU for background work. Equivalent to BRR_PIN_CPUS=1.
+    # Ignored when BRR_NUM_THREADS is set. Defaults to false.
+    # pinCpus: true
+
+  # [reconciler] section.
+  reconciler:
+    # -- Seconds a keyspace's manifest must stay missing before the keyspace
+    # is removed, whether or not it is still being read (server default: 300).
+    # removalGraceSecs: 300
+
+    # -- When more manifests are missing at once than this many keyspaces, or
+    # this percentage of the keyspaces a pod serves (rounded down; the smaller
+    # applies), they wait removalBulkGraceSecs instead. Server defaults: 3,
+    # 5, and 86400 (1 day); the first two match the startup defaults below.
+    # removalBulkMaxKeyspaces: 3
+    # removalBulkMaxPercent: 5
+    # removalBulkGraceSecs: 86400
+
+    # -- A cold pod becomes ready without keyspaces that keep failing to load
+    # for startupFailedLoadWaitSecs, if they are at most this many keyspaces
+    # and at most this percentage of the manifest set (rounded down). Server
+    # defaults: 3, 5, and 120.
+    # startupMaxMissingKeyspaces: 3
+    # startupMaxMissingPercent: 5
+    # startupFailedLoadWaitSecs: 120
+
+    # -- Emergency override for a rollout stuck on keyspaces that cannot load.
+    # A cold pod normally becomes ready only if it is missing at most 3
+    # keyspaces (and at most 5% of them); true lets it become ready without
+    # every keyspace it cannot load, however many. Changing it restarts no
+    # pods: stuck pods pick it up at their next start. Set it back to false
+    # once the keyspaces load, or the next rollout can spread the gap.
+    startupIgnoreMissingLimit: false
+
+  # RESP protocol server settings.
+  # Legacy config.redis/config.valkey are accepted; config.server wins per key.
+  # Omit to use server defaults (bind 0.0.0.0:6379, max_connections 10000).
+  # Uncomment individual settings below to override.
+  server:
+    # -- Bind address for RESP protocol (server default: "0.0.0.0:6379")
+    # bind: "0.0.0.0:6379"
+    # -- Maximum concurrent client connections (server default: 10000)
+    # maxConnections: 10000
+    # -- Seconds /startup returns 503 before connections start draining, so
+    # kube-proxy has time to remove the pod from Service endpoints
+    # (server default: 5). Total shutdown wall time is approximately
+    # propagationDelaySecs + drainTimeoutSecs + a few seconds of cleanup;
+    # keep that sum below .Values.terminationGracePeriodSeconds.
+    # propagationDelaySecs: 5
+    # -- Seconds to wait for in-flight requests to complete after stopping
+    # accepts (server default: 30). Aligned with the spec's documented
+    # drain budget.
+    # drainTimeoutSecs: 30
+    # -- Maximum time to wait for a write to complete (seconds)
+    # writeTimeoutSecs: 30
+    # -- Maximum time to wait for a new command after the last read (seconds)
+    # readTimeoutSecs: 300
+    # -- Maximum pipelined commands per write cycle
+    # maxPipelineDepth: 64
+    # -- Maximum per-client response buffer in bytes before flush
+    # clientOutputBufferLimit: 131072
+    # -- Timeout for flushing to a stalled client (seconds)
+    # clientStallTimeoutSecs: 5
+    # -- TCP keepalive interval (seconds)
+    # keepaliveSecs: 300
+    # -- Yield to the executor between 16-command chunks of a resident
+    # pipeline batch once chunkYieldBudget commands have run since the
+    # connection last suspended, so other connections on the thread get a
+    # turn mid-batch. YAML boolean; maps to [server].chunk_yield (the
+    # BRR_CHUNK_YIELD=1 env override does the same). See
+    # docs/development/chunk-yield.md for the A/B results before enabling
+    # (server default: false).
+    # chunkYield: false
+    # -- Commands executed before yielding at the next chunk boundary; only
+    # takes effect when chunkYield is true. Must be positive. Maps to
+    # [server].chunk_yield_budget (server default: 16, one chunk).
+    # chunkYieldBudget: 16
+    # -- compio executor event interval on the io_uring data-plane threads:
+    # task polls per tick before the runtime services I/O completions. Must
+    # be positive; values below 8 have measured as a regression. Maps to
+    # [server].uring_event_interval (server default: compio's 61 when unset).
+    # uringEventInterval: 61
+
+  # HTTP status server settings.
+  # Omit to use server defaults (bind 0.0.0.0:8080).
+  status:
+    # -- Bind address for HTTP status server (server default: "0.0.0.0:8080")
+    # bind: "0.0.0.0:8080"
+
+  # Metrics configuration.
+  metrics:
+    # -- Global tags applied to all metrics (e.g. { brr_cluster_name: "my-cluster" }).
+    # Maps to [metrics.global_tags] in the TOML config.
+    globalTags: {}
+
+    # DogStatsD (Datadog agent) exporter.
+    # When enabled, the pod gets DD_AGENT_HOST from the node's hostIP via
+    # Kubernetes fieldRef, and shellexpand resolves it in the TOML at startup.
+    dogstatsd:
+      # -- Enable the DogStatsD exporter
+      enabled: false
+      # -- Metric name prefix (e.g. "brr")
+      prefix: "brr"
+
+  # -- Arbitrary extra TOML lines appended to the config file.
+  # Use this for options not explicitly templated above.
+  extraToml: ""
+
+# AWS / S3 configuration.
+# Three credential strategies (in order of preference):
+#   1. IRSA (recommended): set serviceAccount.annotations with
+#        eks.amazonaws.com/role-arn: arn:aws:iam::ACCT:role/ROLE
+#   2. Existing Secret: set aws.existingSecret to the Secret name
+#        (must have keys: aws-access-key-id, aws-secret-access-key)
+#   3. Inline credentials (dev/test only): set aws.accessKeyId and aws.secretAccessKey
+aws:
+  # -- AWS region (REQUIRED)
+  # region: "us-east-1"
+
+  # -- Custom S3 endpoint URL (for LocalStack, MinIO, etc.)
+  # endpoint: ""
+  # -- Name of existing Secret containing AWS credentials
+  existingSecret: ""
+
+serviceAccount:
+  # -- Create a ServiceAccount
+  create: true
+  # -- ServiceAccount name (auto-generated if empty)
+  name: ""
+  # -- Additional annotations (e.g., IRSA role-arn)
+  annotations: {}
+
+# Probe configuration
+probes:
+  startup:
+    # -- Initial delay before first startup check
+    initialDelaySeconds: 5
+    # -- Seconds between startup checks
+    periodSeconds: 5
+    # -- Failures before pod restart (5s * 60 = 5 min budget for initial data load)
+    failureThreshold: 60
+  liveness:
+    # -- Initial delay before first liveness check
+    initialDelaySeconds: 10
+    # -- Seconds between liveness checks
+    periodSeconds: 10
+    # -- Failures before pod restart
+    failureThreshold: 3
+  readiness:
+    # -- Initial delay before first readiness check
+    initialDelaySeconds: 5
+    # -- Seconds between readiness checks. Keep this frequent so shutdown
+    # withdrawal is observed quickly after /startup flips to 503.
+    periodSeconds: 1
+    # -- Failures before removal from endpoints
+    failureThreshold: 1
+
+# Suggested starting points: cpu 500m-2 per replica, memory 1-4Gi depending
+# on dataset. BRR auto-sizes its block cache from the cgroup memory limit,
+# reserving at least 512 MiB for runtime overhead and page cache.
+#
+# Set limits.ephemeral-storage when persistence is disabled: the chart uses
+# it to populate the reconciler's storage_capacity budget so brr rejects
+# manifests that would exceed the ephemeral volume the kubelet will enforce.
+resources:
+  requests:
+    cpu: "500m"
+    memory: "1Gi"
+  limits:
+    memory: "2Gi"
+    # ephemeral-storage: "10Gi"
+
+# -- Run pods in the host network namespace, bypassing the pod veth and the
+# CNI FORWARD/policy datapath (nftables/conntrack/ipset per-packet cost). This
+# is an experimental performance lever with sharp edges — enable only with:
+#   * one brr pod per node — every pod binds and advertises <node-ip>:6379, so
+#     two pods on a node collide; set a cross-shard `affinity.podAntiAffinity`
+#     on `kubernetes.io/hostname` selecting `app.kubernetes.io/name: brr`.
+#   * host-level firewalling — Kubernetes NetworkPolicy is NOT enforced for
+#     host-network pods, so the shipped ingress policy no longer protects brr.
+#   * a namespace whose PodSecurity level permits hostNetwork.
+# `dnsPolicy` is forced to ClusterFirstWithHostNet (below) so cluster DNS —
+# headless-service shard discovery and AWS endpoint resolution — still works.
+hostNetwork: false
+# -- Pod DNS policy. Leave empty for the cluster default (ClusterFirst); when
+# hostNetwork is true this defaults to ClusterFirstWithHostNet. Set explicitly
+# only to override.
+dnsPolicy: ""
+# -- Node selector for pod scheduling
+nodeSelector: {}
+# -- Tolerations for pod scheduling
+tolerations: []
+# -- Affinity rules for pod scheduling
+affinity: {}
+# -- Pod topology spread constraints, rendered verbatim into each
+# shard's PodSpec. Each shard is a distinct StatefulSet with labels
+# `app.kubernetes.io/name`, `app.kubernetes.io/instance`, and
+# `brr.dev/shard` — use those in your `labelSelector` (and/or
+# `matchLabelKeys`) to scope the constraint to the pods you want
+# spread.
+topologySpreadConstraints: []
+# -- Annotations added to every pod
+podAnnotations: {}
+# -- Labels added to every pod
+podLabels: {}
+
+# Pod security context
+podSecurityContext:
+  runAsUser: 10000
+  runAsGroup: 10000
+  fsGroup: 10000
+  runAsNonRoot: true
+
+# Container security context
+securityContext:
+  readOnlyRootFilesystem: true
+  allowPrivilegeEscalation: false
+  capabilities:
+    drop:
+      - ALL
+
+# -- Pod terminationGracePeriodSeconds.
+#
+# Must exceed the brr graceful-shutdown budget (propagation_delay_secs +
+# drain_timeout_secs from .Values.config.server, plus a few seconds for
+# coordinator stop and storage close) so the kubelet does not SIGKILL the
+# pod mid-drain. With brr's defaults of 5s propagation + 30s drain, 45s
+# leaves ~10s of cleanup headroom.
+#
+# If you raise the brr drain knobs (e.g. drainTimeoutSecs: 60), bump this
+# in lockstep — otherwise long in-flight requests are still truncated on
+# rolling deploys.
+terminationGracePeriodSeconds: 45
+
+# StatefulSet pod management policy. Affects pod creation, scaling, and
+# deletion (not rolling updates, which the controller always serializes per
+# ordinal).
+#   Parallel (default): launch/terminate all pods in parallel — faster cold
+#     starts (brr's startup probe can take up to 30 min while loading from
+#     S3, so serial startup would double time-to-quorum), and a wedged pod
+#     doesn't block higher ordinals.
+#   OrderedReady: strict reverse-ordinal serialization.
+# Only Parallel honors updateStrategy.maxUnavailable below.
+podManagementPolicy: Parallel
+
+# Rolling update strategy for each shard's StatefulSet. maxUnavailable caps
+# how many replicas of a single shard can be down at once during an upgrade.
+# Requires the MaxUnavailableStatefulSet feature gate (beta in Kubernetes
+# 1.24+, stable in 1.32+) AND podManagementPolicy: Parallel; on older clusters
+# or with OrderedReady it's silently ignored and the controller falls back to
+# one-at-a-time.
+#
+# K8s 1.35.4 cherry-picked kubernetes/kubernetes#137926, which disables the
+# feature gate by default; on those clusters the apiserver silently strips
+# the field. The template omits maxUnavailable when it equals 1 to avoid
+# Argo CD drift — 1 is also the apiserver's fallback when the field is
+# absent, so behavior is identical.
+updateStrategy:
+  # -- Max replicas per shard unavailable during a rollout
+  maxUnavailable: 1
+
+# PodDisruptionBudget (per shard).
+# Falls back to minAvailable=1 if both minAvailable and maxUnavailable are empty.
+pdb:
+  # -- Create a PDB for each shard
+  create: true
+  # -- Minimum available pods (mutually exclusive with maxUnavailable)
+  minAvailable: ""
+  # -- Maximum unavailable pods (mutually exclusive with minAvailable).
+  # One per shard so voluntary evictions (node drift, consolidation) never take
+  # a shard below replicas-1; a replica still loading counts as unavailable.
+  maxUnavailable: 1
+
+# Bootstrap entrypoint for cluster discovery. Clients connect here first,
+# then use CLUSTER SLOTS to discover per-shard headless endpoints.
+# Equivalent to ElastiCache "configuration endpoint".
+service:
+  # -- Create the client service
+  enabled: true
+  # -- Service type.
+  # ClusterIP for in-cluster access (production default).
+  # Use NodePort or LoadBalancer for external access.
+  type: ClusterIP
+  # -- NodePort port number (only used when type is NodePort)
+  nodePort: null
+  # -- Service annotations
+  annotations: {}
+
+# Per-shard NodePort services for external access.
+# Similar to Bitnami's cluster.externalAccess pattern.
+# Disabled by default; enable for Kind/local development.
+shardNodePort:
+  # -- Create per-shard NodePort services
+  enabled: false
+  # -- Base NodePort number.
+  # Each shard needs a unique NodePort because K8s NodePort services share
+  # the host network — shard i gets basePort+i. All pods still listen on
+  # port 6379 internally.
+  basePort: 30379
+  # -- Service annotations
+  annotations: {}
+
+# -- Volume that backs the brr data directory on each shard pod.
+#
+# Two shapes are supported:
+#
+# 1. A PersistentVolumeClaim, rendered into the StatefulSet's
+#    volumeClaimTemplates. Put the PVC spec under `volumeClaimTemplate`:
+#
+#      dataVolume:
+#        volumeClaimTemplate:
+#          spec:
+#            accessModes: [ReadWriteOnce]
+#            storageClassName: fast-ssd
+#            resources:
+#              requests:
+#                storage: 100Gi
+#
+# 2. Any other pod-level volume source (emptyDir, ephemeral, hostPath,
+#    csi, ...). The block is rendered verbatim as a `volumes:` entry
+#    named `data`:
+#
+#      dataVolume:
+#        emptyDir:
+#          sizeLimit: 50Gi
+#
+# The default is an unbounded emptyDir. emptyDir uses the node's ephemeral
+# storage, so on nodes whose ephemeral storage is backed by local NVMe
+# (instance store) it lands on fast storage automatically. Steer pods onto
+# such nodes with `nodeSelector` or `affinity`.
+dataVolume:
+  emptyDir: {}
+
+# -- RUST_LOG value
+logLevel: "warn,brr_server=info,brr_storage=info"
+
+# -- Expose the pod's availability zone to brr via the TOPOLOGY_ZONE env var
+# (surfaced in `INFO` as `availability_zone`). Sourced from the pod label
+# `topology.kubernetes.io/zone` through the downward API, which requires the
+# pod to carry that label (K8s 1.33+ with PodTopologyLabelsAdmission, or
+# otherwise-labeled pods). On clusters where pods lack the label, the fieldRef
+# fails container creation — disable this there.
+topologyZone:
+  enabled: true
+
+# -- Extra environment variables for all containers
+extraEnv: []
+# -- Extra volume mounts for all containers
+extraVolumeMounts: []
+# -- Extra volumes for all pods
+extraVolumes: []

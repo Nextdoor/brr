@@ -1,0 +1,77 @@
+# Prek configuration for BRR
+# https://prek.j178.dev/
+#
+# Each hook's `files` regex scopes it to a specific code domain so unrelated
+# changes (e.g. a chart-only PR) skip the heavyweight checks for other domains.
+# To force every hook to run regardless of scope, use the manual stage with
+# `--all-files` (this is what CI does):
+#
+#     prek run --all-files --hook-stage manual
+#
+# For a normal pre-push gate run, prefer:
+#
+#     prek run --hook-stage pre-push --from-ref origin/main --to-ref HEAD
+
+default_install_hook_types:
+  - pre-commit
+  - pre-push
+
+repos:
+  - repo: local
+    hooks:
+      # ─── Rust ──────────────────────────────────────────────────────────────
+      # Triggered by .rs sources OR Cargo manifests (dependency / workspace
+      # changes still need to be type-checked even if no .rs files moved).
+      - id: no-inline-tests
+        name: No Inline Test Modules
+        language: system
+        entry: scripts/check-inline-tests.sh
+        files: '\.rs$'
+        stages: [pre-commit, manual]
+
+      - id: fmt-check
+        name: Rust Format Check
+        language: system
+        entry: cargo fmt --all --check
+        files: '(\.rs|(^|/)Cargo\.toml|(^|/)Cargo\.lock)$'
+        pass_filenames: false
+        stages: [pre-commit, manual]
+
+      - id: clippy
+        name: Clippy Lint
+        language: system
+        entry: cargo clippy --all-targets --all-features -- -D warnings
+        files: '(\.rs|(^|/)Cargo\.toml|(^|/)Cargo\.lock)$'
+        pass_filenames: false
+        stages: [pre-push, manual]
+
+      - id: test
+        name: Rust Tests
+        language: system
+        entry: cargo test --all-features --workspace
+        files: '(\.rs|(^|/)Cargo\.toml|(^|/)Cargo\.lock)$'
+        pass_filenames: false
+        stages: [pre-push]
+
+      # ─── Scala / Spark producer ────────────────────────────────────────────
+      # Scoped to producer-scala/ so chart, rust, or doc changes don't trigger
+      # sbt.
+      - id: scala-test
+        name: Scala Producer Tests
+        language: system
+        entry: bash -c 'cd producer-scala && sbt test'
+        files: '^producer-scala/.*\.(scala|sbt)$'
+        pass_filenames: false
+        stages: [pre-push, manual]
+
+      # ─── Coverage (CI only) ────────────────────────────────────────────────
+      # Scoped to brr-server and its production-dep tree. Standalone CLIs
+      # (brr-valkey-loader) and test infra (brr-testgen,
+      # brr-testutil) are excluded so coverage reflects the served binary.
+      - id: coverage
+        name: Coverage Check
+        language: system
+        entry: bash -c 'NEXTEST_PROFILE=ci cargo llvm-cov nextest --all-features -p brr-server -p brr-storage -p brr-sstdb -p brr-sstfile -p brr-protocol -p brr-metrics --lcov --output-path lcov.info && ./scripts/coverage-summary.sh lcov.info > coverage-summary.json && jq -e ".total.pct >= 60" coverage-summary.json >/dev/null'
+        files: '(\.rs|(^|/)Cargo\.toml|(^|/)Cargo\.lock)$'
+        pass_filenames: false
+        stages: [manual]

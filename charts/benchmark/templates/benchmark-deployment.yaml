@@ -1,0 +1,159 @@
+{{- if .Values.benchmarkPod.enabled }}
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ include "benchmark.fullname" . }}-bench
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "benchmark.labels" . | nindent 4 }}
+    app.kubernetes.io/component: bench
+    benchmark-role: bench
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      {{- include "benchmark.selectorLabels" . | nindent 6 }}
+      app.kubernetes.io/component: bench
+  template:
+    metadata:
+      labels:
+        {{- include "benchmark.selectorLabels" . | nindent 8 }}
+        app.kubernetes.io/component: bench
+        benchmark-role: bench
+    spec:
+      containers:
+        - name: bench
+          image: "{{ .Values.benchmarkPod.image.repository }}:{{ .Values.benchmarkPod.image.tag | default "latest" }}"
+          imagePullPolicy: {{ .Values.benchmarkPod.image.pullPolicy }}
+          command: ["/bin/bash", "-c"]
+          args:
+            - |
+              trap 'kill %1 2>/dev/null; exit 0' TERM
+
+              # Helper: rotate BRR between v1, v2, and v3 manifests.
+              mkdir -p "$HOME/bin"
+              cat > "$HOME/bin/swap-version" << 'SWAP'
+              #!/bin/bash
+              set -euo pipefail
+              LIVE="$S3_BASE/latest/$KEYSPACE.json"
+              CURRENT=$(aws --endpoint-url "$MINIO_ENDPOINT" s3 cp "$LIVE" - | grep -oP '"version"\s*:\s*"\K[^"]+' | head -1)
+              case "${1:-}" in
+                v1|v2|v3)
+                  TARGET="$1"
+                  ;;
+                "")
+                  case "$CURRENT" in
+                    v1) TARGET=v2 ;;
+                    v2) TARGET=v3 ;;
+                    *) TARGET=v1 ;;
+                  esac
+                  ;;
+                *)
+                  echo "Usage: swap-version [v1|v2|v3]" >&2
+                  exit 2
+                  ;;
+              esac
+              STAGED="$S3_BASE/data/$KEYSPACE/$TARGET/$KEYSPACE.json"
+              echo "Swapping BRR manifest: $CURRENT -> $TARGET"
+              aws --endpoint-url "$MINIO_ENDPOINT" s3 cp "$STAGED" "$LIVE"
+              echo "Done — BRR will pick up $TARGET on its next poll."
+              SWAP
+              chmod +x "$HOME/bin/swap-version"
+              export PATH="$HOME/bin:$PATH"
+
+              cat > ~/.bashrc << 'MOTD'
+              export PATH="$HOME/bin:$PATH"
+              echo ""
+              echo "=== BRR Benchmark Pod ==="
+              echo ""
+              echo "Endpoints:"
+              echo "  BRR:    $BRR_HOST:$BRR_PORT"
+              {{- if .Values.valkey.enabled }}
+              echo "  Valkey: $VALKEY_HOST:$VALKEY_PORT"
+              {{- end }}
+              echo ""
+              echo "Quick test:"
+              echo "  valkey-cli -h \$BRR_HOST -p \$BRR_PORT PING"
+              echo "  valkey-cli -h \$BRR_HOST INFO memory"
+              echo ""
+              echo "Benchmark BRR (random, read-only, 30s):"
+              echo "  memtier_benchmark -s \$BRR_HOST -p \$BRR_PORT \\"
+              echo "    --key-prefix=\"$KEY_PREFIX\" --key-minimum=1 --key-maximum=$((KEY_MAX + 1)) \\"
+              echo "    --key-pattern=R:R --ratio=0:1 \\"
+              echo "    -t 4 -c 4 --pipeline=10 \\"
+              echo "    --test-time 30 --hide-histogram"
+              echo ""
+              {{- if .Values.valkey.enabled }}
+              echo "Benchmark Valkey (random, read-only, 30s):"
+              echo "  memtier_benchmark -s \$VALKEY_HOST -p \$VALKEY_PORT \\"
+              echo "    --key-prefix=\"$KEY_PREFIX\" --key-minimum=1 --key-maximum=$((KEY_MAX + 1)) \\"
+              echo "    --key-pattern=R:R --ratio=0:1 \\"
+              echo "    -t 4 -c 4 --pipeline=10 \\"
+              echo "    --test-time 30 --hide-histogram"
+              echo ""
+              {{- end }}
+              echo "Rotate dataset version (v1 -> v2 -> v3):"
+              echo "  swap-version"
+              echo "  swap-version v3"
+              echo ""
+              echo "Page cache check:"
+              echo "  vmtouch /data/brr/*/serving/*/*.sst"
+              echo ""
+              MOTD
+              sleep infinity & wait
+          env:
+            {{- $totalKeys := .Values.setupJob.numKeys | int }}
+            - name: BRR_HOST
+              value: {{ .Values.brr.fullnameOverride | default "benchmark-brr" }}-shard-0
+            - name: BRR_PORT
+              value: "6379"
+            {{- if .Values.valkey.enabled }}
+            - name: VALKEY_HOST
+              value: {{ include "benchmark.fullname" . }}-valkey
+            - name: VALKEY_PORT
+              value: "6379"
+            {{- end }}
+            - name: KEY_PREFIX
+              value: "{{ .Values.setupJob.keyspace }}:"
+            - name: KEY_MIN
+              value: "0"
+            - name: KEY_MAX
+              value: "{{ sub $totalKeys 1 }}"
+            - name: KEYSPACE
+              value: "{{ .Values.setupJob.keyspace }}"
+            - name: MINIO_ENDPOINT
+              value: "http://{{ .Values.minio.fullnameOverride | default "benchmark-minio" }}:9000"
+            - name: S3_BASE
+              value: "s3://{{ .Values.setupJob.s3Bucket }}"
+            - name: AWS_ACCESS_KEY_ID
+              value: {{ .Values.minio.rootUser | quote }}
+            - name: AWS_SECRET_ACCESS_KEY
+              value: {{ .Values.minio.rootPassword | quote }}
+            - name: AWS_DEFAULT_REGION
+              value: "us-east-1"
+            - name: AWS_REQUEST_CHECKSUM_CALCULATION
+              value: "WHEN_REQUIRED"
+            - name: AWS_RESPONSE_CHECKSUM_VALIDATION
+              value: "WHEN_REQUIRED"
+          resources:
+            {{- toYaml .Values.benchmarkPod.resources | nindent 12 }}
+          volumeMounts:
+            - name: results
+              mountPath: /results
+            - name: tmp
+              mountPath: /tmp
+      terminationGracePeriodSeconds: 3
+      volumes:
+        - name: results
+          emptyDir: {}
+        - name: tmp
+          emptyDir: {}
+      {{- with .Values.benchmarkPod.nodeSelector }}
+      nodeSelector:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.benchmarkPod.tolerations }}
+      tolerations:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+{{- end }}

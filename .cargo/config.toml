@@ -1,0 +1,19 @@
+[alias]
+lint = "clippy --all-targets --all-features -- -D warnings"
+cov = "llvm-cov --all-features --workspace"
+cov-html = "llvm-cov --all-features --workspace --html"
+cov-check = "llvm-cov --all-features --workspace --fail-under-lines 60"
+cov-nextest = "llvm-cov nextest --all-features --workspace"
+
+# Optimize native C/C++ dependencies (RocksDB, zstd, lz4, etc.)
+# -O3: full optimizations including vectorization and loop transforms
+# -DZSTD_STATIC_LINKING_ONLY: use pre-digested ZSTD_DDict for dictionary
+#   decompression instead of re-parsing raw bytes per block (~2.5x faster)
+[env]
+CFLAGS = "-O3"
+CXXFLAGS = "-O3 -DZSTD_STATIC_LINKING_ONLY"
+RUST_BACKTRACE = "1"
+
+# Note: mold linker configuration is handled by Nix shell environment
+# The flake.nix sets up mold when you enter the dev shell
+# This keeps builds working outside the Nix shell

@@ -1,0 +1,500 @@
+name: Performance
+
+on:
+    workflow_call:
+        inputs:
+            publish:
+                description: "Save baselines (main branch)"
+                type: boolean
+                default: false
+            run-perf-check:
+                description: "Run critical-path microbenchmarks"
+                type: boolean
+                default: true
+            run-benchmarks:
+                description: "Run full benchmark sweep (also requires the BENCHMARKS_ENABLED repo variable)"
+                type: boolean
+                default: false
+    workflow_dispatch:
+        inputs:
+            publish:
+                description: "Save baselines"
+                type: boolean
+                default: false
+            run-perf-check:
+                description: "Run critical-path microbenchmarks"
+                type: boolean
+                default: true
+            run-benchmarks:
+                description: "Run full benchmark sweep (also requires the BENCHMARKS_ENABLED repo variable)"
+                type: boolean
+                default: true
+
+env:
+    CARGO_TERM_COLOR: always
+    RUSTFLAGS: -Dwarnings
+    # Used by benchmark jobs for NVMe instance storage
+    DATA_DIR: /mnt/ephemeral/brr-benchmark
+
+jobs:
+    # -------------------------------------------------------------------------
+    # Always-run: instruction-level microbenchmarks
+    # -------------------------------------------------------------------------
+
+    perf-check:
+        name: Critical Path Performance
+        if: inputs.run-perf-check
+        runs-on: ${{ fromJSON(format(vars.CI_RUNNER || '"ubuntu-24.04-arm"', github.run_id)) }}
+        permissions:
+            id-token: write
+            contents: read
+        steps:
+            - uses: actions/checkout@v7
+            - uses: ./.github/actions/setup-nix-env
+
+            - name: Verify valgrind is installed
+              run: |
+                  valgrind --version || { echo "::error::valgrind not found – add it to linuxDeps in flake.nix"; exit 1; }
+
+            - name: Install iai-callgrind-runner
+              run: |
+                  cargo install iai-callgrind-runner --root /tmp/iai-runner
+                  echo "IAI_CALLGRIND_RUNNER=/tmp/iai-runner/bin/iai-callgrind-runner" >> "$GITHUB_ENV"
+
+            - name: Restore baseline from main
+              uses: actions/cache/restore@v6
+              with:
+                  path: target/iai
+                  key: iai-baseline-${{ github.sha }}
+                  restore-keys: iai-baseline-
+
+            - name: Run critical path benchmarks
+              run: |
+                  cargo bench --bench critical_path_ci 2>&1 | tee /tmp/bench-protocol.txt
+                  cargo bench --bench server_handler 2>&1 | tee /tmp/bench-server.txt
+                  cargo bench -p brr-sstfile --bench decode_iai 2>&1 | tee /tmp/bench-decode.txt
+
+            - name: Post benchmark results
+              if: always()
+              run: |
+                  {
+                    echo "## Critical Path Performance"
+                    echo ""
+                    echo "### Protocol benchmarks"
+                    echo '```'
+                    sed 's/\x1b\[[0-9;]*[a-zA-Z]//g' /tmp/bench-protocol.txt \
+                        | grep -E '(::|\bInstructions\b|\bIr\b|L1|RAM|Total|Estimated)' \
+                        || echo "No results"
+                    echo '```'
+                    echo ""
+                    echo "### Server handler benchmarks"
+                    echo '```'
+                    sed 's/\x1b\[[0-9;]*[a-zA-Z]//g' /tmp/bench-server.txt \
+                        | grep -E '(::|\bInstructions\b|\bIr\b|L1|RAM|Total|Estimated)' \
+                        || echo "No results"
+                    echo '```'
+                    echo ""
+                    echo "### Decode benchmarks"
+                    echo '```'
+                    sed 's/\x1b\[[0-9;]*[a-zA-Z]//g' /tmp/bench-decode.txt \
+                        | grep -E '(::|\bInstructions\b|\bIr\b|L1|RAM|Total|Estimated)' \
+                        || echo "No results"
+                    echo '```'
+                  } >> "$GITHUB_STEP_SUMMARY"
+
+            - name: Upload perf results
+              if: always()
+              uses: actions/upload-artifact@v6
+              with:
+                  name: perf-check-results
+                  path: |
+                      /tmp/bench-protocol.txt
+                      /tmp/bench-server.txt
+                      /tmp/bench-decode.txt
+                  retention-days: 90
+
+            - name: Save baseline
+              if: inputs.publish
+              uses: actions/cache/save@v6
+              with:
+                  path: target/iai
+                  key: iai-baseline-${{ github.sha }}
+
+    # -------------------------------------------------------------------------
+    # Conditional: full memtier benchmark sweep (main + labeled PRs)
+    # -------------------------------------------------------------------------
+
+    benchmark-build:
+        name: Build Benchmark Binaries
+        if: inputs.run-benchmarks && vars.BENCHMARKS_ENABLED == 'true'
+        runs-on: ${{ fromJSON(format(vars.CI_RUNNER || '"ubuntu-24.04-arm"', format('{0}-bench-build', github.run_id))) }}
+        permissions:
+            id-token: write
+            contents: read
+        steps:
+            - uses: actions/checkout@v7
+            - uses: ./.github/actions/setup-nix-env
+
+            - name: Build benchmark binaries
+              run: cargo build --release --package brr-server --package brr-testgen
+
+            - name: Package binaries
+              run: |
+                  mkdir -p benchmark-binaries
+                  # Note: brr-server package produces binary named 'brr'
+                  cp target/release/brr benchmark-binaries/
+                  cp target/release/brr-testgen benchmark-binaries/
+
+            - name: Upload binaries
+              uses: actions/upload-artifact@v6
+              with:
+                  name: benchmark-binaries
+                  path: benchmark-binaries/
+                  retention-days: 1
+
+    brr-sweep:
+        name: Disk Sweeps
+        needs: benchmark-build
+        if: inputs.run-benchmarks && vars.BENCHMARKS_ENABLED == 'true'
+        runs-on: ${{ fromJSON(format(vars.BENCH_RUNNER || '"ubuntu-24.04-arm"', format('{0}-bench-brr-sweep', github.run_id))) }}
+        permissions:
+            id-token: write
+            contents: read
+        steps:
+            - uses: actions/checkout@v7
+            - uses: ./.github/actions/setup-nix-env
+
+            - name: Download binaries
+              uses: actions/download-artifact@v7
+              with:
+                  name: benchmark-binaries
+                  path: target/release/
+
+            - name: Make binaries executable
+              run: chmod +x target/release/brr target/release/brr-testgen scripts/*.sh
+
+            - name: Inspect runner environment
+              run: |
+                  TOKEN=$(curl -sX PUT "http://169.254.169.254/latest/api/token" -H "X-aws-ec2-metadata-token-ttl-seconds: 21600" 2>/dev/null) || true
+                  INSTANCE_TYPE=$(curl -sH "X-aws-ec2-metadata-token: $TOKEN" http://169.254.169.254/latest/meta-data/instance-type 2>/dev/null || echo "unknown")
+                  echo "## Runner: BRR Sweep" >> $GITHUB_STEP_SUMMARY
+                  echo '```' >> $GITHUB_STEP_SUMMARY
+                  {
+                      echo "Instance type: $INSTANCE_TYPE"
+                      echo "CPUs: $(nproc)"
+                      free -h | head -2
+                      echo ""
+                      echo "Block devices:"
+                      lsblk -o NAME,SIZE,TYPE,MOUNTPOINT,FSTYPE
+                      echo ""
+                      echo "Key filesystems:"
+                      df -hT / /tmp /mnt/ephemeral 2>/dev/null || true
+                  } | tee -a $GITHUB_STEP_SUMMARY
+                  echo '```' >> $GITHUB_STEP_SUMMARY
+
+            - name: Create data directory on NVMe
+              run: |
+                  sudo rm -rf "$DATA_DIR" "$DATA_DIR-lz4dict"
+                  sudo mkdir -p "$DATA_DIR" "$DATA_DIR-lz4dict"
+                  sudo chown -R runner:runner "$DATA_DIR" "$DATA_DIR-lz4dict"
+
+            - name: Generate disk benchmark data
+              run: |
+                  ./scripts/generate-bench-data.sh \
+                      --data-dir "$DATA_DIR" \
+                      --brr-testgen ./target/release/brr-testgen \
+                      >> "$GITHUB_ENV"
+
+            - name: Run Disk Sweeps
+              env:
+                  BRR_DIRECT_IO: "1"
+              run: |
+                  set -euo pipefail
+
+                  BRR_PID=""
+
+                  start_brr() {
+                      BRR_DIRECT_IO=1 ./target/release/brr serve-in-place "$BENCH_MANIFEST_DIR" \
+                          --bind "127.0.0.1:$BRR_SERVER_PORT" \
+                          > "$DATA_DIR/brr.log" 2>&1 &
+                      BRR_PID=$!
+                      ./scripts/wait-for-brr.sh --url "$BRR_STARTUP_URL" --pid "$BRR_PID" --timeout 30
+                  }
+
+                  stop_brr() {
+                      if [ -n "${BRR_PID:-}" ] && kill -0 "$BRR_PID" 2>/dev/null; then
+                          kill "$BRR_PID" 2>/dev/null || true
+                          wait "$BRR_PID" 2>/dev/null || true
+                      fi
+                      BRR_PID=""
+                  }
+
+                  cleanup() {
+                      stop_brr
+                  }
+
+                  trap cleanup EXIT
+
+                  start_brr
+                  ./scripts/memtier-sweep.sh \
+                      --mode connection \
+                      --scenario disk-connection-sweep \
+                      --host 127.0.0.1 \
+                      --port "$BRR_SERVER_PORT" \
+                      --brr-pid "$BRR_PID" \
+                      --key-maximum "$BENCH_KEYS" \
+                      --pipeline 1 \
+                      --test-time 30 \
+                      --warmup-time 10 \
+                      --expected-disk-read-bytes-per-op 4096 \
+                      --assert-disk-op-ratio-min 0.70 \
+                      --assert-disk-op-ratio-max 1.50 \
+                      --output-dir .
+                  stop_brr
+
+                  start_brr
+                  ./scripts/memtier-sweep.sh \
+                      --mode pipeline \
+                      --scenario disk-pipeline-sweep \
+                      --host 127.0.0.1 \
+                      --port "$BRR_SERVER_PORT" \
+                      --brr-pid "$BRR_PID" \
+                      --key-maximum "$BENCH_KEYS" \
+                      --connection 128 \
+                      --pipelines 1,2,4,8,10,16,32,64 \
+                      --test-time 30 \
+                      --warmup-time 10 \
+                      --expected-disk-read-bytes-per-op 4096 \
+                      --assert-disk-op-ratio-min 0.70 \
+                      --assert-disk-op-ratio-max 1.50 \
+                      --output-dir .
+                  stop_brr
+
+            - name: Display results
+              if: always()
+              run: |
+                  echo "## Disk Sweep Results" >> $GITHUB_STEP_SUMMARY
+                  echo "" >> $GITHUB_STEP_SUMMARY
+                  for file in benchmark-disk-*.json; do
+                      if [ -f "$file" ]; then
+                          case "$file" in
+                              *-raw.json|*-warmup-raw.json)
+                                  continue
+                                  ;;
+                          esac
+                          name=$(basename "$file" .json | sed 's/benchmark-//')
+                          echo "### $name" >> $GITHUB_STEP_SUMMARY
+                          echo '```json' >> $GITHUB_STEP_SUMMARY
+                          jq '.' "$file" >> $GITHUB_STEP_SUMMARY
+                          echo '```' >> $GITHUB_STEP_SUMMARY
+                          echo "" >> $GITHUB_STEP_SUMMARY
+                      fi
+                  done
+
+            - name: Upload results
+              if: always()
+              uses: actions/upload-artifact@v6
+              with:
+                  name: benchmark-disk-sweeps
+                  path: |
+                      benchmark-disk-*.json
+                      !benchmark-disk-*-raw.json
+                      !benchmark-disk-*-warmup-raw.json
+                  if-no-files-found: ignore
+                  retention-days: 90
+
+    bottleneck-hunt:
+        name: Bottleneck Hunt (BRR c128-p10)
+        if: inputs.run-benchmarks && vars.BENCHMARKS_ENABLED == 'true'
+        runs-on: ${{ fromJSON(format(vars.BENCH_RUNNER || '"ubuntu-24.04-arm"', format('{0}-bench-perf', github.run_id))) }}
+        permissions:
+            id-token: write
+            contents: read
+        steps:
+            - uses: actions/checkout@v7
+            - uses: ./.github/actions/setup-nix-env
+
+            - name: Build profiling-aware benchmark binaries
+              run: |
+                  cargo build --release --package brr-server --package brr-testgen \
+                    --features profiling --bin brr --bin brr-pprof-top --bin brr-testgen
+
+            - name: Make binaries executable
+              run: chmod +x target/release/brr target/release/brr-testgen target/release/brr-pprof-top scripts/*.sh
+
+            - name: Install perf
+              run: |
+                  sudo sysctl -w kernel.perf_event_paranoid=-1
+                  sudo sysctl -w kernel.kptr_restrict=0
+
+                  # Create a wrapper that calls perf via nix
+                  sudo tee /usr/local/bin/perf > /dev/null << 'WRAPPER'
+                  #!/bin/bash
+                  exec nix shell nixpkgs#linuxPackages.perf --command perf "$@"
+                  WRAPPER
+                  sudo chmod +x /usr/local/bin/perf
+
+                  echo "Testing perf (first run downloads nix package)..."
+                  perf stat -- sleep 1 2>&1 && echo "perf is working" || echo "WARNING: perf test failed (may work during benchmark)"
+
+            - name: Create data directory on NVMe
+              run: |
+                  sudo rm -rf "$DATA_DIR" "$DATA_DIR-lz4dict"
+                  sudo mkdir -p "$DATA_DIR" "$DATA_DIR-lz4dict"
+                  sudo chown -R runner:runner "$DATA_DIR" "$DATA_DIR-lz4dict"
+
+            - name: Generate disk benchmark data
+              run: |
+                  ./scripts/generate-bench-data.sh \
+                      --data-dir "$DATA_DIR" \
+                      --brr-testgen ./target/release/brr-testgen \
+                      >> "$GITHUB_ENV"
+
+            - name: Run bottleneck hunt
+              env:
+                  BRR_DIRECT_IO: "1"
+              run: |
+                  set -euo pipefail
+
+                  BRR_DIRECT_IO=1 ./target/release/brr serve-in-place "$BENCH_MANIFEST_DIR" \
+                      --bind "127.0.0.1:$BRR_SERVER_PORT" \
+                      > "$DATA_DIR/brr.log" 2>&1 &
+                  BRR_PID=$!
+
+                  cleanup() {
+                      if kill -0 "$BRR_PID" 2>/dev/null; then
+                          kill "$BRR_PID" 2>/dev/null || true
+                          wait "$BRR_PID" 2>/dev/null || true
+                      fi
+                  }
+
+                  trap cleanup EXIT
+
+                  ./scripts/wait-for-brr.sh --url "$BRR_STARTUP_URL" --pid "$BRR_PID" --timeout 30
+
+                  ./scripts/bottleneck-hunt.sh \
+                      --host 127.0.0.1 \
+                      --port "$BRR_SERVER_PORT" \
+                      --status-base-url "http://127.0.0.1:8080" \
+                      --key-maximum "$BENCH_KEYS" \
+                      --connections 128 \
+                      --pipeline 10 \
+                      --test-time 30 \
+                      --warmup-time 10 \
+                      --brr-pid "$BRR_PID" \
+                      --expected-disk-read-bytes-per-op 4096 \
+                      --assert-disk-op-ratio-min 0.70 \
+                      --assert-disk-op-ratio-max 1.50 \
+                      --profile both \
+                      --heap-profile \
+                      --output-dir .
+
+            - name: Display bottleneck hunt summary
+              if: always()
+              run: |
+                  if [ -f benchmark-disk-bottleneck-hunt-c128-p10-hunt-summary.txt ]; then
+                      echo "## Bottleneck Hunt" >> $GITHUB_STEP_SUMMARY
+                      echo '```' >> $GITHUB_STEP_SUMMARY
+                      cat benchmark-disk-bottleneck-hunt-c128-p10-hunt-summary.txt >> $GITHUB_STEP_SUMMARY
+                      echo '```' >> $GITHUB_STEP_SUMMARY
+                  else
+                      echo "## Bottleneck Hunt" >> $GITHUB_STEP_SUMMARY
+                      echo "_bottleneck hunt summary artifact not found_" >> $GITHUB_STEP_SUMMARY
+                  fi
+
+            - name: Generate flamegraph
+              if: always()
+              run: |
+                  if [ -f benchmark-disk-bottleneck-hunt-c128-p10-perf-script.txt ]; then
+                      git clone --depth 1 https://github.com/brendangregg/FlameGraph.git /tmp/FlameGraph 2>/dev/null || true
+                      /tmp/FlameGraph/stackcollapse-perf.pl benchmark-disk-bottleneck-hunt-c128-p10-perf-script.txt > perf-collapsed.txt 2>/dev/null || true
+                      /tmp/FlameGraph/flamegraph.pl perf-collapsed.txt > flamegraph.svg 2>/dev/null || true
+                      if [ -f flamegraph.svg ]; then
+                          echo "## Flamegraph" >> $GITHUB_STEP_SUMMARY
+                          echo "Flamegraph SVG uploaded as artifact (download and open in browser)" >> $GITHUB_STEP_SUMMARY
+                      fi
+                  fi
+
+            - name: Upload bottleneck hunt artifacts
+              if: always()
+              uses: actions/upload-artifact@v6
+              with:
+                  name: bottleneck-hunt-results
+                  path: |
+                      benchmark-disk-bottleneck-hunt-c128-p10.json
+                      benchmark-disk-bottleneck-hunt-c128-p10-hunt-summary.txt
+                      benchmark-disk-bottleneck-hunt-c128-p10-cpu-profile.pb
+                      benchmark-disk-bottleneck-hunt-c128-p10-cpu-profile-top.txt
+                      benchmark-disk-bottleneck-hunt-c128-p10-heap-profile.pb.gz
+                      benchmark-disk-bottleneck-hunt-c128-p10-perf-stat.txt
+                      benchmark-disk-bottleneck-hunt-c128-p10-perf.data
+                      benchmark-disk-bottleneck-hunt-c128-p10-perf-script.txt
+                      benchmark-disk-bottleneck-hunt-c128-p10-perf-report.txt
+                      flamegraph.svg
+                      perf-collapsed.txt
+                  if-no-files-found: ignore
+                  retention-days: 90
+
+    benchmark-summary:
+        name: Benchmark Summary
+        needs: [brr-sweep, bottleneck-hunt]
+        if: always() && inputs.run-benchmarks && vars.BENCHMARKS_ENABLED == 'true'
+        runs-on: ubuntu-latest
+        steps:
+            - name: Download all results
+              uses: actions/download-artifact@v7
+              with:
+                  pattern: benchmark-*
+                  merge-multiple: true
+
+            - name: Generate summary
+              run: |
+                  echo "## Disk Benchmark Results" >> $GITHUB_STEP_SUMMARY
+                  echo "" >> $GITHUB_STEP_SUMMARY
+                  echo "### Connection Sweep (pipeline=1)" >> $GITHUB_STEP_SUMMARY
+                  echo "" >> $GITHUB_STEP_SUMMARY
+                  echo "| Conns | BRR op/s | BRR p99 | BRR p99.9 |" >> $GITHUB_STEP_SUMMARY
+                  echo "|------:|---------:|--------:|----------:|" >> $GITHUB_STEP_SUMMARY
+                  for conns in 1 2 4 8 16 32 64 128 256; do
+                      file="benchmark-disk-connection-sweep-c${conns}-p1.json"
+                      ops="—"
+                      p99="—"
+                      p999="—"
+                      if [ -f "$file" ]; then
+                          ops=$(jq -r '.brr.ops_per_sec | floor' "$file" 2>/dev/null || echo "—")
+                          p99=$(jq -r '.brr.p99_latency_ms' "$file" 2>/dev/null || echo "—")
+                          p999=$(jq -r '.brr.p999_latency_ms' "$file" 2>/dev/null || echo "—")
+                      fi
+                      echo "| $conns | $ops | $p99 | $p999 |" >> $GITHUB_STEP_SUMMARY
+                  done
+                  echo "" >> $GITHUB_STEP_SUMMARY
+                  echo "### Pipeline Sweep (connections=128)" >> $GITHUB_STEP_SUMMARY
+                  echo "" >> $GITHUB_STEP_SUMMARY
+                  echo "| Pipeline | BRR op/s | BRR p99 | BRR p99.9 |" >> $GITHUB_STEP_SUMMARY
+                  echo "|---------:|---------:|--------:|----------:|" >> $GITHUB_STEP_SUMMARY
+                  for pipeline in 1 2 4 8 10 16 32 64; do
+                      file="benchmark-disk-pipeline-sweep-c128-p${pipeline}.json"
+                      ops="—"
+                      p99="—"
+                      p999="—"
+                      if [ -f "$file" ]; then
+                          ops=$(jq -r '.brr.ops_per_sec | floor' "$file" 2>/dev/null || echo "—")
+                          p99=$(jq -r '.brr.p99_latency_ms' "$file" 2>/dev/null || echo "—")
+                          p999=$(jq -r '.brr.p999_latency_ms' "$file" 2>/dev/null || echo "—")
+                      fi
+                      echo "| $pipeline | $ops | $p99 | $p999 |" >> $GITHUB_STEP_SUMMARY
+                  done
+                  echo "" >> $GITHUB_STEP_SUMMARY
+
+            - name: Save baseline
+              if: inputs.publish
+              run: |
+                  mkdir -p baseline
+                  cp benchmark-*.json baseline/ 2>/dev/null || true
+
+            - name: Cache baseline for future PRs
+              if: inputs.publish
+              uses: actions/cache/save@v6
+              with:
+                  path: baseline/
+                  key: sweep-baseline-${{ github.sha }}

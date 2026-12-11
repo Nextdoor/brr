@@ -1,0 +1,152 @@
+#!/bin/bash
+# Coder workspace initialization script for brr
+# This script sets up the development environment with all required dependencies
+
+set -euo pipefail
+
+echo "==> Setting up brr development environment..."
+
+# Detect OS
+OS="$(uname -s)"
+ARCH="$(uname -m)"
+echo "    Detected: $OS ($ARCH)"
+
+# Nix from the Coder base image. Newer base images ship a single-user Nix: the
+# workspace user owns /nix and uses the store directly, without a daemon, and
+# the image's /etc/nix/nix.conf already enables flakes and turns the sandbox
+# off. Running the Determinate installer over that store, or a root nix-daemon
+# on it, would break it. nix may not be on PATH yet (the workspace template
+# adds it only after its pre-agent `direnv export`, and older templates don't
+# add it at all), so take it from the image's default profile.
+IMAGE_NIX_BIN="/nix/var/nix/profiles/default/bin"
+image_nix() {
+    [ "$(id -u)" -ne 0 ] && [ -O /nix ] && [ -w /nix/var/nix/db ] && [ -x "$IMAGE_NIX_BIN/nix" ]
+}
+
+if image_nix; then
+    echo "==> Using the Coder image's single-user Nix (no daemon)"
+    # Put it at the end of PATH for this script and for login and interactive
+    # shells, where direnv's `use flake` needs it, as the Determinate installer
+    # does for its Nix. Like the rest of /etc, this resets when the workspace
+    # restarts, and this script writes it again.
+    # shellcheck disable=SC2016 # expanded by the shells that source it
+    echo 'case ":$PATH:" in *":/nix/var/nix/profiles/default/bin:"*) ;; *) PATH="$PATH:/nix/var/nix/profiles/default/bin" ;; esac' |
+        sudo tee /etc/profile.d/brr-nix.sh > /dev/null
+    . /etc/profile.d/brr-nix.sh
+elif ! command -v nix &> /dev/null; then
+    echo "==> Installing Nix..."
+    # Use --init none for Docker/container environments (no systemd as PID 1)
+    # This prevents automatic daemon setup - we start it manually below
+    curl --proto '=https' --tlsv1.2 -sSf -L https://install.determinate.systems/nix | \
+        sh -s -- install linux \
+        --extra-conf "sandbox = false" \
+        --init none \
+        --no-confirm
+
+    # Source nix in current shell
+    if [ -f /nix/var/nix/profiles/default/etc/profile.d/nix-daemon.sh ]; then
+        . /nix/var/nix/profiles/default/etc/profile.d/nix-daemon.sh
+    fi
+else
+    echo "    Nix already installed"
+fi
+
+# Start nix-daemon if not running (required when using --init none).
+#
+# Gate on the daemon SOCKET, not `pgrep -x nix-daemon`. These workspaces run
+# privileged with hostPID=true (the brr Coder preset enables Docker-in-Docker),
+# so the container shares the node's PID namespace and `pgrep` matches
+# nix-daemon processes belonging to *other* workspaces on the same node. That
+# false match makes us skip starting our own daemon; `nix` then can't reach a
+# socket in THIS container's mount namespace and falls back to direct store
+# access, failing with:
+#   error: opening lock file "/nix/var/nix/db/big-lock": Permission denied
+# The socket lives in our own mount namespace, so it is immune to hostPID.
+NIX_DAEMON_SOCKET="/nix/var/nix/daemon-socket/socket"
+# Readiness is gauged purely from the daemon socket: our nix-daemon creates it
+# when it binds, it lives in this container's mount namespace (immune to
+# hostPID), and checking it needs no `nix` subcommand — so this does not depend
+# on the nix-command experimental CLI being enabled, which the flake-enable
+# fallback further below would only guarantee after this gate runs.
+nix_daemon_ready() {
+    [ -S "$NIX_DAEMON_SOCKET" ]
+}
+
+# The image's single-user Nix (above) runs without one.
+if ! image_nix && ! nix_daemon_ready; then
+    echo "==> Starting nix-daemon..."
+    # Redirect stdout/stderr to prevent holding pipe references
+    sudo /nix/var/nix/profiles/default/bin/nix-daemon > /dev/null 2>&1 &
+
+    # Wait (up to ~15s) for the daemon to create and bind its socket.
+    for _ in $(seq 1 30); do
+        if nix_daemon_ready; then break; fi
+        sleep 0.5
+    done
+
+    if ! nix_daemon_ready; then
+        echo "Error: nix-daemon did not become ready at $NIX_DAEMON_SOCKET" >&2
+        exit 1
+    fi
+fi
+
+# Ensure flakes are enabled (Determinate installer enables by default)
+if ! nix flake --version &> /dev/null 2>&1; then
+    echo "==> Enabling Nix flakes..."
+    mkdir -p ~/.config/nix
+    echo "experimental-features = nix-command flakes" >> ~/.config/nix/nix.conf
+fi
+
+# Install direnv if not present
+if ! command -v direnv &> /dev/null; then
+    echo "==> Installing direnv..."
+    curl -sfL https://direnv.net/install.sh | bash
+    export PATH="$HOME/.local/bin:$PATH"
+fi
+
+# Configure direnv hook in bashrc if not already present
+if ! grep -q 'eval "$(direnv hook bash)"' ~/.bashrc 2>/dev/null; then
+    echo "==> Configuring direnv shell hook..."
+    echo '' >> ~/.bashrc
+    echo '# direnv hook for automatic environment loading' >> ~/.bashrc
+    echo 'eval "$(direnv hook bash)"' >> ~/.bashrc
+fi
+
+# Enter the project directory
+cd "$(dirname "$0")/.."
+
+# Allow direnv for this project
+echo "==> Allowing direnv for project..."
+direnv allow .
+
+# Build the nix environment (this caches it for direnv)
+echo "==> Building Nix development environment (this may take a few minutes on first run)..."
+nix develop --command true
+
+# Initialize git hooks and tools, verify setup
+echo "==> Initializing development tools..."
+nix develop --command bash -c '
+    # Install git hooks
+    if [ -d .git ]; then
+        prek install 2>/dev/null || true
+        gs repo init 2>/dev/null || true
+    fi
+
+    # Verify the setup works
+    echo "==> Verifying Rust toolchain..."
+    rustc --version
+    cargo --version
+
+'
+
+echo ""
+echo "==> Setup complete!"
+echo ""
+echo "    direnv is configured and will automatically load the Nix environment"
+echo "    when you cd into the project directory."
+echo ""
+echo "    Starting new shell with direnv enabled..."
+echo ""
+
+# Start a new bash shell with direnv hook active
+exec bash -l

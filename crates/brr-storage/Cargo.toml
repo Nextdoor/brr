@@ -1,0 +1,51 @@
+[package]
+name = "brr-storage"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "Storage backend for BRR"
+
+[features]
+test-utils = []
+
+[dependencies]
+arc-swap.workspace = true
+brr-sstdb = { path = "../brr-sstdb" }
+# Direct dep for `pagecache` (cachestat measurement + fadvise hints) used by the
+# GC/warm path. Already in the tree transitively via brr-sstdb.
+brr-sstfile = { path = "../brr-sstfile" }
+brr-metrics.workspace = true
+brr-protocol = { path = "../brr-protocol" }
+thiserror.workspace = true
+tracing.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+hex.workspace = true
+tokio.workspace = true
+object_store.workspace = true
+async-trait.workspace = true
+chrono = { version = "0.4", features = ["serde"] }
+metrics.workspace = true
+bytes = "1"
+futures = "0.3"
+flume.workspace = true
+url.workspace = true
+libc.workspace = true
+rustix.workspace = true
+
+[dev-dependencies]
+compio.workspace = true
+tempfile.workspace = true
+rocksdb.workspace = true
+tokio = { version = "1", features = ["full", "test-util"] }
+brr-testutil = { path = "../brr-testutil" }
+brr-testgen = { path = "../brr-testgen" }
+brr-protocol = { path = "../brr-protocol" }
+anyhow.workspace = true
+testcontainers = "0.23"
+metrics-util.workspace = true
+
+[lints]
+workspace = true

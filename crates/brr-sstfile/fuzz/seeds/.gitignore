@@ -1,0 +1,4 @@
+# The repo-root .gitignore ignores *.sst (generated SST artifacts). The fuzz
+# seed corpus deliberately commits real .sst files as starting inputs, so
+# re-include them here.
+!*.sst

@@ -1,0 +1,1 @@
+{"keyspace": "users", "version": "v1", "num_slot_groups": 1, "slot_groups": [{"start_slot": 0, "end_slot": 16383, "base": [], "delta": [{"path": "file:///tmp/a.sst", "checksum": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "size_bytes": 123}]}]}

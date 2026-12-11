@@ -1,0 +1,84 @@
+name: TSan Tests
+
+on:
+    workflow_call: {}
+
+env:
+    CARGO_TERM_COLOR: always
+
+jobs:
+    tsan:
+        name: TSan
+        runs-on: ${{ fromJSON(format(vars.CI_RUNNER || '"ubuntu-24.04-arm"', github.run_id)) }}
+        permissions:
+            contents: read
+        # TSan compiles std from source (-Zbuild-std) on top of a sanitized
+        # dependency graph, and the tests run at a 5-15x slowdown. Both are
+        # bounded by the two-crate scope plus focused mmap-reclaimer tests;
+        # the timeout guards against a hang.
+        timeout-minutes: 60
+        steps:
+            - uses: actions/checkout@v7
+            - uses: ./.github/actions/setup-nix-env
+
+            # Same layering as the ASan job: setup-nix-env restores the native
+            # sccache cache, which every -Zsanitizer compile misses (different
+            # flag hash); restore the TSan-scoped cache on top. Keyed on
+            # flake.lock as well as Cargo.lock because a fenix nightly bump
+            # invalidates every sanitized artifact — including the -Zbuild-std
+            # std compiles — even when Cargo.lock is unchanged.
+            - name: Restore TSan sccache cache
+              uses: actions/cache/restore@v6
+              with:
+                  path: ~/.cache/sccache
+                  key: sccache-tsan-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('Cargo.lock', 'flake.lock') }}
+                  restore-keys: sccache-tsan-${{ runner.os }}-${{ runner.arch }}-
+
+            - name: Run mmap reclamation tests under ThreadSanitizer
+              env:
+                  # This isolated module needs no FFI/io-driver suppressions.
+                  TSAN_OPTIONS: suppressions=/dev/null
+              run: |
+                  # Exercise concurrent handoff, live mapping reads, completion
+                  # fences, cancellation and last-owner shutdown directly. Run
+                  # this first so unrelated suite failures cannot skip it.
+                  host_triple=$(rustc -vV | awk '/^host:/{print $2}')
+                  cargo tsan test -p brr-sstfile --lib \
+                    mmap_reclaimer::tests --target "$host_triple"
+
+            - name: Run tests under ThreadSanitizer
+              run: |
+                  # ThreadSanitizer detects data races — the one bug class no
+                  # other layer catches here: Miri can't execute these tests
+                  # (raw syscalls/FFI), ASan doesn't detect races at all, and
+                  # native runs only fail if a race happens to corrupt an
+                  # assertion. Scope: the two crates with thread-lifecycle and
+                  # CPU-pinning unsafe (brr-server/src/threading,
+                  # brr-storage/src/runtime) plus everything else their test
+                  # suites exercise — Tokio runtimes, the reconcile
+                  # coordinator, server startup/shutdown.
+                  #
+                  # `cargo tsan` is the nix dev-shell wrapper (nightly cargo
+                  # with -Zsanitizer=thread appended to RUSTFLAGS and
+                  # -Zbuild-std injected — TSan needs std's synchronization
+                  # instrumented, or it reports false races around it). It
+                  # also auto-loads .tsan-suppressions from the repo root
+                  # (verified io_uring-related false positives; see that
+                  # file). The explicit --target keeps build scripts and
+                  # proc macros unsanitized; the wrapper rejects build/test
+                  # invocations without it. --lib --tests mirrors the ASan
+                  # job (rustdoc does not support sanitized doctests).
+                  host_triple=$(rustc -vV | awk '/^host:/{print $2}')
+                  cargo tsan test \
+                    -p brr-server -p brr-storage \
+                    --lib --tests --target "$host_triple"
+
+            # Persist sanitized compile artifacts from main only, mirroring
+            # the unit-tests workflow: a PR-branch cache save is only visible
+            # to that branch, so saving here would just churn cache storage.
+            - name: Save TSan sccache cache
+              if: github.ref == 'refs/heads/main'
+              uses: actions/cache/save@v6
+              with:
+                  path: ~/.cache/sccache
+                  key: sccache-tsan-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('Cargo.lock', 'flake.lock') }}

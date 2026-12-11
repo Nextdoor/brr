@@ -1,0 +1,29 @@
+[package]
+name = "brr-integration-tests"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "End-to-end integration tests that run real brr-server clusters against S3"
+publish = false
+
+[dependencies]
+anyhow.workspace = true
+brr-testgen.workspace = true
+futures = "0.3"
+http = "1"
+object_store.workspace = true
+redis = { version = "1.2", features = ["tokio-comp"] }
+reqwest.workspace = true
+rustix = { workspace = true, features = ["fs", "process"] }
+serde.workspace = true
+serde_json.workspace = true
+testcontainers = "0.23"
+tokio.workspace = true
+toml.workspace = true
+
+[dev-dependencies]
+crc16 = "0.4"
+
+[lints]
+workspace = true

@@ -1,0 +1,67 @@
+name: Release
+
+on:
+    release:
+        types: [released]
+
+jobs:
+    docker:
+        name: Docker
+        uses: ./.github/workflows/component-docker.yml
+        secrets: inherit
+        permissions:
+            contents: read
+            packages: write
+        with:
+            push: true
+
+    docker-tools:
+        name: Docker tools
+        uses: ./.github/workflows/component-docker.yml
+        secrets: inherit
+        permissions:
+            contents: read
+            packages: write
+        with:
+            target: tools
+            push: true
+
+    # The Spark JARs are attached to the draft by release-drafter.yml, since a
+    # published (immutable) release takes no new assets. Fail loudly if the
+    # release went out without them, or with JARs from a different commit
+    # (published before the last main build finished attaching): the release
+    # cannot be fixed in place and has to be superseded by a new one.
+    spark-jar-verify:
+        name: Verify Spark JAR assets
+        runs-on: ubuntu-latest
+        permissions:
+            contents: read
+        steps:
+            - name: Check assets match the tagged commit
+              # Pass the tag via env, not inline expression interpolation: a
+              # release tag is attacker-controllable and must not reach the shell.
+              env:
+                  GH_TOKEN: ${{ github.token }}
+                  RELEASE_TAG: ${{ github.event.release.tag_name }}
+              run: |
+                  # Must match the matrix in component-spark-jar.yml.
+                  expected="brr-producer-scala2.12-spark3.5.0.jar brr-producer-scala2.13-spark4.0.1.jar"
+                  assets="$(gh api "repos/${GITHUB_REPOSITORY}/releases/tags/${RELEASE_TAG}" \
+                      --jq '.assets[] | "\(.name)\t\(.label // "")"')"
+                  status=0
+                  for name in $expected; do
+                      if ! printf '%s\n' "$assets" | awk -F'\t' -v n="$name" '$1 == n { found = 1 } END { exit !found }'; then
+                          echo "::error::Release ${RELEASE_TAG} is missing ${name}"
+                          status=1
+                          continue
+                      fi
+                      label="$(printf '%s\n' "$assets" | awk -F'\t' -v n="$name" '$1 == n { print $2 }')"
+                      if [ -z "$label" ]; then
+                          echo "::error::${name} on ${RELEASE_TAG} has no build-commit label, so its source commit is unknown"
+                          status=1
+                      elif [ "$label" != "${name} @ ${GITHUB_SHA}" ]; then
+                          echo "::error::${name} on ${RELEASE_TAG} was built from '${label##* @ }', not the tagged commit ${GITHUB_SHA}"
+                          status=1
+                      fi
+                  done
+                  exit "$status"

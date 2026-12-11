@@ -1,0 +1,93 @@
+name: Main
+
+on:
+    push:
+        branches: [main]
+
+concurrency:
+    group: ${{ github.workflow }}-${{ github.ref }}
+    cancel-in-progress: true
+
+jobs:
+    docker:
+        name: Docker
+        uses: ./.github/workflows/component-docker.yml
+        secrets: inherit
+        permissions:
+            contents: read
+            packages: write
+        with:
+            push: true
+
+    docker-tools:
+        name: Docker tools
+        uses: ./.github/workflows/component-docker.yml
+        secrets: inherit
+        permissions:
+            contents: read
+            packages: write
+        with:
+            target: tools
+            push: true
+
+    unit-tests:
+        name: Unit Tests
+        uses: ./.github/workflows/component-unit-tests.yml
+        secrets: inherit
+        with:
+            publish: true
+
+    integration-tests:
+        name: Integration Tests
+        needs: [docker]
+        permissions:
+            id-token: write
+            contents: read
+            checks: write
+            packages: read
+        uses: ./.github/workflows/component-integration-tests.yml
+        secrets: inherit
+        with:
+            docker-tag: ${{ needs.docker.outputs.tag }}
+
+    benchmark-chart:
+        name: Benchmark Chart
+        needs: [docker, docker-tools]
+        permissions:
+            contents: read
+            packages: read
+        uses: ./.github/workflows/component-benchmark-chart.yml
+        secrets: inherit
+        with:
+            docker-tag: ${{ needs.docker.outputs.tag }}
+
+    performance:
+        name: Performance
+        uses: ./.github/workflows/component-performance.yml
+        secrets: inherit
+        with:
+            publish: true
+            run-perf-check: true
+            run-benchmarks: true
+
+    fuzz:
+        name: Fuzz Tests
+        uses: ./.github/workflows/component-fuzz.yml
+        secrets: inherit
+        with:
+            duration: 120
+
+    miri:
+        name: Miri
+        uses: ./.github/workflows/component-miri.yml
+        secrets: inherit
+
+    asan:
+        name: ASan Tests
+        uses: ./.github/workflows/component-asan-tests.yml
+        secrets: inherit
+
+    tsan:
+        name: TSan Tests
+        uses: ./.github/workflows/component-tsan-tests.yml
+        secrets: inherit

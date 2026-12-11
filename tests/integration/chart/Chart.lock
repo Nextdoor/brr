@@ -1,0 +1,9 @@
+dependencies:
+- name: brr
+  repository: file://../../../charts/brr
+  version: 0.1.0
+- name: minio
+  repository: https://charts.min.io/
+  version: 5.4.0
+digest: sha256:7cf56085c0d47b560f9c2423fabc89e833f3d005206d7dd8be24bd6e30e20104
+generated: "2026-02-12T22:37:42.251924392Z"

@@ -1,0 +1,1 @@
+{"keyspace": "users", "version": "v1", "num_slot_groups": 2, "slot_groups": [{"start_slot": 0, "end_slot": 9000, "base": []}, {"start_slot": 9001, "end_slot": 16383, "base": []}]}

@@ -1,0 +1,17 @@
+{
+  "name": "brr-docs-site",
+  "private": true,
+  "version": "0.1.0",
+  "scripts": {
+    "docs:dev": "vitepress dev .",
+    "docs:build": "vitepress build .",
+    "docs:preview": "vitepress preview ."
+  },
+  "devDependencies": {
+    "vitepress": "^1.6.3"
+  },
+  "dependencies": {
+    "mermaid": "^11.14.0",
+    "vitepress-plugin-mermaid": "^2.0.17"
+  }
+}

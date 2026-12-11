@@ -1,0 +1,67 @@
+[package]
+name = "brr-server-fuzz"
+version = "0.0.0"
+publish = false
+edition = "2021"
+
+[workspace]
+
+[package.metadata]
+cargo-fuzz = true
+
+[dependencies]
+libfuzzer-sys = "0.4"
+bytes = "1"
+# connection_data's fixture provisioning: SST digests, fixture dirs, and a
+# throwaway runtime for the async store update (mirrors the workspace lines).
+sha2 = "0.10"
+tempfile = "3"
+tokio = { version = "1", features = ["rt"] }
+# Must track the compio version brr-server is built against — the connection
+# handler takes a `compio::net::TcpStream`, so the harness and the handler have
+# to agree on the exact compio types. Mirror the workspace dependency line.
+compio = { version = "0.19", default-features = false, features = [
+    "runtime",
+    "io-uring",
+    "io",
+    "net",
+    "time",
+    "bytes",
+    "macros",
+] }
+
+[dependencies.brr-server]
+path = ".."
+default-features = false
+features = ["fuzz"]
+
+# `test-utils` exposes `test_support::no_poll_coordinator`, used to stand up an
+# in-memory coordinator without the manifest-polling background loop.
+[dependencies.brr-storage]
+path = "../../brr-storage"
+features = ["test-utils"]
+
+[dependencies.brr-metrics]
+path = "../../brr-metrics"
+
+# `SstBuilder`/`create_sst_file`, used to write connection_data's fixtures.
+[dependencies.brr-testutil]
+path = "../../brr-testutil"
+
+# Target: full connection handler. Feeds arbitrary byte streams through
+# `handle_connection_uring` over a compio loopback socket.
+[[bin]]
+name = "connection"
+path = "fuzz_targets/connection.rs"
+test = false
+doc = false
+bench = false
+
+# Target: same handler against a coordinator hosting real keyspaces, so
+# GET/MGET/EXISTS/SCAN execute instead of early-outing on keyspace miss.
+[[bin]]
+name = "connection_data"
+path = "fuzz_targets/connection_data.rs"
+test = false
+doc = false
+bench = false

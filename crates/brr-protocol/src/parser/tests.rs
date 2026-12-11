@@ -1,0 +1,432 @@
+use super::*;
+
+#[test]
+fn test_parse_simple_string() {
+    let (value, consumed) = Parser::parse(b"+OK\r\n").unwrap();
+    assert_eq!(value, RespValue::SimpleString("OK".to_string()));
+    assert_eq!(consumed, 5);
+}
+
+#[test]
+fn test_parse_error() {
+    let (value, consumed) = Parser::parse(b"-ERR unknown\r\n").unwrap();
+    assert_eq!(value, RespValue::Error("ERR unknown".to_string()));
+    assert_eq!(consumed, 14);
+}
+
+#[test]
+fn test_parse_integer() {
+    let (value, consumed) = Parser::parse(b":42\r\n").unwrap();
+    assert_eq!(value, RespValue::Integer(42));
+    assert_eq!(consumed, 5);
+}
+
+#[test]
+fn test_parse_bulk_string() {
+    let (value, consumed) = Parser::parse(b"$5\r\nhello\r\n").unwrap();
+    assert_eq!(value, RespValue::BulkString(Some(b"hello".to_vec().into())));
+    assert_eq!(consumed, 11);
+}
+
+#[test]
+fn test_parse_null_bulk_string() {
+    let (value, consumed) = Parser::parse(b"$-1\r\n").unwrap();
+    assert_eq!(value, RespValue::BulkString(None));
+    assert_eq!(consumed, 5);
+}
+
+#[test]
+fn test_parse_array() {
+    let (value, consumed) = Parser::parse(b"*2\r\n$3\r\nGET\r\n$3\r\nkey\r\n").unwrap();
+    assert_eq!(
+        value,
+        RespValue::Array(Some(vec![
+            RespValue::BulkString(Some(b"GET".to_vec().into())),
+            RespValue::BulkString(Some(b"key".to_vec().into())),
+        ]))
+    );
+    assert_eq!(consumed, 22);
+}
+
+#[test]
+fn test_parse_incomplete() {
+    assert_eq!(Parser::parse(b"+OK\r"), Err(ParseError::Incomplete));
+    assert_eq!(Parser::parse(b"$5\r\nhel"), Err(ParseError::Incomplete));
+}
+
+// Buffer boundary tests
+#[test]
+fn test_parse_partial_line_only_cr() {
+    // Only \r without \n
+    assert_eq!(Parser::parse(b"+OK\r"), Err(ParseError::Incomplete));
+}
+
+#[test]
+fn test_parse_empty_buffer() {
+    assert_eq!(Parser::parse(b""), Err(ParseError::Incomplete));
+}
+
+#[test]
+fn test_parse_just_type_byte() {
+    assert_eq!(Parser::parse(b"+"), Err(ParseError::Incomplete));
+    assert_eq!(Parser::parse(b"-"), Err(ParseError::Incomplete));
+    assert_eq!(Parser::parse(b":"), Err(ParseError::Incomplete));
+    assert_eq!(Parser::parse(b"$"), Err(ParseError::Incomplete));
+    assert_eq!(Parser::parse(b"*"), Err(ParseError::Incomplete));
+}
+
+// Malformed data tests
+#[test]
+fn test_parse_invalid_type_byte() {
+    let result = Parser::parse(b"@OK\r\n");
+    assert!(matches!(result, Err(ParseError::Invalid(_))));
+}
+
+#[test]
+fn test_parse_invalid_integer_format() {
+    let result = Parser::parse(b":abc\r\n");
+    assert!(matches!(result, Err(ParseError::Invalid(_))));
+}
+
+#[test]
+fn test_parse_invalid_bulk_length() {
+    let result = Parser::parse(b"$abc\r\n");
+    assert!(matches!(result, Err(ParseError::Invalid(_))));
+}
+
+#[test]
+fn test_parse_invalid_array_length() {
+    let result = Parser::parse(b"*abc\r\n");
+    assert!(matches!(result, Err(ParseError::Invalid(_))));
+}
+
+#[test]
+fn test_parse_bulk_string_too_short() {
+    // Says 10 bytes but only provides 5
+    assert_eq!(
+        Parser::parse(b"$10\r\nhello\r\n"),
+        Err(ParseError::Incomplete)
+    );
+}
+
+// Edge value tests
+#[test]
+fn test_parse_zero_length_bulk_string() {
+    let (value, consumed) = Parser::parse(b"$0\r\n\r\n").unwrap();
+    assert_eq!(value, RespValue::BulkString(Some(vec![].into())));
+    assert_eq!(consumed, 6);
+}
+
+#[test]
+fn test_parse_empty_array() {
+    let (value, consumed) = Parser::parse(b"*0\r\n").unwrap();
+    assert_eq!(value, RespValue::Array(Some(vec![])));
+    assert_eq!(consumed, 4);
+}
+
+#[test]
+fn test_parse_null_array() {
+    let (value, consumed) = Parser::parse(b"*-1\r\n").unwrap();
+    assert_eq!(value, RespValue::Array(None));
+    assert_eq!(consumed, 5);
+}
+
+#[test]
+fn test_parse_negative_integer() {
+    let (value, consumed) = Parser::parse(b":-42\r\n").unwrap();
+    assert_eq!(value, RespValue::Integer(-42));
+    assert_eq!(consumed, 6);
+}
+
+#[test]
+fn test_parse_large_integers() {
+    let (value, consumed) = Parser::parse(b":9223372036854775807\r\n").unwrap();
+    assert_eq!(value, RespValue::Integer(i64::MAX));
+    assert_eq!(consumed, 22);
+
+    let (value, consumed) = Parser::parse(b":-9223372036854775808\r\n").unwrap();
+    assert_eq!(value, RespValue::Integer(i64::MIN));
+    assert_eq!(consumed, 23);
+}
+
+#[test]
+fn test_parse_nested_arrays() {
+    let data = b"*2\r\n*1\r\n$5\r\nhello\r\n*1\r\n$5\r\nworld\r\n";
+    let (value, consumed) = Parser::parse(data).unwrap();
+    match value {
+        RespValue::Array(Some(items)) => {
+            assert_eq!(items.len(), 2);
+            assert!(matches!(items[0], RespValue::Array(Some(_))));
+            assert!(matches!(items[1], RespValue::Array(Some(_))));
+        }
+        _ => panic!("expected array"),
+    }
+    assert_eq!(consumed, data.len());
+}
+
+// UTF-8 handling tests
+#[test]
+fn test_parse_unicode_simple_string() {
+    let (value, consumed) = Parser::parse("+Hello 世界\r\n".as_bytes()).unwrap();
+    assert_eq!(value, RespValue::SimpleString("Hello 世界".to_string()));
+    assert_eq!(consumed, 15);
+}
+
+#[test]
+fn test_parse_non_utf8_bulk_string() {
+    // Binary data (not valid UTF-8) should work in bulk strings
+    let data = b"$4\r\n\xFF\xFE\xFD\xFC\r\n";
+    let (value, consumed) = Parser::parse(data).unwrap();
+    assert_eq!(
+        value,
+        RespValue::BulkString(Some(vec![0xFF, 0xFE, 0xFD, 0xFC].into()))
+    );
+    assert_eq!(consumed, 10); // $4\r\n (4 bytes) + data (4 bytes) + \r\n (2 bytes) = 10
+}
+
+// Pipelining tests
+#[test]
+fn test_parse_commands_multiple() {
+    let mut buf = BytesMut::from(&b"+OK\r\n+PONG\r\n:42\r\n"[..]);
+    let commands = parse_commands(&mut buf);
+    assert_eq!(commands.len(), 3);
+    assert_eq!(commands[0], RespValue::SimpleString("OK".to_string()));
+    assert_eq!(commands[1], RespValue::SimpleString("PONG".to_string()));
+    assert_eq!(commands[2], RespValue::Integer(42));
+    assert!(buf.is_empty());
+}
+
+#[test]
+fn test_parse_commands_with_incomplete() {
+    let mut buf = BytesMut::from(&b"+OK\r\n+PONG\r\n:42\r"[..]);
+    let commands = parse_commands(&mut buf);
+    assert_eq!(commands.len(), 2); // Only first two complete
+    assert_eq!(buf, b":42\r"[..]); // Incomplete remains in buffer
+}
+
+#[test]
+fn test_parse_commands_with_error() {
+    let mut buf = BytesMut::from(&b"+OK\r\n@BAD\r\n:42\r\n"[..]);
+    let commands = parse_commands(&mut buf);
+    assert_eq!(commands.len(), 1); // Only first one before error
+    assert_eq!(buf, b"@BAD\r\n:42\r\n"[..]); // Error and rest remain
+}
+
+#[test]
+fn test_parse_commands_empty_buffer() {
+    let mut buf = BytesMut::new();
+    let commands = parse_commands(&mut buf);
+    assert_eq!(commands.len(), 0);
+    assert!(buf.is_empty());
+}
+
+#[test]
+fn test_parse_commands_buffer_consumption() {
+    let mut buf = BytesMut::from(&b"+OK\r\n"[..]);
+    let _original_capacity = buf.capacity();
+    let commands = parse_commands(&mut buf);
+    assert_eq!(commands.len(), 1);
+    assert!(buf.is_empty());
+    // Buffer should be cleared, but capacity might be preserved
+    assert!(buf.is_empty());
+}
+
+#[test]
+fn test_parse_bulk_string_with_crlf_in_data() {
+    // Bulk string containing \r\n in the data
+    let data = b"$6\r\nhel\r\no\r\n";
+    let (value, consumed) = Parser::parse(data).unwrap();
+    assert_eq!(
+        value,
+        RespValue::BulkString(Some(b"hel\r\no".to_vec().into()))
+    );
+    assert_eq!(consumed, 12); // $6\r\n (4 bytes) + data (6 bytes) + \r\n (2 bytes) = 12
+}
+
+#[test]
+fn test_parse_array_incomplete_element() {
+    // Array says 2 elements but only provides 1
+    let data = b"*2\r\n$3\r\nGET\r\n";
+    assert_eq!(Parser::parse(data), Err(ParseError::Incomplete));
+}
+
+// parse_commands_limited tests
+#[test]
+fn test_parse_commands_limited_returns_at_most_limit() {
+    let mut buf = BytesMut::from(&b"+OK\r\n+PONG\r\n:42\r\n"[..]);
+    let commands = parse_commands_limited(&mut buf, 2);
+    assert_eq!(commands.len(), 2);
+    assert_eq!(commands[0], RespValue::SimpleString("OK".to_string()));
+    assert_eq!(commands[1], RespValue::SimpleString("PONG".to_string()));
+    // The third command remains in the buffer
+    assert_eq!(buf, b":42\r\n"[..]);
+}
+
+#[test]
+fn test_parse_commands_limited_drains_remaining_on_next_call() {
+    let mut buf = BytesMut::from(&b"+OK\r\n+PONG\r\n:42\r\n"[..]);
+    let first = parse_commands_limited(&mut buf, 2);
+    assert_eq!(first.len(), 2);
+
+    let second = parse_commands_limited(&mut buf, 2);
+    assert_eq!(second.len(), 1);
+    assert_eq!(second[0], RespValue::Integer(42));
+    assert!(buf.is_empty());
+}
+
+#[test]
+fn test_parse_commands_limited_zero_limit() {
+    let mut buf = BytesMut::from(&b"+OK\r\n"[..]);
+    let commands = parse_commands_limited(&mut buf, 0);
+    assert_eq!(commands.len(), 0);
+    assert_eq!(buf, b"+OK\r\n"[..]);
+}
+
+#[test]
+fn test_parse_commands_limited_limit_greater_than_available() {
+    let mut buf = BytesMut::from(&b"+OK\r\n:42\r\n"[..]);
+    let commands = parse_commands_limited(&mut buf, 100);
+    assert_eq!(commands.len(), 2);
+    assert!(buf.is_empty());
+}
+
+// --- RESP3 parser tests ---
+
+#[test]
+fn test_parse_resp3_null() {
+    let (value, consumed) = Parser::parse(b"_\r\n").unwrap();
+    assert_eq!(value, RespValue::Null);
+    assert_eq!(consumed, 3);
+}
+
+#[test]
+fn test_parse_resp3_null_incomplete() {
+    assert_eq!(Parser::parse(b"_\r"), Err(ParseError::Incomplete));
+    assert_eq!(Parser::parse(b"_"), Err(ParseError::Incomplete));
+}
+
+#[test]
+fn test_parse_resp3_null_invalid() {
+    let result = Parser::parse(b"_x\r\n");
+    assert!(matches!(result, Err(ParseError::Invalid(_))));
+}
+
+#[test]
+fn test_parse_resp3_map() {
+    let data = b"%2\r\n$3\r\nkey\r\n$5\r\nvalue\r\n$5\r\ncount\r\n:42\r\n";
+    let (value, consumed) = Parser::parse(data).unwrap();
+    assert_eq!(
+        value,
+        RespValue::Map(vec![
+            (
+                RespValue::BulkString(Some(b"key".to_vec().into())),
+                RespValue::BulkString(Some(b"value".to_vec().into())),
+            ),
+            (
+                RespValue::BulkString(Some(b"count".to_vec().into())),
+                RespValue::Integer(42),
+            ),
+        ])
+    );
+    assert_eq!(consumed, data.len());
+}
+
+#[test]
+fn test_parse_resp3_empty_map() {
+    let (value, consumed) = Parser::parse(b"%0\r\n").unwrap();
+    assert_eq!(value, RespValue::Map(vec![]));
+    assert_eq!(consumed, 4);
+}
+
+#[test]
+fn test_parse_resp3_map_incomplete() {
+    // Map says 1 entry but only provides key, no value
+    assert_eq!(
+        Parser::parse(b"%1\r\n$3\r\nkey\r\n"),
+        Err(ParseError::Incomplete)
+    );
+}
+
+#[test]
+fn test_parse_resp3_map_with_nested_array() {
+    let data = b"%1\r\n$4\r\ndata\r\n*2\r\n:1\r\n:2\r\n";
+    let (value, consumed) = Parser::parse(data).unwrap();
+    assert_eq!(
+        value,
+        RespValue::Map(vec![(
+            RespValue::BulkString(Some(b"data".to_vec().into())),
+            RespValue::Array(Some(vec![RespValue::Integer(1), RespValue::Integer(2)])),
+        )])
+    );
+    assert_eq!(consumed, data.len());
+}
+
+#[test]
+fn test_parse_resp3_null_in_pipeline() {
+    let mut buf = BytesMut::from(&b"_\r\n+OK\r\n"[..]);
+    let commands = parse_commands(&mut buf);
+    assert_eq!(commands.len(), 2);
+    assert_eq!(commands[0], RespValue::Null);
+    assert_eq!(commands[1], RespValue::SimpleString("OK".to_string()));
+}
+
+// --- Allocation / recursion bounds (regression for the nightly fuzz OOMs) ---
+
+/// `levels` nested single-element arrays wrapping `leaf`.
+fn nested_arrays(levels: usize, leaf: &[u8]) -> Vec<u8> {
+    let mut data = Vec::new();
+    for _ in 0..levels {
+        data.extend_from_slice(b"*1\r\n");
+    }
+    data.extend_from_slice(leaf);
+    data
+}
+
+#[test]
+fn test_nesting_at_depth_limit_is_accepted() {
+    // The innermost array sits at depth MAX_DEPTH-1, which is still allowed.
+    let data = nested_arrays(MAX_DEPTH, b":0\r\n");
+    let (value, consumed) = Parser::parse(&data).expect("nesting up to the limit must parse");
+    assert_eq!(consumed, data.len());
+    assert!(matches!(value, RespValue::Array(Some(_))));
+}
+
+#[test]
+fn test_nesting_past_depth_limit_is_rejected() {
+    // One level deeper drives the innermost array to depth MAX_DEPTH.
+    let data = nested_arrays(MAX_DEPTH + 1, b":0\r\n");
+    assert_eq!(
+        Parser::parse(&data),
+        Err(ParseError::Invalid("nesting too deep".to_string())),
+    );
+}
+
+#[test]
+fn test_map_shares_the_depth_budget() {
+    // Maps and arrays draw from the same depth counter: an (empty) map reached
+    // through MAX_DEPTH enclosing arrays is one level too deep, but the same
+    // map one array shallower is fine.
+    assert_eq!(
+        Parser::parse(&nested_arrays(MAX_DEPTH, b"%0\r\n")),
+        Err(ParseError::Invalid("nesting too deep".to_string())),
+    );
+    let ok = nested_arrays(MAX_DEPTH - 1, b"%0\r\n");
+    assert!(Parser::parse(&ok).is_ok());
+}
+
+#[test]
+fn test_large_array_count_parses_when_elements_present() {
+    // A count well past MAX_PREALLOC must still parse correctly — the cap only
+    // limits up-front reservation; the vec grows to hold the real elements.
+    let n = MAX_PREALLOC * 4;
+    let mut data = format!("*{n}\r\n").into_bytes();
+    for _ in 0..n {
+        data.extend_from_slice(b":0\r\n");
+    }
+    let (value, consumed) = Parser::parse(&data).unwrap();
+    match value {
+        RespValue::Array(Some(items)) => assert_eq!(items.len(), n),
+        other => panic!("expected array of {n} elements, got {other:?}"),
+    }
+    assert_eq!(consumed, data.len());
+}

@@ -1,0 +1,53 @@
+{
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "summary",
+    "comments"
+  ],
+  "properties": {
+    "summary": {
+      "type": "string",
+      "maxLength": 6000
+    },
+    "comments": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "finding_id",
+          "path",
+          "line",
+          "severity",
+          "body"
+        ],
+        "properties": {
+          "path": {
+            "type": "string",
+            "maxLength": 300
+          },
+          "line": {
+            "type": "integer"
+          },
+          "severity": {
+            "type": "string",
+            "enum": [
+              "blocker",
+              "warning"
+            ]
+          },
+          "body": {
+            "type": "string",
+            "maxLength": 1000
+          },
+          "finding_id": {
+            "type": "string",
+            "maxLength": 100
+          }
+        }
+      },
+      "maxItems": 6
+    }
+  }
+}

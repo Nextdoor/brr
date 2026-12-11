@@ -1,0 +1,214 @@
+{{- include "brr.validateShardCount" . }}
+{{- $shardCount := int .Values.shards }}
+{{- $fullname := include "brr.fullname" . }}
+{{- range $i := until $shardCount }}
+---
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: {{ $fullname }}-shard-{{ $i }}
+  namespace: {{ $.Release.Namespace }}
+  labels:
+    {{- include "brr.shardLabels" (dict "root" $ "shardIndex" $i) | nindent 4 }}
+spec:
+  serviceName: {{ $fullname }}-shard-{{ $i }}
+  replicas: {{ $.Values.replicas }}
+  podManagementPolicy: {{ $.Values.podManagementPolicy }}
+  updateStrategy:
+    type: RollingUpdate
+    rollingUpdate:
+      {{- /*
+      Skip emitting maxUnavailable when it equals 1, which is the
+      apiserver's default fallback when the field is absent. Avoids
+      a permanent OutOfSync diff on K8s 1.35.4+, where the
+      MaxUnavailableStatefulSet feature gate is disabled by default
+      (kubernetes/kubernetes#137926) and the apiserver silently
+      strips the field. Re-emits if the chart ever needs >1.
+      */}}
+      {{- if ne (int $.Values.updateStrategy.maxUnavailable) 1 }}
+      maxUnavailable: {{ $.Values.updateStrategy.maxUnavailable }}
+      {{- end }}
+  selector:
+    matchLabels:
+      {{- include "brr.shardSelectorLabels" (dict "root" $ "shardIndex" $i) | nindent 6 }}
+  template:
+    metadata:
+      labels:
+        {{- include "brr.shardSelectorLabels" (dict "root" $ "shardIndex" $i) | nindent 8 }}
+        {{- with $.Values.podLabels }}
+        {{- toYaml . | nindent 8 }}
+        {{- end }}
+      annotations:
+        checksum/config: {{ include "brr.configToml" (dict "root" $ "shardIndex" $i "forChecksum" true) | sha256sum }}
+        {{- with $.Values.podAnnotations }}
+        {{- toYaml . | nindent 8 }}
+        {{- end }}
+    spec:
+      serviceAccountName: {{ include "brr.serviceAccountName" $ }}
+      {{- if $.Values.hostNetwork }}
+      # Host networking bypasses the pod veth + CNI FORWARD/policy datapath.
+      # Requires one brr pod per node (every pod advertises <node-ip>:6379) and
+      # ClusterFirstWithHostNet so cluster DNS still resolves. See values.yaml.
+      hostNetwork: true
+      dnsPolicy: {{ $.Values.dnsPolicy | default "ClusterFirstWithHostNet" }}
+      {{- else if $.Values.dnsPolicy }}
+      dnsPolicy: {{ $.Values.dnsPolicy }}
+      {{- end }}
+      # Grace period must comfortably exceed the brr graceful-shutdown budget:
+      # propagation_delay_secs + drain_timeout_secs + cleanup overhead.
+      # Defaults sum to 5 + 30 + ~5s; override via .Values.terminationGracePeriodSeconds
+      # if you tune the brr drain knobs.
+      terminationGracePeriodSeconds: {{ $.Values.terminationGracePeriodSeconds }}
+      {{- with $.Values.imagePullSecrets }}
+      imagePullSecrets:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      securityContext:
+        {{- toYaml $.Values.podSecurityContext | nindent 8 }}
+      containers:
+        - name: brr
+          image: "{{ $.Values.image.repository }}:{{ $.Values.image.tag }}"
+          imagePullPolicy: {{ $.Values.image.pullPolicy }}
+          command: ["/usr/local/bin/brr", "/config/config.toml"]
+          ports:
+            - name: redis
+              containerPort: 6379
+              protocol: TCP
+            - name: http
+              containerPort: 8080
+              protocol: TCP
+          env:
+            - name: RUST_LOG
+              value: {{ $.Values.logLevel | quote }}
+            - name: BRR_POD_NAME
+              valueFrom:
+                fieldRef:
+                  fieldPath: metadata.name
+            - name: AWS_REGION
+              value: {{ required "aws.region is required" $.Values.aws.region | quote }}
+            - name: AWS_DEFAULT_REGION
+              value: {{ required "aws.region is required" $.Values.aws.region | quote }}
+            {{- if $.Values.aws.endpoint }}
+            - name: AWS_ENDPOINT_URL
+              value: {{ $.Values.aws.endpoint | quote }}
+            {{- end }}
+            {{- if $.Values.aws.existingSecret }}
+            - name: AWS_ACCESS_KEY_ID
+              valueFrom:
+                secretKeyRef:
+                  name: {{ $.Values.aws.existingSecret }}
+                  key: aws-access-key-id
+            - name: AWS_SECRET_ACCESS_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: {{ $.Values.aws.existingSecret }}
+                  key: aws-secret-access-key
+            {{- else if $.Values.aws.accessKeyId }}
+            - name: AWS_ACCESS_KEY_ID
+              value: {{ $.Values.aws.accessKeyId | quote }}
+            - name: AWS_SECRET_ACCESS_KEY
+              value: {{ $.Values.aws.secretAccessKey | quote }}
+            {{- end }}
+            {{- if $.Values.config.metrics.dogstatsd.enabled }}
+            - name: DD_AGENT_HOST
+              valueFrom:
+                fieldRef:
+                  fieldPath: status.hostIP
+            # Pod UID for DogStatsD origin detection over UDP. brr forwards this
+            # as a `dd.internal.entity_id` tag on every packet so the Datadog
+            # agent can attribute metrics to the source pod (host-tag fallback
+            # collapses pods that share a node into one series).
+            - name: DD_ENTITY_ID
+              valueFrom:
+                fieldRef:
+                  fieldPath: metadata.uid
+            {{- end }}
+            {{- if $.Values.topologyZone.enabled }}
+            - name: TOPOLOGY_ZONE
+              valueFrom:
+                fieldRef:
+                  fieldPath: metadata.labels['topology.kubernetes.io/zone']
+            {{- end }}
+            {{- with $.Values.extraEnv }}
+            {{- toYaml . | nindent 12 }}
+            {{- end }}
+          startupProbe:
+            httpGet:
+              path: /startup
+              port: http
+            initialDelaySeconds: {{ $.Values.probes.startup.initialDelaySeconds }}
+            periodSeconds: {{ $.Values.probes.startup.periodSeconds }}
+            failureThreshold: {{ $.Values.probes.startup.failureThreshold }}
+          livenessProbe:
+            httpGet:
+              path: /health
+              port: http
+            initialDelaySeconds: {{ $.Values.probes.liveness.initialDelaySeconds }}
+            periodSeconds: {{ $.Values.probes.liveness.periodSeconds }}
+            failureThreshold: {{ $.Values.probes.liveness.failureThreshold }}
+          readinessProbe:
+            httpGet:
+              path: /startup
+              port: http
+            initialDelaySeconds: {{ $.Values.probes.readiness.initialDelaySeconds }}
+            periodSeconds: {{ $.Values.probes.readiness.periodSeconds }}
+            failureThreshold: {{ $.Values.probes.readiness.failureThreshold }}
+          resources:
+            {{- toYaml $.Values.resources | nindent 12 }}
+          securityContext:
+            {{- toYaml $.Values.securityContext | nindent 12 }}
+          volumeMounts:
+            - name: config
+              mountPath: /config
+              readOnly: true
+            - name: data
+              mountPath: /data
+            - name: tmp
+              mountPath: /tmp
+            {{- with $.Values.extraVolumeMounts }}
+            {{- toYaml . | nindent 12 }}
+            {{- end }}
+      volumes:
+        - name: config
+          configMap:
+            name: {{ $fullname }}-shard-{{ $i }}-config
+        - name: tmp
+          emptyDir: {}
+        {{- if not (hasKey $.Values.dataVolume "volumeClaimTemplate") }}
+        - name: data
+          {{- toYaml (omit $.Values.dataVolume "volumeClaimTemplate") | nindent 10 }}
+        {{- end }}
+        {{- with $.Values.extraVolumes }}
+        {{- toYaml . | nindent 8 }}
+        {{- end }}
+      {{- with $.Values.nodeSelector }}
+      nodeSelector:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with $.Values.tolerations }}
+      tolerations:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- /*
+        Render affinity and topologySpreadConstraints through `tpl` so
+        values can reference per-shard context. The tpl context merges
+        the current shard index into the chart root, so user values
+        can use `{{ .shardIndex }}` alongside `{{ .Release.Name }}`,
+        `{{ .Values.* }}`, etc.
+      */}}
+      {{- $shardCtx := merge (dict "shardIndex" $i) $ }}
+      {{- with $.Values.affinity }}
+      affinity:
+        {{- tpl (toYaml .) $shardCtx | nindent 8 }}
+      {{- end }}
+      {{- with $.Values.topologySpreadConstraints }}
+      topologySpreadConstraints:
+        {{- tpl (toYaml .) $shardCtx | nindent 8 }}
+      {{- end }}
+  {{- if hasKey $.Values.dataVolume "volumeClaimTemplate" }}
+  volumeClaimTemplates:
+    - metadata:
+        name: data
+      {{- toYaml $.Values.dataVolume.volumeClaimTemplate | nindent 6 }}
+  {{- end }}
+{{- end }}

@@ -1,0 +1,153 @@
+name: Integration Tests
+
+on:
+    workflow_call:
+        inputs:
+            image-artifact:
+                description: "Artifact with the image tarball (loads as brr:test); when set, docker-tag is not pulled"
+                type: string
+                default: ""
+            docker-tag:
+                description: "Docker image tag for integration tests"
+                type: string
+                required: true
+
+jobs:
+    integration:
+        name: Integration Tests
+        runs-on: ${{ fromJSON(format(vars.CI_RUNNER || '"ubuntu-24.04-arm"', github.run_id)) }}
+        permissions:
+            contents: read
+            checks: write
+            packages: read
+        timeout-minutes: 45
+        env:
+            BRR_NUM_THREADS: "1"
+        steps:
+            - uses: actions/checkout@v7
+
+            # Shard logs, configs, and generated data, kept for the artifact.
+            # The runner context is not available in job-level env.
+            - name: Set integration work dir
+              run: echo "BRR_IT_WORK_DIR=$RUNNER_TEMP/brr-it" >> "$GITHUB_ENV"
+            - uses: ./.github/actions/setup-nix-env
+
+            - name: Build BRR and the integration suite
+              run: |
+                  cargo build --release -p brr-server
+                  cargo nextest run -p brr-integration-tests --no-run
+
+            - name: Login to GHCR
+              if: inputs.image-artifact == ''
+              uses: docker/login-action@v4
+              with:
+                  registry: ghcr.io
+                  username: ${{ github.actor }}
+                  password: ${{ secrets.GITHUB_TOKEN }}
+
+            - name: Download Docker image
+              if: inputs.image-artifact != ''
+              uses: actions/download-artifact@v8
+              with:
+                  name: ${{ inputs.image-artifact }}
+                  path: ${{ runner.temp }}/brr-image
+
+            - name: Load Docker image
+              if: inputs.image-artifact != ''
+              run: docker load -i "$RUNNER_TEMP/brr-image/image.tar"
+
+            - name: Pull Docker image
+              if: inputs.image-artifact == ''
+              env:
+                  TAG: ${{ inputs.docker-tag }}
+              run: |
+                  image="ghcr.io/${GITHUB_REPOSITORY,,}:$TAG"
+                  docker pull "$image"
+                  docker tag "$image" brr:test
+
+            - name: Prepare Helm dependencies
+              run: |
+                  docker pull public.ecr.aws/chainguard/minio@sha256:a05a4497e8dce3cb7a7a1bf1872ba5d30ea988f1e8c22c9e0920503761c4b5f1
+                  helm repo add minio https://charts.min.io/
+                  helm dependency build tests/integration/chart/
+
+            # Bare first: subprocess clusters, one MinIO container per test,
+            # one test per CPU. k8s-only tests are filtered out here.
+            - name: Run integration tests (bare)
+              id: bare
+              run: |
+                  mkdir -p test-results
+                  status=0
+                  BRR_IT_BACKEND=bare cargo nextest run -p brr-integration-tests \
+                      --profile integration --run-ignored only \
+                      -E 'not test(/^k8s_/)' || status=$?
+                  cp target/nextest/integration/integration.xml test-results/integration-bare.xml || true
+                  exit $status
+
+            # Each test locks one of two kind clusters, so two run at a time.
+            # Runs even when bare tests fail, so both backends report.
+            - name: Run integration tests (k8s)
+              if: success() || steps.bare.outcome == 'failure'
+              env:
+                  BRR_IT_BACKEND: k8s
+                  BRR_IT_K8S_CLUSTERS: "2"
+              run: |
+                  status=0
+                  cargo nextest run -p brr-integration-tests \
+                      --profile integration --run-ignored only \
+                      --test-threads 2 || status=$?
+                  cp target/nextest/integration/integration.xml test-results/integration-k8s.xml || true
+                  exit $status
+
+            - name: Upload bare test results
+              if: always()
+              uses: dorny/test-reporter@v3
+              with:
+                  name: "Integration Tests (bare)"
+                  path: test-results/integration-bare.xml
+                  reporter: java-junit
+                  fail-on-error: false
+
+            - name: Upload k8s test results
+              if: always()
+              uses: dorny/test-reporter@v3
+              with:
+                  name: "Integration Tests (k8s)"
+                  path: test-results/integration-k8s.xml
+                  reporter: java-junit
+                  fail-on-error: false
+
+            - name: Collect logs on failure
+              if: failure()
+              run: |
+                  echo "=== BRR process logs ==="
+                  find "$BRR_IT_WORK_DIR" -name brr.log 2>/dev/null | sort | while read -r f; do
+                    echo "--- $f ---"
+                    tail -50 "$f"
+                  done
+                  for cluster in $(kind get clusters 2>/dev/null | grep '^brr-integration' || true); do
+                    KUBE_CTX="kind-${cluster}"
+                    echo "=== Kubernetes Pods ($cluster) ==="
+                    kubectl --context "$KUBE_CTX" get pods -A || true
+                    echo "=== BRR Logs ($cluster) ==="
+                    kubectl --context "$KUBE_CTX" logs -l app.kubernetes.io/instance=brr --tail=500 --all-containers=true || true
+                    echo "=== MinIO Logs ($cluster) ==="
+                    kubectl --context "$KUBE_CTX" logs -l app.kubernetes.io/name=minio --tail=100 || true
+                  done
+
+            - name: Upload test artifacts
+              if: always()
+              uses: actions/upload-artifact@v6
+              with:
+                  name: integration-test-logs
+                  path: ${{ runner.temp }}/brr-it/**/brr.log
+                  if-no-files-found: ignore
+
+            - name: Cleanup
+              if: always()
+              run: |
+                  for cluster in $(kind get clusters 2>/dev/null | grep '^brr-integration' || true); do
+                    kind delete cluster --name "$cluster" || true
+                  done
+                  docker ps -aq --filter "label=org.testcontainers.managed-by=testcontainers" | xargs -r docker rm -f || true
+                  docker system prune -af || true

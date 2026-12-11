@@ -1,0 +1,86 @@
+[package]
+name = "brr-protocol-fuzz"
+version = "0.0.0"
+publish = false
+edition = "2021"
+
+[workspace]
+
+[package.metadata]
+cargo-fuzz = true
+
+[dependencies]
+libfuzzer-sys = "0.4"
+bytes = "1"
+arbitrary = { version = "1", features = ["derive"] }
+
+[dependencies.brr-protocol]
+path = ".."
+
+# Target 1: Raw RESP parser — feeds arbitrary bytes to Parser::parse.
+[[bin]]
+name = "resp_parse"
+path = "fuzz_targets/resp_parse.rs"
+test = false
+doc = false
+bench = false
+
+# Target 2: Zero-copy command parser — feeds arbitrary bytes to parse_command.
+[[bin]]
+name = "resp_command"
+path = "fuzz_targets/resp_command.rs"
+test = false
+doc = false
+bench = false
+
+# Target 3: Serialize round-trip — parse, serialize, re-parse, compare.
+[[bin]]
+name = "resp_roundtrip"
+path = "fuzz_targets/resp_roundtrip.rs"
+test = false
+doc = false
+bench = false
+
+# Target 4: Pipeline parser — feeds bytes to parse_commands via BytesMut.
+[[bin]]
+name = "resp_pipeline"
+path = "fuzz_targets/resp_pipeline.rs"
+test = false
+doc = false
+bench = false
+
+# Target 5: RESP3 serialize round-trip — parse, serialize under RESP3, re-parse,
+# assert the round-trip reaches a fixed point.
+[[bin]]
+name = "resp3_roundtrip"
+path = "fuzz_targets/resp3_roundtrip.rs"
+test = false
+doc = false
+bench = false
+
+# Target 6: Bounded pipeline parser — differential oracle against parse_commands.
+[[bin]]
+name = "parse_commands_limited"
+path = "fuzz_targets/parse_commands_limited.rs"
+test = false
+doc = false
+bench = false
+
+# Target 7: Serializer injection — builds an `arbitrary`-derived RespValue
+# directly (not via the parser), serializes under RESP2/RESP3, and asserts the
+# bytes re-parse to a single frame that consumes the whole buffer.
+[[bin]]
+name = "serializer_injection"
+path = "fuzz_targets/serializer_injection.rs"
+test = false
+doc = false
+bench = false
+
+# Target 8: Cluster hash-slot computation — differential oracle against a
+# spec-literal CRC16/hashtag reimplementation, plus hashtag co-location.
+[[bin]]
+name = "hash_slot"
+path = "fuzz_targets/hash_slot.rs"
+test = false
+doc = false
+bench = false

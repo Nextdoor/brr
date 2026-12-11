@@ -1,0 +1,38 @@
+# Shared RunsOn runner classes. Workflows reach them through the CI_RUNNER,
+# CI_RUNNER_X64, FUZZ_RUNNER and BENCH_RUNNER repository variables
+# (see docs/development/ci.md); without those they use GitHub-hosted runners.
+#
+# Every class runs on an instance family with local NVMe instance storage
+# (the "d" / storage-optimized SKUs). RunsOn auto-mounts the local NVMe and
+# points the runner workspace and Docker data dir at it, so builds and tests
+# get local-SSD throughput instead of the network-attached EBS root volume.
+runners:
+  ci-arm64:
+    cpu: 16
+    family: ["c8gd.*", "m8gd.*", "r8gd.*"]
+    image: ubuntu24-full-arm64
+    extras: ["s3-cache"]
+
+  ci-x64:
+    cpu: 16
+    family: ["c8id.*", "m8id.*", "r8id.*"]
+    image: ubuntu24-full-x64
+    extras: ["s3-cache"]
+
+  bench-arm64-nvme:
+    cpu: 16
+    family: ["i8g"]
+    image: ubuntu24-full-arm64
+    extras: ["s3-cache"]
+
+  # Nightly fuzzing. libFuzzer fork mode runs one child per core, each capped
+  # at ~2GB RSS, so we exclude the 2GB/vCPU c8gd SKUs and require >=4GB/vCPU
+  # (m8gd = 64GB, r8gd = 128GB at 16 vCPU) to fit all forks with headroom.
+  # Spot is left at the RunsOn default; a reclaimed leg uploads no corpus
+  # artifact, so the next night resumes from the last good one and a reclaim
+  # costs that target one night of growth.
+  fuzz-arm64:
+    cpu: 16
+    family: ["m8gd.*", "r8gd.*"]
+    image: ubuntu24-full-arm64
+    extras: ["s3-cache"]

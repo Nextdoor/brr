@@ -1,0 +1,73 @@
+# RocksDB block-based SST dictionary for libFuzzer.
+#
+# Tokens that help the fuzzer assemble structurally-valid footers, block
+# trailers, and metaindex/properties entries that random mutation would
+# otherwise almost never produce.
+
+# Table magic number (0x88e241b785f4cff7, little-endian as stored in the footer)
+"\xf7\xcf\xf4\x85\xb7\x41\xe2\x88"
+
+# Extended magic prefix for format_version >= 6 footers
+"\x3e\x00\x7a\x00"
+
+# Format version field (little-endian u32): v5, v6, v7
+"\x05\x00\x00\x00"
+"\x06\x00\x00\x00"
+"\x07\x00\x00\x00"
+
+# Compression type bytes (None, Snappy, Zlib, Bz2, LZ4, LZ4HC, Xpress, Zstd)
+"\x00"
+"\x01"
+"\x02"
+"\x03"
+"\x04"
+"\x05"
+"\x06"
+"\x07"
+
+# Checksum type bytes (NoChecksum, CRC32c, XXHash, XXHash64, XXH3)
+"\x00"
+"\x01"
+"\x02"
+"\x03"
+"\x04"
+
+# Block-trailer / restart-count patterns (little-endian u32)
+"\x00\x00\x00\x00"
+"\x01\x00\x00\x00"
+"\x02\x00\x00\x00"
+
+# Comparator names (rejected unless bytewise — drives the comparator check)
+"leveldb.BytewiseComparator"
+"rocksdb.ReverseBytewiseComparator"
+
+# Metaindex block-name keys the reader dispatches on (format.rs constants)
+"rocksdb.index"
+"rocksdb.compression_dict"
+"rocksdb.range_del"
+"fullfilter.rocksdb.BuiltinBloomFilter"
+"partitionedfilter.rocksdb.BuiltinBloomFilter"
+
+# Metaindex / properties block keys
+"rocksdb.properties"
+"rocksdb.comparator"
+"rocksdb.index.key.is.user.key"
+"rocksdb.deleted.keys"
+"rocksdb.num.entries"
+"rocksdb.data.size"
+"rocksdb.index.size"
+"rocksdb.filter.size"
+"rocksdb.raw.key.size"
+"rocksdb.raw.value.size"
+"rocksdb.block.based.table.index.type"
+"rocksdb.block.based.table.whole.key.filtering"
+"rocksdb.prefix.extractor.name"
+"rocksdb.filter.policy"
+"rocksdb.compression"
+"rocksdb.creating.with.timestamp"
+
+# Filter policy names (properties values; "ribbonfilter" drives the Ribbon
+# rejection at open)
+"rocksdb.BuiltinBloomFilter"
+"ribbonfilter"
+"rocksdb.FixedPrefix.1"

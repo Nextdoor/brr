@@ -1,0 +1,57 @@
+Benchmark environment deployed!
+
+=== BRR ===
+  Shards:   {{ .Values.brr.shards | default 1 }}
+  Replicas: {{ .Values.brr.replicas | default 1 }}
+  Endpoint: {{ .Values.brr.fullnameOverride }}.{{ .Release.Namespace }}.svc:6379
+
+=== Valkey ===
+{{- if .Values.valkey.enabled }}
+  Endpoint: {{ include "benchmark.fullname" . }}-valkey.{{ .Release.Namespace }}.svc:6379
+{{- else }}
+  DISABLED
+{{- end }}
+
+=== Benchmark Pod ===
+{{- $totalKeys := .Values.setupJob.numKeys | int }}
+{{- if .Values.benchmarkPod.enabled }}
+
+  Exec into the benchmark pod:
+
+    kubectl exec -it -n {{ .Release.Namespace }} \
+      $(kubectl get pod -n {{ .Release.Namespace }} -l benchmark-role=bench -o jsonpath='{.items[0].metadata.name}') \
+      -- /bin/bash
+
+  Quick connectivity test:
+
+    valkey-cli -h $BRR_HOST -p $BRR_PORT PING
+    valkey-cli -h $VALKEY_HOST -p $VALKEY_PORT PING
+
+  Run memtier against BRR (read-only, 30s):
+
+    memtier_benchmark -s $BRR_HOST -p $BRR_PORT \
+      --key-prefix="bench:" --key-minimum=1 --key-maximum={{ $totalKeys }} \
+      --key-pattern=R:R --ratio=0:1 \
+      -t 4 -c 4 --pipeline=10 \
+      --test-time 30 --hide-histogram
+
+  Run memtier against Valkey (read-only, 30s):
+
+    memtier_benchmark -s $VALKEY_HOST -p $VALKEY_PORT \
+      --key-prefix="bench:" --key-minimum=1 --key-maximum={{ $totalKeys }} \
+      --key-pattern=R:R --ratio=0:1 \
+      -t 4 -c 4 --pipeline=10 \
+      --test-time 30 --hide-histogram
+{{- else }}
+  DISABLED
+{{- end }}
+
+=== Placement ===
+{{- if .Values.azAffinity.enabled }}
+Valkey and the setup Job follow the benchmark pod's availability zone, and
+Valkey avoids BRR's node. BRR and MinIO are placed by their own values.
+{{- else }}
+azAffinity is off: pods are not kept in one availability zone or on separate
+hosts. See the chart README's "Node placement" section.
+{{- end }}
+Check with: kubectl get pods -n {{ .Release.Namespace }} -o wide

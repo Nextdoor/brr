@@ -1,0 +1,26 @@
+# Build artifacts
+target/
+
+# Git
+.git/
+.gitignore
+
+# IDE and editor files
+.idea/
+.vscode/
+*.swp
+*.swo
+
+# Project-specific
+.beads/
+.claude/
+
+# Documentation (not needed in image)
+*.md
+LICENSE
+
+# Nix (flake.nix and flake.lock are kept for devcontainer builds)
+.envrc
+
+# Test fixtures
+testdata/

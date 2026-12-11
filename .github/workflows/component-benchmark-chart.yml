@@ -1,0 +1,174 @@
+name: Benchmark Chart
+
+on:
+    workflow_call:
+        inputs:
+            image-artifact:
+                description: "Artifact with the image tarball (loads as brr:test); when set, docker-tag is not pulled"
+                type: string
+                default: ""
+            tools-image-artifact:
+                description: "Artifact with the tools image tarball (loads as brr-tools:test); set together with image-artifact"
+                type: string
+                default: ""
+            docker-tag:
+                description: "Docker image tag for the brr and brr-tools images"
+                type: string
+                required: true
+
+jobs:
+    benchmark-chart:
+        name: Benchmark Chart (Kind + MinIO)
+        runs-on: ${{ fromJSON(format(vars.CI_RUNNER || '"ubuntu-24.04-arm"', github.run_id)) }}
+        permissions:
+            contents: read
+            packages: read
+        timeout-minutes: 15
+        steps:
+            - uses: actions/checkout@v7
+            - uses: ./.github/actions/setup-nix-env
+
+            - name: Login to GHCR
+              if: inputs.image-artifact == ''
+              uses: docker/login-action@v4
+              with:
+                  registry: ghcr.io
+                  username: ${{ github.actor }}
+                  password: ${{ secrets.GITHUB_TOKEN }}
+
+            - name: Download Docker image
+              if: inputs.image-artifact != ''
+              uses: actions/download-artifact@v8
+              with:
+                  name: ${{ inputs.image-artifact }}
+                  path: ${{ runner.temp }}/brr-image
+
+            - name: Download tools image
+              if: inputs.image-artifact != ''
+              uses: actions/download-artifact@v8
+              with:
+                  name: ${{ inputs.tools-image-artifact }}
+                  path: ${{ runner.temp }}/brr-tools-image
+
+            - name: Load Docker images
+              if: inputs.image-artifact != ''
+              run: |
+                  docker load -i "$RUNNER_TEMP/brr-image/image.tar"
+                  docker load -i "$RUNNER_TEMP/brr-tools-image/image.tar"
+
+            - name: Pull and tag Docker images
+              if: inputs.image-artifact == ''
+              env:
+                  TAG: ${{ inputs.docker-tag }}
+              run: |
+                  for name in brr brr-tools; do
+                      image="ghcr.io/${GITHUB_REPOSITORY_OWNER,,}/$name:$TAG"
+                      docker pull "$image"
+                      docker tag "$image" "$name:test"
+                  done
+
+            - name: Pull MinIO and Valkey images
+              env:
+                  MINIO_IMAGE: public.ecr.aws/chainguard/minio@sha256:a05a4497e8dce3cb7a7a1bf1872ba5d30ea988f1e8c22c9e0920503761c4b5f1
+              run: |
+                  docker pull "$MINIO_IMAGE"
+                  docker tag "$MINIO_IMAGE" minio:test
+                  docker pull valkey/valkey:9
+
+            - name: Create Kind cluster
+              run: |
+                  kind create cluster --name benchmark-ci --wait 60s
+
+            - name: Load images into Kind
+              run: |
+                  kind load docker-image brr:test --name benchmark-ci
+                  kind load docker-image brr-tools:test --name benchmark-ci
+                  kind load docker-image minio:test --name benchmark-ci
+                  kind load docker-image valkey/valkey:9 --name benchmark-ci
+
+            - name: Prepare Helm dependencies
+              run: |
+                  helm repo add minio https://charts.min.io/
+                  helm dependency build charts/benchmark/
+
+            - name: Helm lint
+              run: |
+                  helm lint charts/benchmark/ -f charts/benchmark/values.ci.yaml
+
+            - name: Deploy benchmark chart
+              run: |
+                  helm install benchmark charts/benchmark/ \
+                    -f charts/benchmark/values.ci.yaml \
+                    --kube-context kind-benchmark-ci \
+                    --timeout 10m
+
+            - name: Wait for all pods to be ready
+              run: |
+                  CTX="kind-benchmark-ci"
+                  echo "Waiting for MinIO..."
+                  kubectl --context "$CTX" wait pod -l app=minio \
+                    --for=condition=Ready --timeout=120s
+
+                  echo "Waiting for Valkey..."
+                  kubectl --context "$CTX" wait pod -l app.kubernetes.io/component=valkey \
+                    --for=condition=Ready --timeout=120s
+
+                  echo "Waiting for BRR (data must be uploaded by setup hook first)..."
+                  kubectl --context "$CTX" wait pod -l app.kubernetes.io/name=brr \
+                    --for=condition=Ready --timeout=300s
+
+            - name: Verify BRR responds to PING
+              run: |
+                  CTX="kind-benchmark-ci"
+                  # The brr image is distroless (no valkey-cli), so query brr's
+                  # client Service from the Valkey pod's valkey-cli instead.
+                  VALKEY_POD=$(kubectl --context "$CTX" \
+                    get pod -l app.kubernetes.io/component=valkey -o jsonpath='{.items[0].metadata.name}')
+                  PONG=$(kubectl --context "$CTX" exec "$VALKEY_POD" -- valkey-cli -h benchmark-brr PING 2>&1)
+                  echo "BRR PING response: $PONG"
+                  echo "$PONG" | grep -q PONG || { echo "ERROR: BRR did not respond with PONG"; exit 1; }
+
+            - name: Verify BRR has data
+              run: |
+                  CTX="kind-benchmark-ci"
+                  VALKEY_POD=$(kubectl --context "$CTX" \
+                    get pod -l app.kubernetes.io/component=valkey -o jsonpath='{.items[0].metadata.name}')
+                  RESULT=$(kubectl --context "$CTX" exec "$VALKEY_POD" -- valkey-cli -h benchmark-brr SCAN 0 COUNT 5 2>&1)
+                  echo "BRR SCAN result: $RESULT"
+                  echo "$RESULT" | grep -q "bench:" || { echo "ERROR: BRR has no bench keys"; exit 1; }
+
+            - name: Verify Valkey has data
+              run: |
+                  CTX="kind-benchmark-ci"
+                  VALKEY_POD=$(kubectl --context "$CTX" \
+                    get pod -l app.kubernetes.io/component=valkey -o jsonpath='{.items[0].metadata.name}')
+                  DBSIZE=$(kubectl --context "$CTX" exec "$VALKEY_POD" -- valkey-cli DBSIZE 2>&1)
+                  echo "Valkey DBSIZE: $DBSIZE"
+                  echo "$DBSIZE" | grep -qE '[1-9]' || { echo "ERROR: Valkey has no keys"; exit 1; }
+
+            - name: Collect diagnostics on failure
+              if: failure()
+              run: |
+                  CTX="kind-benchmark-ci"
+                  echo "=== Pods ==="
+                  kubectl --context "$CTX" get pods -A || true
+                  echo ""
+                  echo "=== Events ==="
+                  kubectl --context "$CTX" get events --sort-by='.lastTimestamp' | tail -40 || true
+                  echo ""
+                  echo "=== BRR Logs ==="
+                  kubectl --context "$CTX" logs -l app.kubernetes.io/name=brr --tail=100 --all-containers=true || true
+                  echo ""
+                  echo "=== MinIO Logs ==="
+                  kubectl --context "$CTX" logs -l app=minio --tail=50 || true
+                  echo ""
+                  echo "=== Valkey Logs ==="
+                  kubectl --context "$CTX" logs -l app.kubernetes.io/component=valkey --tail=50 || true
+                  echo ""
+                  echo "=== Helm Status ==="
+                  helm status benchmark --kube-context "$CTX" || true
+
+            - name: Cleanup
+              if: always()
+              run: |
+                  kind delete cluster --name benchmark-ci || true

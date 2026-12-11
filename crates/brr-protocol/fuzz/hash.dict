@@ -1,0 +1,9 @@
+# Dictionary for the hash_slot target: hashtag structure tokens. The slot
+# computation only branches on brace placement, so these are the bytes that
+# matter; everything else is CRC payload.
+"{"
+"}"
+"{}"
+"{user1000}"
+"{{"
+"}}"

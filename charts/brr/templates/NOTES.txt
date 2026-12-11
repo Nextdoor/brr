@@ -1,0 +1,51 @@
+BRR cluster deployed successfully!
+
+Cluster topology:
+  Shards:     {{ .Values.shards }}
+  Replicas:   {{ .Values.replicas }} per shard
+  Total pods: {{ mul (int .Values.shards) (int .Values.replicas) }}
+
+{{- if .Values.service.enabled }}
+
+Connect to the cluster:
+  kubectl run redis-cli --rm -it --image redis:7 -- \
+    redis-cli -h {{ include "brr.fullname" . }}.{{ .Release.Namespace }}.svc -c
+{{- end }}
+
+Headless services (per-shard DNS):
+{{- $fullname := include "brr.fullname" . }}
+{{- range $i := until (int .Values.shards) }}
+  {{ $fullname }}-shard-{{ $i }}.{{ $.Release.Namespace }}.svc
+{{- end }}
+
+Shard count safety:
+  This cluster is locked to {{ .Values.shards }} shard(s). Each pod derives its
+  slot ownership from shard_count, so changing it during a rolling update means
+  old and new pods will disagree on which shard owns which slots — serving
+  stale or incorrect data for any key whose ownership shifted.
+
+  Helm will refuse any upgrade that changes .Values.shards. To override:
+
+    helm upgrade {{ .Release.Name }} ... --set dangerouslyAllowShardCountChange=true
+
+  Only do this after taking the cluster offline or with a coordinated
+  migration plan. This guard only applies to upgrades — a fresh install
+  after helm uninstall can use any shard count.
+
+Monitor:
+  kubectl port-forward pod/{{ include "brr.fullname" . }}-shard-0-0 8080:8080
+  curl http://localhost:8080/status
+
+{{- if not (and .Values.config.storage .Values.config.storage.manifestPath) }}
+
+WARNING: config.storage.manifestPath is not set! Pods will fail to start
+without a valid S3 manifest path. Set it with:
+  --set config.storage.manifestPath=s3://your-bucket/manifests/
+{{- end }}
+
+{{- if .Values.aws.accessKeyId }}
+
+WARNING: Using inline AWS credentials. This is suitable for dev/test only.
+For production, use IRSA (serviceAccount.annotations) or an existing Secret
+(aws.existingSecret).
+{{- end }}

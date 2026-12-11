@@ -1,0 +1,22 @@
+{{- $shardCount := int .Values.shards }}
+{{- $fullname := include "brr.fullname" . }}
+{{- range $i := until $shardCount }}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ $fullname }}-shard-{{ $i }}
+  namespace: {{ $.Release.Namespace }}
+  labels:
+    {{- include "brr.shardLabels" (dict "root" $ "shardIndex" $i) | nindent 4 }}
+spec:
+  type: ClusterIP
+  clusterIP: None
+  selector:
+    {{- include "brr.shardSelectorLabels" (dict "root" $ "shardIndex" $i) | nindent 4 }}
+  ports:
+    - name: redis
+      port: 6379
+      targetPort: redis
+      protocol: TCP
+{{- end }}

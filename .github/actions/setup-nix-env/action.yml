@@ -1,0 +1,103 @@
+name: Setup Environment
+description: Sets up RunsOn cache, Nix with tarball caching, direnv, Rust toolchain, and sccache
+runs:
+    using: composite
+    steps:
+        - name: Setup RunsOn
+          uses: runs-on/action@v2
+          with:
+              metrics: cpu,memory,disk,io
+
+        - name: Install Nix
+          uses: DeterminateSystems/nix-installer-action@v23
+          with:
+              determinate: false
+
+        - name: Restore Nix store cache
+          id: nix-cache
+          uses: actions/cache/restore@v6
+          with:
+              path: /tmp/nix-store-cache.nar
+              key: nix-store-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('flake.lock', 'flake.nix') }}
+
+        - name: Import Nix store from cache
+          if: steps.nix-cache.outputs.cache-hit == 'true'
+          shell: bash
+          run: |
+              echo "Importing Nix store from cached closure..."
+              nix-store --import < /tmp/nix-store-cache.nar
+              rm -f /tmp/nix-store-cache.nar
+              echo "Nix store imported from cache"
+
+        - name: Build dev shell
+          if: steps.nix-cache.outputs.cache-hit != 'true'
+          shell: bash
+          run: |
+              echo "Building Nix dev shell..."
+              nix develop --command true
+
+        - name: Export Nix store closure for caching
+          if: steps.nix-cache.outputs.cache-hit != 'true' && github.ref == 'refs/heads/main'
+          shell: bash
+          run: |
+              SYSTEM=$(nix eval --impure --raw --expr 'builtins.currentSystem')
+              SHELL_PATH=$(nix build .#devShells.${SYSTEM}.default --no-link --print-out-paths)
+              nix-store --export $(nix-store --query --requisites $SHELL_PATH) > /tmp/nix-store-cache.nar
+              echo "Nix store closure exported: $(du -h /tmp/nix-store-cache.nar | cut -f1)"
+
+        - name: Save Nix store cache
+          if: steps.nix-cache.outputs.cache-hit != 'true' && github.ref == 'refs/heads/main'
+          uses: actions/cache/save@v6
+          with:
+              path: /tmp/nix-store-cache.nar
+              key: nix-store-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('flake.lock', 'flake.nix') }}
+
+        - name: Install direnv and load environment
+          shell: bash
+          run: |
+              # Install direnv (pinned version)
+              DIRENV_VERSION="2.35.0"
+              ARCH=$(uname -m)
+              case "$ARCH" in
+                  x86_64) DIRENV_ARCH="amd64" ;;
+                  aarch64) DIRENV_ARCH="arm64" ;;
+                  *) echo "Unsupported architecture: $ARCH"; exit 1 ;;
+              esac
+              curl -sfLo /tmp/direnv "https://github.com/direnv/direnv/releases/download/v${DIRENV_VERSION}/direnv.linux-${DIRENV_ARCH}"
+              chmod +x /tmp/direnv
+              mkdir -p "$HOME/.local/bin"
+              mv /tmp/direnv "$HOME/.local/bin/direnv"
+              export PATH="$HOME/.local/bin:$PATH"
+
+              # Load the Nix environment and export to GitHub Actions
+              direnv allow .
+              direnv export gha >> "$GITHUB_ENV"
+
+        - name: Setup Rust cache
+          uses: Swatinem/rust-cache@v2
+
+        - name: Restore sccache cache
+          uses: actions/cache/restore@v6
+          with:
+              path: ~/.cache/sccache
+              key: sccache-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('Cargo.lock') }}
+              restore-keys: sccache-${{ runner.os }}-${{ runner.arch }}-
+
+        - name: Setup sccache
+          uses: mozilla-actions/sccache-action@v0.0.11
+          with:
+              # Disable noisy per-crate annotations in the GitHub Actions UI.
+              disable_annotations: true
+              # Note: SCCACHE_GHA_ENABLED is intentionally NOT set because it is
+              # incompatible with runs-on's S3-backed cache proxy (proxy ignores
+              # Content-Type and JSON-decodes protobuf Twirp requests → HTTP 400).
+              # See: https://github.com/Nextdoor/brr/pull/158#issuecomment-3882193506
+
+        - name: Configure sccache
+          shell: bash
+          run: |
+              # Nix shell sets RUSTC_WRAPPER to the Nix-provided sccache, but
+              # mozilla-actions/sccache-action installs its own binary and starts
+              # its own server.  Point RUSTC_WRAPPER at the action-managed binary
+              # so the post-step can collect stats.
+              echo "RUSTC_WRAPPER=sccache" >> $GITHUB_ENV

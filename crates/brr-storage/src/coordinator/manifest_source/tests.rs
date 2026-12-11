@@ -1,0 +1,856 @@
+use super::*;
+use object_store::memory::InMemory;
+use object_store::PutPayload;
+use std::fs;
+use tempfile::TempDir;
+
+fn make_manifest_json(keyspace: &str) -> String {
+    format!(
+        r#"{{
+            "keyspace": "{}",
+            "version": "v1",
+            "num_slot_groups": 1,
+            "slot_groups": [{{
+                "start_slot": 0,
+                "end_slot": 16383,
+                "base": [{{
+                    "path": "s3://bucket/{}/data.sst",
+                    "checksum": "sha256:abcdef1234567890abcdef1234567890abcdef1234567890abcdef1234567890",
+                    "size_bytes": 1000
+                }}]
+            }}]
+        }}"#,
+        keyspace, keyspace
+    )
+}
+
+fn make_empty_shard_manifest_json(keyspace: &str) -> String {
+    format!(
+        r#"{{
+            "keyspace": "{}",
+            "version": "v1",
+            "num_slot_groups": 1,
+            "slot_groups": [{{
+                "start_slot": 0,
+                "end_slot": 16383,
+                "base": []
+            }}]
+        }}"#,
+        keyspace
+    )
+}
+
+#[tokio::test]
+async fn test_filesystem_fetch_all() {
+    let temp_dir = TempDir::new().unwrap();
+
+    fs::write(
+        temp_dir.path().join("users.json"),
+        make_manifest_json("users"),
+    )
+    .unwrap();
+    fs::write(
+        temp_dir.path().join("products.json"),
+        make_manifest_json("products"),
+    )
+    .unwrap();
+
+    let mut source = FilesystemManifestSource::new(temp_dir.path());
+    let manifests = source.fetch_all().await.unwrap().manifests;
+
+    assert_eq!(manifests.len(), 2);
+    assert_eq!(manifests[0].keyspace, "products");
+    assert_eq!(manifests[1].keyspace, "users");
+}
+
+#[tokio::test]
+async fn test_manifest_source_selects_filesystem() {
+    let temp_dir = TempDir::new().unwrap();
+
+    fs::write(
+        temp_dir.path().join("test.json"),
+        make_manifest_json("test"),
+    )
+    .unwrap();
+
+    let mut source = ManifestSource::new(temp_dir.path().to_string_lossy().to_string());
+    let manifests = source.fetch_all().await.unwrap().manifests;
+
+    assert_eq!(manifests.len(), 1);
+    assert_eq!(manifests[0].keyspace, "test");
+}
+
+#[tokio::test]
+async fn test_manifest_source_file_prefix() {
+    let temp_dir = TempDir::new().unwrap();
+
+    fs::write(
+        temp_dir.path().join("test.json"),
+        make_manifest_json("test"),
+    )
+    .unwrap();
+
+    let path = format!("file://{}", temp_dir.path().display());
+    let mut source = ManifestSource::new(path);
+    let manifests = source.fetch_all().await.unwrap().manifests;
+
+    assert_eq!(manifests.len(), 1);
+    assert_eq!(manifests[0].keyspace, "test");
+}
+
+#[tokio::test]
+async fn test_keyspace_mismatch_is_reported_against_the_filename() {
+    let temp_dir = TempDir::new().unwrap();
+
+    fs::write(
+        temp_dir.path().join("wrong.json"),
+        make_manifest_json("correct_keyspace"),
+    )
+    .unwrap();
+    fs::write(
+        temp_dir.path().join("users.json"),
+        make_manifest_json("users"),
+    )
+    .unwrap();
+
+    let mut source = ManifestSource::new(temp_dir.path().to_string_lossy().to_string());
+    let set = source.fetch_all().await.unwrap();
+
+    assert_eq!(set.manifests.len(), 1);
+    assert_eq!(set.manifests[0].keyspace, "users");
+    assert_eq!(set.invalid.len(), 1);
+    assert_eq!(set.invalid[0].keyspace, "wrong");
+    assert!(
+        set.invalid[0].reason.contains("doesn't match"),
+        "{}",
+        set.invalid[0].reason
+    );
+}
+
+#[tokio::test]
+async fn test_empty_directory() {
+    let temp_dir = TempDir::new().unwrap();
+
+    let mut source = ManifestSource::new(temp_dir.path().to_string_lossy().to_string());
+    let manifests = source.fetch_all().await.unwrap().manifests;
+
+    assert!(manifests.is_empty());
+}
+
+#[tokio::test]
+async fn test_fetch_all_accepts_empty_shard_files() {
+    let temp_dir = TempDir::new().unwrap();
+
+    fs::write(
+        temp_dir.path().join("bridge_canary_brr.json"),
+        make_empty_shard_manifest_json("bridge_canary_brr"),
+    )
+    .unwrap();
+
+    let mut source = ManifestSource::new(temp_dir.path().to_string_lossy().to_string());
+    let manifests = source.fetch_all().await.unwrap().manifests;
+
+    assert_eq!(manifests.len(), 1);
+    assert_eq!(manifests[0].keyspace, "bridge_canary_brr");
+    assert_eq!(manifests[0].slot_groups.len(), 1);
+    assert!(manifests[0].slot_groups[0].base.is_empty());
+}
+
+#[tokio::test]
+async fn test_nonexistent_directory() {
+    let mut source = ManifestSource::new("/nonexistent/path/to/manifests".to_string());
+    let result = source.fetch_all().await;
+
+    assert!(result.is_err());
+    assert!(matches!(
+        result.unwrap_err(),
+        ManifestSourceError::DirectoryReadError { .. }
+    ));
+}
+
+#[tokio::test]
+async fn test_filesystem_skips_empty_keyspace_filename() {
+    let temp_dir = TempDir::new().unwrap();
+
+    // A file named ".json" has an empty keyspace after stripping the extension
+    fs::write(temp_dir.path().join(".json"), make_manifest_json("")).unwrap();
+    // Also add a valid manifest to ensure processing continues
+    fs::write(
+        temp_dir.path().join("valid.json"),
+        make_manifest_json("valid"),
+    )
+    .unwrap();
+
+    let mut source = FilesystemManifestSource::new(temp_dir.path());
+    let manifests = source.fetch_all().await.unwrap().manifests;
+
+    assert_eq!(manifests.len(), 1, "empty-keyspace file should be skipped");
+    assert_eq!(manifests[0].keyspace, "valid");
+}
+
+#[tokio::test]
+async fn test_filesystem_parse_error_is_reported_and_other_manifests_still_load() {
+    let temp_dir = TempDir::new().unwrap();
+
+    fs::write(temp_dir.path().join("broken.json"), "not valid json {{{").unwrap();
+    fs::write(temp_dir.path().join("not_utf8.json"), [0xff, 0xfe, 0x00]).unwrap();
+    fs::write(
+        temp_dir.path().join("users.json"),
+        make_manifest_json("users"),
+    )
+    .unwrap();
+
+    let mut source = FilesystemManifestSource::new(temp_dir.path());
+    let set = source.fetch_all().await.unwrap();
+
+    assert_eq!(set.manifests.len(), 1);
+    assert_eq!(set.manifests[0].keyspace, "users");
+    let invalid: Vec<&str> = set.invalid.iter().map(|m| m.keyspace.as_str()).collect();
+    assert_eq!(invalid, vec!["broken", "not_utf8"]);
+    assert!(set.invalid[0]
+        .reason
+        .contains("Failed to parse manifest for 'broken'"));
+}
+
+#[test]
+fn test_manifest_source_error_from_manifest_error() {
+    use crate::manifest::ManifestError;
+
+    let manifest_err = ManifestError::InvalidChecksum("bad hash".to_string());
+    let display_msg = manifest_err.to_string();
+
+    let source_err: ManifestSourceError = manifest_err.into();
+    match source_err {
+        ManifestSourceError::ParseError {
+            keyspace, reason, ..
+        } => {
+            assert_eq!(
+                keyspace, "unknown",
+                "From<ManifestError> should use 'unknown' as keyspace"
+            );
+            assert_eq!(
+                reason, display_msg,
+                "reason should preserve the original error message"
+            );
+        }
+        other => panic!("expected ParseError, got: {other:?}"),
+    }
+}
+
+#[tokio::test]
+async fn test_skips_non_json_files() {
+    let temp_dir = TempDir::new().unwrap();
+
+    fs::write(
+        temp_dir.path().join("valid.json"),
+        make_manifest_json("valid"),
+    )
+    .unwrap();
+    fs::write(temp_dir.path().join("readme.txt"), "ignored").unwrap();
+    fs::write(temp_dir.path().join("data.json.bak"), "ignored").unwrap();
+
+    let mut source = ManifestSource::new(temp_dir.path().to_string_lossy().to_string());
+    let manifests = source.fetch_all().await.unwrap().manifests;
+
+    assert_eq!(manifests.len(), 1);
+    assert_eq!(manifests[0].keyspace, "valid");
+}
+
+#[tokio::test]
+async fn test_filesystem_drops_legacy_removal_manifest() {
+    let temp_dir = TempDir::new().unwrap();
+
+    fs::write(
+        temp_dir.path().join("users.json"),
+        make_manifest_json("users"),
+    )
+    .unwrap();
+    fs::write(
+        temp_dir.path().join("deprecated.json"),
+        r#"{"keyspace": "deprecated", "remove": true}"#,
+    )
+    .unwrap();
+
+    let mut source = FilesystemManifestSource::new(temp_dir.path());
+    let manifests = source.fetch_all().await.unwrap().manifests;
+
+    // The legacy removal manifest behaves like a deleted manifest file.
+    assert_eq!(manifests.len(), 1);
+    assert_eq!(manifests[0].keyspace, "users");
+}
+
+#[tokio::test]
+async fn test_s3_parse_error_is_reported_and_retried_next_poll() {
+    let store = Arc::new(InMemory::new());
+    for (key, body) in [
+        ("manifests/users.json", make_manifest_json("users")),
+        ("manifests/broken.json", "not valid json {{{".to_string()),
+    ] {
+        store
+            .put(&ObjPath::from(key), PutPayload::from_bytes(body.into()))
+            .await
+            .unwrap();
+    }
+
+    let mut source = S3ManifestSource::new("s3://bucket/manifests/");
+    source.set_object_store(store.clone());
+
+    let set = source.fetch_all().await.unwrap();
+    assert_eq!(set.manifests.len(), 1);
+    assert_eq!(set.manifests[0].keyspace, "users");
+    assert_eq!(set.invalid.len(), 1);
+    assert_eq!(set.invalid[0].keyspace, "broken");
+    assert_eq!(
+        source.cache_size(),
+        2,
+        "the parse failure is cached by etag like a parsed manifest"
+    );
+
+    let again = source.fetch_all().await.unwrap();
+    assert_eq!(again.manifests.len(), 1);
+    assert_eq!(again.invalid.len(), 1);
+    assert_eq!(again.invalid[0].reason, set.invalid[0].reason);
+
+    store
+        .put(
+            &ObjPath::from("manifests/broken.json"),
+            PutPayload::from_bytes(make_manifest_json("broken").into()),
+        )
+        .await
+        .unwrap();
+    let set = source.fetch_all().await.unwrap();
+    assert_eq!(set.manifests.len(), 2);
+    assert!(set.invalid.is_empty());
+}
+
+#[tokio::test]
+async fn test_s3_fetch_all_drops_legacy_removal_manifest() {
+    let store = Arc::new(InMemory::new());
+
+    store
+        .put(
+            &ObjPath::from("manifests/users.json"),
+            PutPayload::from_bytes(make_manifest_json("users").into()),
+        )
+        .await
+        .unwrap();
+    store
+        .put(
+            &ObjPath::from("manifests/deprecated.json"),
+            PutPayload::from_bytes(r#"{"keyspace": "deprecated", "remove": true}"#.into()),
+        )
+        .await
+        .unwrap();
+
+    let mut source = S3ManifestSource::new("s3://bucket/manifests/");
+    source.set_object_store(store);
+
+    let manifests = source.fetch_all().await.unwrap().manifests;
+    assert_eq!(manifests.len(), 1);
+    assert_eq!(manifests[0].keyspace, "users");
+
+    // The removal manifest stays cached so it is not refetched each poll.
+    assert_eq!(source.cache_size(), 2);
+    let manifests = source.fetch_all().await.unwrap().manifests;
+    assert_eq!(manifests.len(), 1);
+}
+
+#[tokio::test]
+async fn test_s3_fetch_all_does_not_recurse_under_manifest_prefix() {
+    let store = Arc::new(InMemory::new());
+
+    store
+        .put(
+            &ObjPath::from("manifests/top_level.json"),
+            PutPayload::from_bytes(make_manifest_json("top_level").into()),
+        )
+        .await
+        .unwrap();
+    store
+        .put(
+            &ObjPath::from("manifests/nested/should_be_ignored.json"),
+            PutPayload::from_bytes(make_manifest_json("should_be_ignored").into()),
+        )
+        .await
+        .unwrap();
+
+    let mut source = S3ManifestSource::new("s3://bucket/manifests/");
+    source.set_object_store(store);
+
+    let manifests = source.fetch_all().await.unwrap().manifests;
+    assert_eq!(manifests.len(), 1);
+    assert_eq!(manifests[0].keyspace, "top_level");
+}
+
+#[tokio::test]
+async fn test_s3_fetch_all_cache_hit_on_second_call() {
+    let store = Arc::new(InMemory::new());
+
+    store
+        .put(
+            &ObjPath::from("manifests/cached.json"),
+            PutPayload::from_bytes(make_manifest_json("cached").into()),
+        )
+        .await
+        .unwrap();
+
+    let mut source = S3ManifestSource::new("s3://bucket/manifests/");
+    source.set_object_store(store);
+
+    // First call: cache miss — fetches from store
+    let manifests = source.fetch_all().await.unwrap().manifests;
+    assert_eq!(manifests.len(), 1);
+    assert_eq!(manifests[0].keyspace, "cached");
+    assert_eq!(source.cache_size(), 1);
+
+    // Second call: cache hit (same etag)
+    let manifests = source.fetch_all().await.unwrap().manifests;
+    assert_eq!(manifests.len(), 1);
+    assert_eq!(manifests[0].keyspace, "cached");
+}
+
+#[tokio::test]
+async fn test_s3_fetch_all_stale_cache_evicted() {
+    let store = Arc::new(InMemory::new());
+
+    store
+        .put(
+            &ObjPath::from("manifests/ephemeral.json"),
+            PutPayload::from_bytes(make_manifest_json("ephemeral").into()),
+        )
+        .await
+        .unwrap();
+
+    let mut source = S3ManifestSource::new("s3://bucket/manifests/");
+    source.set_object_store(store.clone());
+
+    let manifests = source.fetch_all().await.unwrap().manifests;
+    assert_eq!(manifests.len(), 1);
+    assert_eq!(source.cache_size(), 1);
+
+    // Remove the manifest from the store
+    store
+        .delete(&ObjPath::from("manifests/ephemeral.json"))
+        .await
+        .unwrap();
+
+    // Next fetch: stale cache entry should be evicted
+    let manifests = source.fetch_all().await.unwrap().manifests;
+    assert_eq!(manifests.len(), 0);
+    assert_eq!(source.cache_size(), 0);
+}
+
+// =====================================================================
+// classify_object_store_error / credential_hint_from_message / hint()
+// =====================================================================
+
+/// Helper: build a fake `object_store::Error::Generic`.
+fn generic_err(msg: &str) -> object_store::Error {
+    object_store::Error::Generic {
+        store: "test",
+        source: msg.into(),
+    }
+}
+
+// -- Typed variant tests (the primary classification path) -----------
+
+#[test]
+fn test_classify_unauthenticated_variant() {
+    let err = object_store::Error::Unauthenticated {
+        path: "s3://bucket/key".into(),
+        source: "missing credentials".into(),
+    };
+    assert!(matches!(
+        classify_object_store_error(&err),
+        Some(ObjectStoreHint::CredentialsUnavailable)
+    ));
+}
+
+#[test]
+fn test_classify_permission_denied_variant() {
+    let err = object_store::Error::PermissionDenied {
+        path: "s3://bucket/key".into(),
+        source: "forbidden".into(),
+    };
+    assert!(matches!(
+        classify_object_store_error(&err),
+        Some(ObjectStoreHint::AccessDenied)
+    ));
+}
+
+// -- Generic-variant fallback (string heuristics) --------------------
+
+#[test]
+fn test_classify_generic_with_expired_token() {
+    let err = generic_err("ExpiredToken: The security token is expired");
+    assert!(matches!(
+        classify_object_store_error(&err),
+        Some(ObjectStoreHint::ExpiredToken)
+    ));
+}
+
+#[test]
+fn test_classify_generic_with_expired_token_lowercase() {
+    let err = generic_err("Request failed due to expired token");
+    assert!(matches!(
+        classify_object_store_error(&err),
+        Some(ObjectStoreHint::ExpiredToken)
+    ));
+}
+
+#[test]
+fn test_classify_generic_with_imds_ip() {
+    let err = generic_err(
+        "Error after 10 retries, source: error sending request for url (http://169.254.169.254/latest/api/token)",
+    );
+    assert!(matches!(
+        classify_object_store_error(&err),
+        Some(ObjectStoreHint::CredentialsUnavailable)
+    ));
+}
+
+#[test]
+fn test_classify_generic_with_imds_path() {
+    let err = generic_err("error sending request for url /latest/api/token");
+    assert!(matches!(
+        classify_object_store_error(&err),
+        Some(ObjectStoreHint::CredentialsUnavailable)
+    ));
+}
+
+#[test]
+fn test_classify_generic_no_hint() {
+    let err = generic_err("connection timeout");
+    assert!(classify_object_store_error(&err).is_none());
+}
+
+#[test]
+fn test_classify_not_found_no_hint() {
+    let err = object_store::Error::NotFound {
+        path: "s3://bucket/missing".into(),
+        source: "not found".into(),
+    };
+    assert!(classify_object_store_error(&err).is_none());
+}
+
+// -- object_store_error() integration --------------------------------
+
+#[test]
+fn test_object_store_error_with_typed_unauthenticated() {
+    let err = object_store::Error::Unauthenticated {
+        path: "key".into(),
+        source: "no creds".into(),
+    };
+    let e = object_store_error("s3://bucket/prefix/", &err);
+    match &e {
+        ManifestSourceError::ObjectStoreError { url, hint, .. } => {
+            assert_eq!(url, "s3://bucket/prefix/");
+            assert!(matches!(
+                hint,
+                Some(ObjectStoreHint::CredentialsUnavailable)
+            ));
+        }
+        other => panic!("expected ObjectStoreError, got {other:?}"),
+    }
+}
+
+#[test]
+fn test_object_store_error_with_generic_no_hint() {
+    let err = generic_err("connection reset");
+    let e = object_store_error("s3://bucket/prefix/", &err);
+    match &e {
+        ManifestSourceError::ObjectStoreError { error, hint, .. } => {
+            assert!(error.contains("connection reset"));
+            assert!(hint.is_none());
+        }
+        other => panic!("expected ObjectStoreError, got {other:?}"),
+    }
+}
+
+// -- ManifestSourceError::hint() accessor ----------------------------
+
+#[test]
+fn test_manifest_source_error_hint_method() {
+    // ObjectStoreError with hint
+    let err = object_store::Error::PermissionDenied {
+        path: "k".into(),
+        source: "denied".into(),
+    };
+    let e = object_store_error("s3://b/p", &err);
+    assert!(matches!(e.hint(), Some(ObjectStoreHint::AccessDenied)));
+
+    // ObjectStoreError without hint
+    let e = object_store_error("s3://b/p", &generic_err("timeout"));
+    assert!(e.hint().is_none());
+
+    // Non-ObjectStoreError variant
+    let e = ManifestSourceError::InvalidUrl("bad".into());
+    assert!(e.hint().is_none());
+}
+
+// -- Display output --------------------------------------------------
+
+#[test]
+fn test_object_store_hint_display() {
+    let h = ObjectStoreHint::CredentialsUnavailable;
+    let msg = h.to_string();
+    assert!(
+        msg.contains("IMDS"),
+        "CredentialsUnavailable should mention IMDS: {msg}"
+    );
+
+    let h = ObjectStoreHint::AccessDenied;
+    let msg = h.to_string();
+    assert!(
+        msg.contains("s3:ListBucket"),
+        "AccessDenied should mention required permissions: {msg}"
+    );
+
+    let h = ObjectStoreHint::ExpiredToken;
+    let msg = h.to_string();
+    assert!(
+        msg.contains("expired"),
+        "ExpiredToken should mention expiry: {msg}"
+    );
+}
+
+#[tokio::test]
+async fn test_filesystem_reports_when_each_manifest_was_written() {
+    let temp_dir = TempDir::new().unwrap();
+    fs::write(
+        temp_dir.path().join("users.json"),
+        make_manifest_json("users"),
+    )
+    .unwrap();
+    fs::write(temp_dir.path().join("broken.json"), "not valid json").unwrap();
+    let written = chrono::Utc::now();
+
+    let set = FilesystemManifestSource::new(temp_dir.path())
+        .fetch_all()
+        .await
+        .unwrap();
+
+    let mut keyspaces: Vec<&str> = set.modified.keys().map(String::as_str).collect();
+    keyspaces.sort();
+    assert_eq!(keyspaces, vec!["broken", "users"]);
+    let users = set.modified["users"];
+    assert!((written - users).num_seconds().abs() < 60, "{users}");
+}
+
+#[tokio::test]
+async fn test_s3_reports_when_each_manifest_was_written() {
+    let store = Arc::new(InMemory::new());
+    for (key, body) in [
+        ("manifests/users.json", make_manifest_json("users")),
+        ("manifests/broken.json", "not valid json".to_string()),
+    ] {
+        store
+            .put(&ObjPath::from(key), PutPayload::from_bytes(body.into()))
+            .await
+            .unwrap();
+    }
+    let users_meta = store
+        .head(&ObjPath::from("manifests/users.json"))
+        .await
+        .unwrap();
+
+    let mut source = S3ManifestSource::new("s3://bucket/manifests/");
+    source.set_object_store(store.clone());
+    let set = source.fetch_all().await.unwrap();
+
+    assert_eq!(set.modified.get("users"), Some(&users_meta.last_modified));
+    assert!(set.modified.contains_key("broken"));
+}
+
+#[tokio::test]
+async fn test_filesystem_reports_a_symlinked_manifests_target_write_time() {
+    let temp_dir = TempDir::new().unwrap();
+    let manifest_dir = temp_dir.path().join("manifests");
+    fs::create_dir(&manifest_dir).unwrap();
+    let target = temp_dir.path().join("users-v2.json");
+    fs::write(&target, make_manifest_json("users")).unwrap();
+    let written = std::time::SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(1_700_000_000);
+    fs::File::options()
+        .write(true)
+        .open(&target)
+        .unwrap()
+        .set_modified(written)
+        .unwrap();
+    std::os::unix::fs::symlink(&target, manifest_dir.join("users.json")).unwrap();
+
+    let set = FilesystemManifestSource::new(&manifest_dir)
+        .fetch_all()
+        .await
+        .unwrap();
+
+    assert_eq!(set.manifests.len(), 1);
+    assert_eq!(
+        set.modified.get("users"),
+        Some(&DateTime::<Utc>::from(written)),
+        "the age must follow the file brr reads, not the link"
+    );
+}
+
+/// Lists `inner`'s objects under one fixed ETag and a settable LastModified,
+/// and counts GETs: a stand-in for a byte-identical S3 rewrite, which keeps
+/// its ETag while LastModified advances.
+mod relisted_store {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::Mutex;
+
+    use async_trait::async_trait;
+    use chrono::{DateTime, Utc};
+    use futures::stream::BoxStream;
+    use object_store::memory::InMemory;
+    use object_store::path::Path;
+    use object_store::{
+        CopyOptions, GetOptions, GetResult, ListResult, MultipartUpload, ObjectMeta, ObjectStore,
+        PutMultipartOptions, PutOptions, PutPayload, PutResult, Result,
+    };
+
+    const ETAG: &str = "unchanged";
+
+    #[derive(Debug)]
+    pub(super) struct RelistedStore {
+        pub(super) inner: InMemory,
+        pub(super) last_modified: Mutex<DateTime<Utc>>,
+        pub(super) gets: AtomicUsize,
+        /// When set, a GET returns this ETag and LastModified instead, as if
+        /// the object was overwritten after the LIST.
+        pub(super) overwritten: Mutex<Option<(String, DateTime<Utc>)>>,
+    }
+
+    impl RelistedStore {
+        pub(super) fn new(last_modified: DateTime<Utc>) -> Self {
+            Self {
+                inner: InMemory::new(),
+                last_modified: Mutex::new(last_modified),
+                gets: AtomicUsize::new(0),
+                overwritten: Mutex::new(None),
+            }
+        }
+
+        fn relist(&self, mut meta: ObjectMeta) -> ObjectMeta {
+            meta.e_tag = Some(ETAG.to_string());
+            meta.last_modified = *self.last_modified.lock().unwrap();
+            meta
+        }
+    }
+
+    impl std::fmt::Display for RelistedStore {
+        fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            write!(f, "RelistedStore")
+        }
+    }
+
+    #[async_trait]
+    impl ObjectStore for RelistedStore {
+        async fn put_opts(
+            &self,
+            location: &Path,
+            payload: PutPayload,
+            opts: PutOptions,
+        ) -> Result<PutResult> {
+            self.inner.put_opts(location, payload, opts).await
+        }
+
+        async fn put_multipart_opts(
+            &self,
+            location: &Path,
+            opts: PutMultipartOptions,
+        ) -> Result<Box<dyn MultipartUpload>> {
+            self.inner.put_multipart_opts(location, opts).await
+        }
+
+        async fn get_opts(&self, location: &Path, options: GetOptions) -> Result<GetResult> {
+            self.gets.fetch_add(1, Ordering::SeqCst);
+            let mut result = self.inner.get_opts(location, options).await?;
+            result.meta = self.relist(result.meta);
+            if let Some((etag, last_modified)) = self.overwritten.lock().unwrap().clone() {
+                result.meta.e_tag = Some(etag);
+                result.meta.last_modified = last_modified;
+            }
+            Ok(result)
+        }
+
+        fn delete_stream(
+            &self,
+            locations: BoxStream<'static, Result<Path>>,
+        ) -> BoxStream<'static, Result<Path>> {
+            self.inner.delete_stream(locations)
+        }
+
+        fn list(&self, prefix: Option<&Path>) -> BoxStream<'static, Result<ObjectMeta>> {
+            self.inner.list(prefix)
+        }
+
+        async fn list_with_delimiter(&self, prefix: Option<&Path>) -> Result<ListResult> {
+            let mut listed = self.inner.list_with_delimiter(prefix).await?;
+            listed.objects = listed.objects.into_iter().map(|m| self.relist(m)).collect();
+            Ok(listed)
+        }
+
+        async fn copy_opts(&self, from: &Path, to: &Path, options: CopyOptions) -> Result<()> {
+            self.inner.copy_opts(from, to, options).await
+        }
+    }
+}
+
+/// A byte-identical rewrite keeps the S3 ETag, so the manifest comes from the
+/// cache, but the listing's newer LastModified must still reach `modified`, or
+/// a publisher that keeps rewriting the same bytes would look stale.
+#[tokio::test]
+async fn test_s3_cache_hit_still_reports_the_listings_write_time() {
+    use std::sync::atomic::Ordering;
+
+    let first = chrono::DateTime::from_timestamp(1_700_000_000, 0).unwrap();
+    let store = Arc::new(relisted_store::RelistedStore::new(first));
+    store
+        .put(
+            &ObjPath::from("manifests/users.json"),
+            PutPayload::from_bytes(make_manifest_json("users").into()),
+        )
+        .await
+        .unwrap();
+    let mut source = S3ManifestSource::new("s3://bucket/manifests/");
+    source.set_object_store(store.clone());
+
+    let set = source.fetch_all().await.unwrap();
+    assert_eq!(set.modified.get("users"), Some(&first));
+    assert_eq!(store.gets.load(Ordering::SeqCst), 1);
+
+    let rewritten = first + chrono::Duration::hours(1);
+    *store.last_modified.lock().unwrap() = rewritten;
+    let set = source.fetch_all().await.unwrap();
+    assert_eq!(
+        store.gets.load(Ordering::SeqCst),
+        1,
+        "an unchanged ETag must be served from the cache"
+    );
+    assert_eq!(set.manifests.len(), 1);
+    assert_eq!(set.modified.get("users"), Some(&rewritten));
+}
+
+/// An object overwritten between LIST and GET is dated by the GET: the age
+/// must belong to the manifest that was read, not to the one that was listed.
+#[tokio::test]
+async fn test_s3_overwrite_between_list_and_get_reports_the_read_objects_write_time() {
+    let listed = chrono::DateTime::from_timestamp(1_700_000_000, 0).unwrap();
+    let read = listed + chrono::Duration::hours(1);
+    let store = Arc::new(relisted_store::RelistedStore::new(listed));
+    store
+        .put(
+            &ObjPath::from("manifests/users.json"),
+            PutPayload::from_bytes(make_manifest_json("users").into()),
+        )
+        .await
+        .unwrap();
+    *store.overwritten.lock().unwrap() = Some(("overwritten".to_string(), read));
+    let mut source = S3ManifestSource::new("s3://bucket/manifests/");
+    source.set_object_store(store.clone());
+
+    let set = source.fetch_all().await.unwrap();
+
+    assert_eq!(set.manifests.len(), 1);
+    assert_eq!(set.modified.get("users"), Some(&read));
+}

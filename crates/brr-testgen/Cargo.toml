@@ -1,0 +1,38 @@
+[package]
+name = "brr-testgen"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "Test data generator for BRR end-to-end testing"
+
+[lib]
+name = "brr_testgen"
+path = "src/lib.rs"
+
+[[bin]]
+name = "brr-testgen"
+path = "src/main.rs"
+
+[dependencies]
+brr-protocol.workspace = true
+brr-storage.workspace = true
+clap = { version = "4", features = ["derive"] }
+rocksdb.workspace = true
+# Direct C-API access for BlockBasedTableOptions::block_align, which the
+# rocksdb crate cannot reach (resolves to the version the rocksdb crate pins).
+librocksdb-sys = "0.17.3"
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+hex.workspace = true
+anyhow.workspace = true
+tokio = { workspace = true, features = ["full"] }
+tempfile.workspace = true
+
+[dev-dependencies]
+# Reads generated SSTs back to assert on-disk block layout (alignment).
+brr-sstfile = { path = "../brr-sstfile" }
+
+[lints]
+workspace = true

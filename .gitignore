@@ -1,0 +1,54 @@
+# Rust / Cargo
+/target/
+# Nested target dirs (e.g. cargo-fuzz coverage builds into crates/<crate>/target).
+**/target/
+**/*.rs.bk
+
+# Coverage
+/coverage/
+*.profraw
+*.profdata
+lcov.info
+
+# IDE
+.idea/
+.vscode/
+*.swp
+*.swo
+*~
+
+# macOS
+.DS_Store
+
+# Python
+__pycache__/
+*.pyc
+.pytest_cache/
+.venv/
+
+# Local development
+*.log
+*.tmp
+
+# Claude Code per-user local settings (contains per-installation MCP IDs)
+.claude/settings.local.json
+
+# direnv cache (nix-direnv stores cached environment here)
+.direnv/
+
+# RocksDB data (local testing)
+/data/
+*.sst
+
+# Benchmark results (generated)
+benchmark-*.json
+
+# Helm subchart tarballs (fetched by `helm dependency build`)
+tests/integration/chart/charts/
+charts/benchmark/charts/
+charts/benchmark/Chart.lock
+
+# VitePress prototype artifacts
+docs/node_modules/
+docs/.vitepress/dist/
+artifacts/

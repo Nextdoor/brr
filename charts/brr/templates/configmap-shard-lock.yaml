@@ -1,0 +1,18 @@
+{{/*
+Records the installed shard count so upgrades can detect accidental changes.
+See _validate-shards.tpl for the validation logic.
+
+This ConfigMap is deleted normally by helm uninstall, which is intentional:
+uninstall means the cluster is being decommissioned, so a subsequent install
+with a different shard count is fine. The guard only protects against
+helm upgrade changing the count on a live cluster.
+*/}}
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ include "brr.fullname" . }}-shard-lock
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "brr.labels" . | nindent 4 }}
+data:
+  shardCount: {{ .Values.shards | quote }}

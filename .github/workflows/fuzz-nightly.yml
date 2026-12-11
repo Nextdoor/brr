@@ -1,0 +1,258 @@
+name: Nightly Fuzz
+
+# Long-running, corpus-accumulating fuzzing — the counterpart to the short,
+# gating per-PR/main run in component-fuzz.yml. This job is a *discovery* job,
+# not a gate: it runs each target for a long time, persists the grown corpus,
+# and only the failure path (a real finding) demands attention.
+#
+# Corpus storage: each target's minimized corpus is a `fuzz-corpus-<target>`
+# workflow artifact. Every leg restores the newest one from the default branch
+# (scripts/fuzz-corpus-fetch.sh), grows it, and uploads the result as the next;
+# the per-PR/main runs restore the same artifact to start warm. Keeping it in
+# GitHub means a fork fuzzes with the same accumulated-corpus behaviour and no
+# credentials or external storage. Artifacts expire after their retention
+# period, so a nightly that stays broken that long falls back to seeds.
+#
+# Resilience: runners are spot instances, so a leg can be reclaimed mid-flight.
+# A reclaimed leg uploads nothing; the next night resumes from the last good
+# artifact, so an interruption costs that target one night of growth.
+#
+# Parallelism: each target is its own matrix job (independent code surfaces, no
+# contention), and within a job libFuzzer runs one worker per core
+# (-jobs/-workers=nproc) to saturate it — deliberately not -fork, which crashes
+# reproducibly under AddressSanitizer (see scripts/fuzz-nightly.sh). That
+# extracts almost all available parallelism before any multi-machine-per-target
+# corpus merging.
+
+on:
+    schedule:
+        # 07:00 UTC daily (~midnight US Pacific).
+        - cron: "0 7 * * *"
+    workflow_dispatch:
+        inputs:
+            duration:
+                description: "Seconds per fuzz target"
+                type: number
+                default: 2700
+
+# Don't let two nightly runs (e.g. a manual dispatch over a scheduled one)
+# overlap: both would restore the same corpus artifact and race to upload the
+# next one, and the later upload would silently drop the other run's growth.
+concurrency:
+    group: fuzz-nightly
+    cancel-in-progress: false
+
+env:
+    CARGO_TERM_COLOR: always
+
+jobs:
+    fuzz:
+        name: fuzz (${{ matrix.target }})
+        runs-on: ${{ fromJSON(format(vars.FUZZ_RUNNER || '"ubuntu-24.04-arm"', github.run_id)) }}
+        permissions:
+            contents: read
+            # Read the previous night's corpus artifact.
+            actions: read
+        strategy:
+            # One target's crash or spot reclaim must not cancel the others.
+            fail-fast: false
+            matrix:
+                include:
+                    - { crate: brr-protocol, target: resp_parse, dict: resp.dict }
+                    - { crate: brr-protocol, target: resp_command, dict: resp.dict }
+                    - { crate: brr-protocol, target: resp_pipeline, dict: resp.dict }
+                    - { crate: brr-protocol, target: resp_roundtrip, dict: resp.dict }
+                    - { crate: brr-protocol, target: resp3_roundtrip, dict: resp.dict }
+                    - { crate: brr-protocol, target: parse_commands_limited, dict: resp.dict }
+                    - { crate: brr-protocol, target: serializer_injection, dict: resp.dict }
+                    - { crate: brr-protocol, target: hash_slot, dict: hash.dict }
+                    - { crate: brr-sstfile, target: block_data, dict: sst.dict }
+                    - { crate: brr-sstfile, target: block_index, dict: sst.dict }
+                    - { crate: brr-sstfile, target: decompress, dict: sst.dict }
+                    - { crate: brr-sstfile, target: decompress_dict, dict: sst.dict }
+                    - { crate: brr-sstfile, target: sst_open, dict: sst.dict }
+                    - { crate: brr-sstfile, target: bloom, dict: sst.dict }
+                    # timeout: per-input hang budget in seconds; targets without
+                    # one get the 10 s default (see the Fuzz step). connection
+                    # needs more headroom: each iteration does real socket I/O
+                    # and can legitimately wait out its harness's 2 s handler
+                    # timeouts and 5 s join bounds (IO_TIMEOUT). scan_cursor
+                    # writes and opens real SST files per iteration.
+                    - { crate: brr-server, target: connection, dict: connection.dict, timeout: 60 }
+                    - { crate: brr-server, target: connection_data, dict: data.dict, timeout: 60 }
+                    - { crate: brr-sstdb, target: scan_cursor, dict: sstdb.dict, timeout: 60 }
+                    - { crate: brr-sstdb, target: get_path, dict: sstdb.dict, timeout: 60 }
+                    - { crate: brr-storage, target: manifest_parse, dict: manifest.dict }
+        steps:
+            - uses: actions/checkout@v7
+            - uses: ./.github/actions/setup-nix-env
+
+            # A restore *error* fails the leg rather than fuzzing from seeds:
+            # the upload below would otherwise replace a night-on-night corpus
+            # with a seed-only one. No artifact at all (first run, fresh fork)
+            # is a normal cold start and proceeds. Retried so one transient API
+            # blip doesn't cost the target its night.
+            - name: Restore corpus (${{ matrix.target }})
+              env:
+                  GH_TOKEN: ${{ github.token }}
+                  FUZZ_CORPUS_BRANCH: ${{ github.event.repository.default_branch }}
+              run: |
+                  for attempt in 1 2 3; do
+                    scripts/fuzz-corpus-fetch.sh "${{ matrix.target }}" \
+                      "crates/${{ matrix.crate }}/fuzz/corpus/${{ matrix.target }}" && exit 0
+                    echo "::warning::Corpus restore attempt $attempt failed"
+                    sleep $((attempt * 20))
+                  done
+                  exit 1
+
+            - name: Build fuzz target
+              run: (cd crates/${{ matrix.crate }} && cargo fuzz build ${{ matrix.target }})
+
+            # The last argument is the per-input hang budget (-timeout). Without
+            # it libFuzzer waits its default 1200 s before flagging a hang, so a
+            # slow input would burn a worker for 20 minutes instead of producing
+            # a timeout-* reproducer. 10 s is orders of magnitude above what a
+            # legitimate parser unit needs; matrix.timeout overrides it for
+            # targets whose iterations do real work.
+            - name: Fuzz (${{ matrix.target }})
+              id: fuzz
+              run: |
+                  scripts/fuzz-nightly.sh \
+                    "${{ matrix.crate }}" \
+                    "${{ matrix.target }}" \
+                    "${{ matrix.dict }}" \
+                    "${{ inputs.duration || '2700' }}" \
+                    "${{ matrix.timeout || 10 }}"
+
+            # Persist the grown, minimized corpus as the next durable copy —
+            # also when the fuzz step failed on a finding, since the inputs it
+            # found before crashing are still coverage. Skipped when fuzzing
+            # never ran (restore/build failure), so a broken leg can't replace
+            # the last good corpus. A re-upload of an unchanged corpus is
+            # harmless and renews its retention.
+            - name: Upload corpus (${{ matrix.target }})
+              if: ${{ !cancelled() && (steps.fuzz.outcome == 'success' || steps.fuzz.outcome == 'failure') }}
+              uses: actions/upload-artifact@v6
+              with:
+                  name: fuzz-corpus-${{ matrix.target }}
+                  path: crates/${{ matrix.crate }}/fuzz/corpus/${{ matrix.target }}/
+                  retention-days: 90
+                  if-no-files-found: warn
+
+            # Measure what the grown corpus actually reaches. Runs even when the
+            # fuzz step failed (a crash is still worth a coverage read) and never
+            # fails the job itself — this is a discovery report, not a gate. The
+            # trailing argument is the replay's per-input hang budget, mirroring
+            # the fuzz step's -timeout.
+            - name: Coverage report (${{ matrix.target }})
+              if: always()
+              continue-on-error: true
+              run: scripts/fuzz-coverage.sh "${{ matrix.crate }}" "${{ matrix.target }}" "${{ matrix.timeout || 10 }}"
+
+            # Ship this target's merged profile + instrumented binary to the
+            # coverage-union job. The binary is required — llvm-cov
+            # reconstructs a report from (profile, object) pairs — and
+            # dominates the artifact size, so retention is short: these
+            # artifacts only exist to bridge jobs within this run.
+            - name: Upload coverage data (${{ matrix.target }})
+              if: always()
+              continue-on-error: true
+              uses: actions/upload-artifact@v6
+              with:
+                  name: fuzz-coverage-${{ matrix.crate }}--${{ matrix.target }}
+                  path: |
+                      crates/${{ matrix.crate }}/fuzz/coverage/${{ matrix.target }}/coverage.profdata
+                      crates/${{ matrix.crate }}/fuzz/coverage/${{ matrix.target }}/covbin-${{ matrix.target }}
+                  retention-days: 2
+                  if-no-files-found: ignore
+
+            # The reproducers: the report job keys off these artifacts.
+            - name: Upload crash artifacts
+              if: failure()
+              uses: actions/upload-artifact@v6
+              with:
+                  name: fuzz-crashes-${{ matrix.target }}
+                  path: crates/${{ matrix.crate }}/fuzz/artifacts/${{ matrix.target }}/
+                  retention-days: 90
+                  if-no-files-found: ignore
+
+    # Merge every leg's profile into one per-crate union table — the number
+    # that says what the night's fuzzing reached in total, where a single
+    # target's TOTAL is diluted by all the modules it never aims at. A report,
+    # never a gate: the script degrades every failure to a warning, and a
+    # partial union (some legs crashed or were reclaimed) still beats none.
+    coverage-union:
+        name: Coverage union
+        needs: fuzz
+        if: always() && !cancelled()
+        runs-on: ${{ fromJSON(format(vars.CI_RUNNER || '"ubuntu-24.04-arm"', github.run_id)) }}
+        permissions:
+            contents: read
+        steps:
+            - uses: actions/checkout@v7
+            - uses: ./.github/actions/setup-nix-env
+
+            - name: Download per-target coverage data
+              uses: actions/download-artifact@v7
+              with:
+                  pattern: fuzz-coverage-*
+                  path: coverage-artifacts/
+
+            - name: Per-crate union coverage report
+              run: scripts/fuzz-coverage-union.sh coverage-artifacts
+
+    report:
+        name: Report findings
+        needs: fuzz
+        if: failure()
+        runs-on: ${{ fromJSON(format(vars.CI_RUNNER || '"ubuntu-24.04-arm"', github.run_id)) }}
+        permissions:
+            contents: read
+            issues: write
+            # listWorkflowRunArtifacts (below) needs actions:read; without it
+            # the API returns 403 "Resource not accessible by integration".
+            actions: read
+        steps:
+            - name: Open or update tracking issue
+              uses: actions/github-script@v8
+              with:
+                  script: |
+                      const label = 'fuzz-crash';
+                      // A failed fuzz leg is only a *finding* if it uploaded a
+                      // crash artifact. A spot reclaim (or other infra failure)
+                      // fails the leg with no artifact — don't cry wolf.
+                      const arts = await github.paginate(
+                        github.rest.actions.listWorkflowRunArtifacts,
+                        { owner: context.repo.owner, repo: context.repo.repo, run_id: context.runId },
+                      );
+                      const crashArts = arts.filter(a => a.name.startsWith('fuzz-crashes-'));
+                      if (crashArts.length === 0) {
+                        core.info('No crash artifacts — failure was infra/spot, not a finding. Skipping issue.');
+                        return;
+                      }
+                      const targets = crashArts.map(a => a.name.replace('fuzz-crashes-', '')).sort().join(', ');
+                      const runUrl = `${context.serverUrl}/${context.repo.owner}/${context.repo.repo}/actions/runs/${context.runId}`;
+                      const body = [
+                        `Nightly fuzzing surfaced findings in: **${targets}**`,
+                        ``,
+                        `- Run: ${runUrl}`,
+                        `- Reproducers: the run's \`fuzz-crashes-*\` artifacts`,
+                        ``,
+                        `Reproduce locally: \`cd crates/<crate> && cargo fuzz run <target> <reproducer-file>\`.`,
+                        `For a \`timeout-*\` reproducer, append \`-- -timeout=<budget>\` (the run's per-input budget; see the fuzz matrix) — without it libFuzzer's 1200 s default lets the hang finish silently.`,
+                      ].join('\n');
+                      const existing = await github.rest.issues.listForRepo({
+                        owner: context.repo.owner, repo: context.repo.repo,
+                        state: 'open', labels: label,
+                      });
+                      if (existing.data.length > 0) {
+                        await github.rest.issues.createComment({
+                          owner: context.repo.owner, repo: context.repo.repo,
+                          issue_number: existing.data[0].number, body,
+                        });
+                      } else {
+                        await github.rest.issues.create({
+                          owner: context.repo.owner, repo: context.repo.repo,
+                          title: 'Nightly fuzzing found crashes', labels: [label], body,
+                        });
+                      }

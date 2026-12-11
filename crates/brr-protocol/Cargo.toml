@@ -1,0 +1,49 @@
+[package]
+name = "brr-protocol"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "RESP2 protocol parsing and command handling for BRR"
+
+[dependencies]
+bytes.workspace = true
+crc.workspace = true
+itoa = "1"
+smallvec = "1"
+thiserror.workspace = true
+tracing.workspace = true
+
+[dev-dependencies]
+tokio = { workspace = true, features = ["full"] }
+tempfile.workspace = true
+anyhow.workspace = true
+criterion = { version = "0.5", features = ["html_reports"] }
+iai-callgrind = { workspace = true }
+
+[[bench]]
+name = "parser"
+harness = false
+
+[[bench]]
+name = "serializer"
+harness = false
+
+[[bench]]
+name = "command"
+harness = false
+
+[[bench]]
+name = "end_to_end"
+harness = false
+
+[[bench]]
+name = "critical_path"
+harness = false
+
+[[bench]]
+name = "critical_path_ci"
+harness = false
+
+[lints]
+workspace = true

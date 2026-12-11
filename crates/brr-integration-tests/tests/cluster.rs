@@ -1,0 +1,164 @@
+//! Cluster protocol: CLUSTER SLOTS, NODES, KEYSLOT, and MOVED redirects.
+
+use std::collections::BTreeSet;
+
+use brr_integration_tests::cluster::{covered_slots, is_moved};
+use brr_integration_tests::{secs, Backend, GenOpts, TestEnv, TopologySpec, TOTAL_SLOTS};
+
+const SHARDS: usize = 3;
+
+fn opts() -> GenOpts {
+    GenOpts {
+        num_keys: 100,
+        ..GenOpts::default()
+    }
+}
+
+/// Address each shard's primary advertises in k8s (pod FQDN).
+fn k8s_pod_addr(shard_id: usize) -> (String, u16) {
+    (
+        format!("brr-shard-{shard_id}-0.brr-shard-{shard_id}.default.svc.cluster.local"),
+        6379,
+    )
+}
+
+/// Valkey cluster key slot (CRC16/XMODEM of the hash tag, mod 16384),
+/// computed independently of the server.
+fn key_slot(key: &[u8]) -> u16 {
+    let hashed = key
+        .iter()
+        .position(|&b| b == b'{')
+        .and_then(|open| {
+            let rest = &key[open + 1..];
+            rest.iter()
+                .position(|&b| b == b'}')
+                .filter(|&close| close > 0)
+                .map(|close| &rest[..close])
+        })
+        .unwrap_or(key);
+    crc16::State::<crc16::XMODEM>::calculate(hashed) % 16384
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "integration: run via BRR_IT_BACKEND, see docs/development/testing.md"]
+async fn cluster_slots() -> anyhow::Result<()> {
+    let env = TestEnv::new("cluster_slots").await?;
+    let td = env.generate("users", &opts())?;
+    env.upload().await?;
+
+    let cluster = env.run_cluster(&TopologySpec::balanced(SHARDS)).await?;
+    cluster.wait_for_key(&td.keys[0].key, secs(60)).await?;
+
+    let slots = cluster.shard(0).cluster_slots().await?;
+    // Maglev assignment gives each shard one or more non-contiguous ranges,
+    // so there are at least as many entries as shards; the exact shard set
+    // is checked through the advertised addresses below.
+    assert!(slots.len() >= SHARDS, "{slots:?}");
+    assert_eq!(covered_slots(&slots).len(), TOTAL_SLOTS);
+
+    let reported: BTreeSet<(String, u16)> = slots.iter().map(|r| r.primary.clone()).collect();
+    let expected: BTreeSet<(String, u16)> = match env.backend {
+        Backend::K8s => (0..SHARDS).map(k8s_pod_addr).collect(),
+        Backend::Bare => cluster
+            .shards
+            .iter()
+            .map(|s| (s.host.clone(), s.port))
+            .collect(),
+    };
+    assert_eq!(reported, expected);
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "integration: run via BRR_IT_BACKEND, see docs/development/testing.md"]
+async fn cluster_nodes_marks_myself() -> anyhow::Result<()> {
+    let env = TestEnv::new("cluster_nodes_marks_myself").await?;
+    let td = env.generate("users", &opts())?;
+    env.upload().await?;
+
+    let cluster = env.run_cluster(&TopologySpec::balanced(SHARDS)).await?;
+    cluster.wait_for_key(&td.keys[0].key, secs(60)).await?;
+
+    for shard in &cluster.shards {
+        let text: String = shard.query(redis::cmd("CLUSTER").arg("NODES")).await?;
+        let myself: Vec<Vec<&str>> = text
+            .lines()
+            .map(|line| line.split(' ').collect::<Vec<_>>())
+            .filter(|fields| {
+                fields
+                    .get(2)
+                    .is_some_and(|f| f.split(',').any(|flag| flag == "myself"))
+            })
+            .collect();
+        let id = shard.shard_id;
+        assert_eq!(myself.len(), 1, "shard {id}: {text}");
+        assert_eq!(myself[0][2], "myself,master", "shard {id}: {text}");
+        let expected = match env.backend {
+            Backend::K8s => {
+                let (host, port) = k8s_pod_addr(id);
+                format!("{host}:{port}")
+            }
+            Backend::Bare => format!("{}:{}", shard.host, shard.port),
+        };
+        assert_eq!(myself[0][1], expected, "shard {id}: {text}");
+    }
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "integration: run via BRR_IT_BACKEND, see docs/development/testing.md"]
+async fn cluster_keyslot() -> anyhow::Result<()> {
+    let env = TestEnv::new("cluster_keyslot").await?;
+    let td = env.generate("users", &opts())?;
+    env.upload().await?;
+
+    let cluster = env.run_cluster(&TopologySpec::balanced(SHARDS)).await?;
+    cluster.wait_for_key(&td.keys[0].key, secs(60)).await?;
+    let shard = cluster.shard(0);
+
+    // Known CRC16 values
+    assert_eq!(shard.keyslot("foo").await?, 12182);
+    assert_eq!(shard.keyslot("bar").await?, 5061);
+    assert_eq!(shard.keyslot("hello").await?, 866);
+
+    // Cross-check against an independent CRC16
+    for key in ["foo", "bar", "hello"] {
+        assert_eq!(
+            shard.keyslot(key).await?,
+            key_slot(key.as_bytes()),
+            "key={key}"
+        );
+    }
+
+    // Hash tag colocation
+    assert_eq!(
+        shard.keyslot("{user:123}:profile").await?,
+        shard.keyslot("{user:123}:settings").await?
+    );
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "integration: run via BRR_IT_BACKEND, see docs/development/testing.md"]
+async fn moved_redirect() -> anyhow::Result<()> {
+    let env = TestEnv::new("moved_redirect").await?;
+    let td = env.generate("users", &opts())?;
+    env.upload().await?;
+
+    let cluster = env.run_cluster(&TopologySpec::balanced(SHARDS)).await?;
+    cluster.wait_for_key(&td.keys[0].key, secs(60)).await?;
+
+    for e in &td.keys {
+        if let Err(err) = cluster.shard(0).get(&e.key).await {
+            if is_moved(&err) {
+                let (addr, slot) = err
+                    .redirect_node()
+                    .unwrap_or_else(|| panic!("MOVED without a target: {err}"));
+                assert!(usize::from(slot) < TOTAL_SLOTS);
+                assert!(addr.contains(':'), "MOVED target {addr:?} lacks a port");
+                return Ok(());
+            }
+        }
+    }
+    panic!("expected at least one MOVED redirect from shard 0");
+}

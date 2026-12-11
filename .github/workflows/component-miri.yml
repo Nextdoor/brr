@@ -1,0 +1,41 @@
+name: Miri
+
+on:
+    workflow_call: {}
+
+env:
+    CARGO_TERM_COLOR: always
+
+jobs:
+    miri:
+        name: Miri
+        runs-on: ${{ fromJSON(format(vars.CI_RUNNER || '"ubuntu-24.04-arm"', github.run_id)) }}
+        permissions:
+            contents: read
+        # Miri interprets MIR, so it is ~an order of magnitude slower than a
+        # native test run. Scoped to two crates it completes in roughly 10-15
+        # minutes (the brr-sstfile interpretation alone is ~10 min); the
+        # timeout just guards against a hang.
+        timeout-minutes: 30
+        steps:
+            - uses: actions/checkout@v7
+            - uses: ./.github/actions/setup-nix-env
+
+            - name: Run Miri (undefined-behavior checks)
+              run: |
+                  # Miri detects UB — out-of-bounds, use-after-free, invalid
+                  # values, and aliasing/strict-provenance violations — in pure
+                  # Rust and its dependency tree. It cannot execute FFI (the C
+                  # xxph3/zstd/RocksDB libraries), raw syscalls, or io_uring, so
+                  # those tests are excluded via cfg(miri) gates and
+                  # #[cfg_attr(miri, ignore)]. Doctests are unsupported too, so we
+                  # run only --lib / --tests targets.
+                  #
+                  # brr-protocol: fully pure RESP parsing — lib + integration tests.
+                  # brr-sstfile:  pure SST block/varint/key parsing core (lib
+                  #   only; the integration tests build fixtures with the RocksDB
+                  #   C++ library, which Miri can't call into).
+                  #
+                  # `cargo miri` resolves to the nix-wrapped nightly toolchain.
+                  cargo miri test -p brr-protocol --lib --tests
+                  cargo miri test -p brr-sstfile --lib

@@ -1,0 +1,45 @@
+[package]
+name = "brr-sstdb"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "Multi-file SST storage layer over complete snapshots (experimental)"
+
+[dependencies]
+brr-sstfile = { path = "../brr-sstfile" }
+bytes.workspace = true
+compio.workspace = true
+tokio = { version = "1", features = ["sync", "time", "macros", "rt"] }
+moka.workspace = true
+flume.workspace = true
+tracing.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
+rocksdb.workspace = true
+brr-testutil = { path = "../brr-testutil" }
+proptest = "1"
+brr-protocol = { path = "../brr-protocol" }
+tokio = { version = "1", features = ["full", "test-util"] }
+serde.workspace = true
+serde_json.workspace = true
+criterion = { version = "0.5", features = ["html_reports"] }
+hdrhistogram = "7"
+futures = "0.3"
+libc.workspace = true
+
+[[bench]]
+name = "read_path"
+harness = false
+
+[[bench]]
+name = "cpu_profile"
+harness = false
+
+[[bench]]
+name = "bloom_vs_read"
+harness = false
+
+[lints]
+workspace = true

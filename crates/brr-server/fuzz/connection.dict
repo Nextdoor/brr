@@ -1,0 +1,81 @@
+# RESP request dictionary for connection-level fuzzing.
+# Oriented at what clients send: arrays of bulk strings (commands), HELLO
+# handshakes, and the framing tokens needed to assemble partial frames.
+
+# Type prefixes
+"+"
+"-"
+":"
+"$"
+"*"
+
+# RESP3 type prefixes
+"_"
+"#"
+","
+"("
+"="
+"~"
+">"
+"%"
+
+# Line terminator
+"\x0d\x0a"
+
+# Null values
+"$-1\x0d\x0a"
+"*-1\x0d\x0a"
+"_\x0d\x0a"
+
+# Common lengths
+"$0\x0d\x0a"
+"$1\x0d\x0a"
+"$3\x0d\x0a"
+"$5\x0d\x0a"
+"$10\x0d\x0a"
+"*0\x0d\x0a"
+"*1\x0d\x0a"
+"*2\x0d\x0a"
+"*3\x0d\x0a"
+"*4\x0d\x0a"
+
+# Command names (as bulk strings)
+"$3\x0d\x0aGET\x0d\x0a"
+"$3\x0d\x0aget\x0d\x0a"
+"$4\x0d\x0aMGET\x0d\x0a"
+"$4\x0d\x0aPING\x0d\x0a"
+"$4\x0d\x0aECHO\x0d\x0a"
+"$4\x0d\x0aINFO\x0d\x0a"
+"$4\x0d\x0aSCAN\x0d\x0a"
+"$6\x0d\x0aEXISTS\x0d\x0a"
+"$7\x0d\x0aCLUSTER\x0d\x0a"
+"$7\x0d\x0aCOMMAND\x0d\x0a"
+"$5\x0d\x0aHELLO\x0d\x0a"
+"$8\x0d\x0aREADONLY\x0d\x0a"
+"$9\x0d\x0aREADWRITE\x0d\x0a"
+"$6\x0d\x0aASKING\x0d\x0a"
+"$3\x0d\x0aBRR\x0d\x0a"
+
+# HELLO sequences (protocol switching)
+"*1\x0d\x0a$5\x0d\x0aHELLO\x0d\x0a"
+"*2\x0d\x0a$5\x0d\x0aHELLO\x0d\x0a$1\x0d\x0a2\x0d\x0a"
+"*2\x0d\x0a$5\x0d\x0aHELLO\x0d\x0a$1\x0d\x0a3\x0d\x0a"
+
+# Complete simple commands
+"*1\x0d\x0a$4\x0d\x0aPING\x0d\x0a"
+"*2\x0d\x0a$3\x0d\x0aGET\x0d\x0a$10\x0d\x0abench:key1\x0d\x0a"
+
+# Cluster subcommands
+"$5\x0d\x0aSLOTS\x0d\x0a"
+"$6\x0d\x0aSHARDS\x0d\x0a"
+"$5\x0d\x0aNODES\x0d\x0a"
+"$7\x0d\x0aKEYSLOT\x0d\x0a"
+
+# SCAN keywords
+"$5\x0d\x0aMATCH\x0d\x0a"
+"$5\x0d\x0aCOUNT\x0d\x0a"
+
+# Edge cases
+":9223372036854775807\x0d\x0a"
+":-1\x0d\x0a"
+"$999999\x0d\x0a"

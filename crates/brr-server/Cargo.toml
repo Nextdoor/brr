@@ -1,0 +1,100 @@
+[package]
+name = "brr-server"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "BRR server binary"
+
+[lib]
+name = "brr_server"
+path = "src/lib.rs"
+
+[[bin]]
+name = "brr"
+path = "src/main.rs"
+# No test harness for the binary: main.rs is a thin shell over the lib (by
+# design — all logic lives there so it can be tested without the binary) and
+# holds zero tests. Building the empty harness anyway breaks the ASan CI job:
+# the jemalloc global_allocator in main.rs is incompatible with
+# AddressSanitizer's allocator interceptors and segfaults at startup.
+test = false
+
+[[bin]]
+name = "brr-pprof-top"
+path = "src/bin/brr_pprof_top.rs"
+required-features = ["profiling"]
+
+[[bench]]
+name = "server_handler"
+harness = false
+
+[dependencies]
+tikv-jemallocator.workspace = true
+brr-metrics.workspace = true
+quanta.workspace = true
+brr-storage.workspace = true
+brr-protocol.workspace = true
+arc-swap.workspace = true
+tokio.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+toml.workspace = true
+shellexpand.workspace = true
+thiserror.workspace = true
+anyhow.workspace = true
+tracing.workspace = true
+tracing-subscriber.workspace = true
+bytes.workspace = true
+hex.workspace = true
+socket2.workspace = true
+hyper.workspace = true
+hyper-util.workspace = true
+http-body-util.workspace = true
+reqwest.workspace = true
+object_store.workspace = true
+metrics.workspace = true
+pprof = { workspace = true, optional = true }
+jemalloc_pprof = { workspace = true, optional = true }
+flate2 = { version = "1", optional = true }
+futures = "0.3"
+tempfile.workspace = true
+url = "2"
+itoa = "1"
+kube.workspace = true
+k8s-openapi.workspace = true
+compio.workspace = true
+brr-sstdb.workspace = true
+brr-sstfile.workspace = true
+# Safe flock(2) wrapper for the PID lock file.
+rustix.workspace = true
+
+[dev-dependencies]
+brr-storage = { workspace = true, features = ["test-utils"] }
+brr-testgen.workspace = true
+brr-testutil.workspace = true
+iai-callgrind.workspace = true
+metrics-util.workspace = true
+tower-test = "0.4"
+serde = { workspace = true, features = ["derive"] }
+sha2.workspace = true
+# Test-only: raw flock/affinity/priority syscalls in pid_lock and threading tests.
+libc.workspace = true
+
+[features]
+# CPU and heap profiling endpoints on the HTTP status server
+profiling = ["dep:pprof", "dep:jemalloc_pprof", "dep:flate2"]
+# Exposes the otherwise crate-internal connection handler and its per-thread
+# state for the connection-level fuzz target (crates/brr-server/fuzz). The extra
+# surface area exists only in fuzz builds; see `resp_protocol_server::fuzz_support`.
+fuzz = []
+# Enable vendored OpenSSL for fully static builds (used in Docker)
+# This compiles OpenSSL from source and statically links it
+vendored = ["dep:openssl"]
+[dependencies.openssl]
+version = "0.10"
+features = ["vendored"]
+optional = true
+
+[lints]
+workspace = true

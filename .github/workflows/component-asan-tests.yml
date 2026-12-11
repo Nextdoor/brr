@@ -1,0 +1,70 @@
+name: ASan Tests
+
+on:
+    workflow_call: {}
+
+env:
+    CARGO_TERM_COLOR: always
+
+jobs:
+    asan:
+        name: ASan
+        runs-on: ${{ fromJSON(format(vars.CI_RUNNER || '"ubuntu-24.04-arm"', github.run_id)) }}
+        permissions:
+            contents: read
+        # A sanitized build is a separate rustc-flags combo that shares no
+        # artifacts with the native jobs; its compiles are served by the
+        # ASan-scoped sccache cache below. The tests themselves run at
+        # roughly 2x native.
+        timeout-minutes: 40
+        steps:
+            - uses: actions/checkout@v7
+            - uses: ./.github/actions/setup-nix-env
+
+            # setup-nix-env restores the native sccache cache, which every
+            # -Zsanitizer compile misses (different flag hash). Restore the
+            # ASan-scoped cache on top — the two merge cleanly, sccache's disk
+            # cache being content-addressed files. Keyed on flake.lock as well
+            # as Cargo.lock because a fenix nightly bump invalidates every
+            # sanitized artifact even when Cargo.lock is unchanged; the
+            # restore-keys prefix then warm-starts from the previous nightly's
+            # cache instead of rebuilding cold.
+            - name: Restore ASan sccache cache
+              uses: actions/cache/restore@v6
+              with:
+                  path: ~/.cache/sccache
+                  key: sccache-asan-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('Cargo.lock', 'flake.lock') }}
+                  restore-keys: sccache-asan-${{ runner.os }}-${{ runner.arch }}-
+
+            - name: Run tests under AddressSanitizer
+              run: |
+                  # AddressSanitizer catches memory errors (heap out-of-bounds,
+                  # use-after-free, double-free) and — via LeakSanitizer, on by
+                  # default — leaks, in the code Miri cannot execute: the
+                  # io_uring reader (brr-sstfile) and the RocksDB/zstd FFI
+                  # boundaries. Scope: every server/read-path crate with unsafe
+                  # or FFI. The other FFI user (brr-testgen) is offline
+                  # tooling, deliberately excluded; brr-protocol is
+                  # pure safe Rust and already gets the stricter Miri
+                  # treatment.
+                  #
+                  # `cargo asan` is the nix dev-shell wrapper (nightly cargo
+                  # with -Zsanitizer=address appended to RUSTFLAGS). The
+                  # explicit --target is required — it keeps build scripts and
+                  # proc macros unsanitized; the wrapper rejects build/test
+                  # invocations without it. --lib --tests mirrors the Miri job
+                  # (rustdoc does not support sanitized doctests).
+                  host_triple=$(rustc -vV | awk '/^host:/{print $2}')
+                  cargo asan test \
+                    -p brr-sstfile -p brr-storage -p brr-sstdb -p brr-server -p brr-valkey-loader \
+                    --lib --tests --target "$host_triple"
+
+            # Persist sanitized compile artifacts from main only, mirroring
+            # the unit-tests workflow: a PR-branch cache save is only visible
+            # to that branch, so saving here would just churn cache storage.
+            - name: Save ASan sccache cache
+              if: github.ref == 'refs/heads/main'
+              uses: actions/cache/save@v6
+              with:
+                  path: ~/.cache/sccache
+                  key: sccache-asan-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('Cargo.lock', 'flake.lock') }}

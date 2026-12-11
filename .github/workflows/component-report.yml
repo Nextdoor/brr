@@ -1,0 +1,119 @@
+name: Report
+
+on:
+    workflow_call:
+    workflow_dispatch:
+
+jobs:
+    report:
+        name: Benchmark Report
+        runs-on: ubuntu-latest
+        permissions:
+            contents: read
+            pull-requests: write
+        steps:
+            - uses: actions/checkout@v7
+              with:
+                  sparse-checkout: scripts
+
+            - name: Download perf-check results
+              continue-on-error: true
+              uses: actions/download-artifact@v7
+              with:
+                  name: perf-check-results
+                  path: perf-results/
+
+            - name: Download bottleneck hunt results
+              continue-on-error: true
+              uses: actions/download-artifact@v7
+              with:
+                  name: bottleneck-hunt-results
+                  path: bottleneck-hunt/
+
+            - name: Download memtier results
+              continue-on-error: true
+              uses: actions/download-artifact@v7
+              with:
+                  pattern: benchmark-*
+                  path: memtier-results/
+                  merge-multiple: true
+
+            - name: Download coverage summary
+              continue-on-error: true
+              uses: actions/download-artifact@v7
+              with:
+                  name: coverage-summary
+                  path: coverage/
+
+            - name: Restore coverage baseline from main
+              continue-on-error: true
+              uses: actions/cache/restore@v6
+              with:
+                  path: coverage-baseline
+                  key: coverage-baseline-${{ github.sha }}
+                  restore-keys: coverage-baseline-
+
+            - name: Restore memtier baseline from main
+              continue-on-error: true
+              uses: actions/cache/restore@v6
+              with:
+                  path: baseline/
+                  key: sweep-baseline-${{ github.sha }}
+                  restore-keys: sweep-baseline-
+
+            - name: Build and post combined report
+              env:
+                  GH_TOKEN: ${{ github.token }}
+              run: |
+                  ARGS=(combined)
+
+                  # Add perf-check files if available
+                  if [ -f perf-results/bench-protocol.txt ]; then
+                      ARGS+=(--perf-protocol perf-results/bench-protocol.txt)
+                  fi
+                  if [ -f perf-results/bench-server.txt ]; then
+                      ARGS+=(--perf-server perf-results/bench-server.txt)
+                  fi
+
+                  # Add coverage data if available
+                  if [ -f coverage/coverage-summary.json ]; then
+                      ARGS+=(--coverage coverage/coverage-summary.json)
+                  fi
+                  if [ -f coverage-baseline/coverage-summary.json ]; then
+                      ARGS+=(--coverage-baseline coverage-baseline/coverage-summary.json)
+                  fi
+
+                  # Add bottleneck hunt summary if available
+                  if [ -f bottleneck-hunt/benchmark-disk-bottleneck-hunt-c128-p10-hunt-summary.txt ]; then
+                      ARGS+=(--bottleneck-hunt-summary bottleneck-hunt/benchmark-disk-bottleneck-hunt-c128-p10-hunt-summary.txt)
+                  fi
+
+                  # Add memtier baseline if available
+                  if [ -d baseline ] && ls baseline/benchmark-*.json >/dev/null 2>&1; then
+                      ARGS+=(--baseline-dir baseline)
+                  fi
+
+                  # Add memtier result files
+                  for f in memtier-results/benchmark-*.json; do
+                      [ -f "$f" ] && ARGS+=("$f")
+                  done
+
+                  COMMENT_BODY=$(./scripts/format-bench-comment.sh "${ARGS[@]}")
+                  MARKER="<!-- brr-benchmark-report -->"
+                  COMMENT="${MARKER}"$'\n'"${COMMENT_BODY}"
+
+                  PR_NUMBER="${{ github.event.pull_request.number }}"
+                  EXISTING=$(gh pr view "$PR_NUMBER" \
+                      --json comments --jq ".comments[] | select(.body | startswith(\"${MARKER}\")) | .id" \
+                      | head -1)
+
+                  if [ -n "$EXISTING" ]; then
+                      gh api graphql -f query='
+                          mutation($id: ID!, $body: String!) {
+                              updateIssueComment(input: {id: $id, body: $body}) {
+                                  issueComment { id }
+                              }
+                          }' -f id="$EXISTING" -f body="$COMMENT"
+                  else
+                      gh pr comment "$PR_NUMBER" --body "$COMMENT"
+                  fi

@@ -1,0 +1,170 @@
+# Integration Tests
+
+End-to-end test suite that validates BRR cluster behavior by starting real `brr-server` processes, ingesting data from S3, and asserting correctness via RESP.
+
+## Purpose
+
+Integration tests catch problems that unit tests cannot: manifest polling, S3 downloads, SST snapshot opening, MOVED redirects, and multi-shard coordination. The suite runs the same test code against two backends (bare-metal subprocesses and Kubernetes) so that both local development and production-like deployments are covered.
+
+## Responsibilities
+
+- **Cluster lifecycle:** Start and stop BRR processes (or K8s pods) with correct configs
+- **Data generation:** Produce deterministic test datasets with `brr-testgen`
+- **S3 integration:** Upload manifests and data files to MinIO
+- **Assertions:** Verify key/value correctness, cluster topology, MOVED redirects, failure recovery
+
+## Architecture
+
+The suite is the `brr-integration-tests` crate: a harness library in `src/` and one test binary per scenario group in `tests/`.
+
+```
+crates/brr-integration-tests/
+├── src/
+│   ├── lib.rs            # Backend selection, TestEnv (per-test environment)
+│   ├── cluster.rs        # Shard, Cluster, MOVED handling, polling helpers
+│   ├── config.rs         # TopologySpec, brr-server TOML config
+│   ├── data.rs           # brr-testgen wrapper, TestData, GenOpts
+│   ├── s3.rs             # MinIO container, bucket creation, S3 sync
+│   ├── bare.rs           # Bare-metal startup (port allocation, subprocesses)
+│   └── k8s.rs            # K8s startup (kind, Helm, readiness waits)
+└── tests/
+    ├── basic_query.rs    # GET, MGET, EXISTS, PING, full slot coverage
+    ├── cluster.rs        # CLUSTER SLOTS, NODES, KEYSLOT, MOVED redirects
+    ├── data_update.rs    # Manifest version transitions (v1→v2, rapid updates)
+    ├── keyspace.rs       # Keyspace addition and removal
+    ├── slot_groups.rs    # Non-default slot-group counts, SCAN across groups
+    └── shard_failure.rs  # Blast radius, recovery, K8s failover
+tests/integration/chart/  # Umbrella Helm chart (BRR + MinIO) for the K8s backend
+```
+
+## Dependencies
+
+| Component | Usage |
+|-----------|-------|
+| `brr-server` | Binary under test, started as subprocess or K8s pod |
+| `brr-testgen` | Library that generates deterministic SSTs, manifests, and the expected key/value pairs |
+| MinIO | S3-compatible object store (Docker container or K8s pod) |
+| Docker | Runs MinIO for the bare backend (via `testcontainers`) and hosts `kind` |
+| `cargo-nextest` | Runs each test in its own process, in parallel |
+| `kind` + Helm + `kubectl` | K8s backend only: local cluster and chart deployment |
+
+All tools come from the Nix dev shell; Docker must be running.
+
+## Backends
+
+`BRR_IT_BACKEND` selects the backend: `bare` (default) or `k8s`.
+
+### Bare-metal
+
+Starts `brr-server` as local subprocesses with a static topology. Each node binds free loopback ports picked by the OS and gets its own config, data directory, and `brr.log`. Each test starts its own MinIO container, so tests never share S3 state and can run fully in parallel.
+
+The server binary is `$BRR_BINARY` if set, otherwise the most recently built of `target/{release,debug}/brr`.
+
+Fast startup (~5s), used for local development and the primary CI path.
+
+### Kubernetes
+
+Deploys BRR via the umbrella chart into a `kind` cluster using a locally built `brr:test` image. MinIO runs as a K8s pod. Shard addresses are resolved via headless Service DNS. Supports replica testing (StatefulSet failover, pod recreation, readiness probes).
+
+Each test process takes an exclusive file lock on one of `BRR_IT_K8S_CLUSTERS` kind clusters (default 1, named `brr-integration-<n>`), so tests on different clusters run in parallel while tests sharing a cluster wait their turn. The first test to use a cluster creates it, loads the images, and installs the chart. Later tests reuse it until the `brr:test` image ID changes, which triggers a reload.
+
+Slower startup (~60s), validates production-like topology discovery and pod lifecycle. Tests that only make sense on Kubernetes (`k8s_*`) return immediately on the bare backend.
+
+## Key Abstractions
+
+### TopologySpec
+
+Describes the desired cluster layout:
+
+- `TopologySpec::single()`: 1 shard covering all 16384 slots
+- `TopologySpec::balanced(n)`: N shards with the server's slot-group assignment
+- `.with_replicas(r)` and `.with_slot_groups(g)` adjust replicas per shard and the slot-group count
+
+### TestEnv
+
+Per-test bundle of backend, S3 bucket, and working directory. `generate()` writes a keyspace into the data directory, `upload()` mirrors that directory to S3, and `run_cluster()` starts a cluster and waits until every shard reports `cluster_state:ok`. The cluster stops when it is dropped.
+
+### Cluster
+
+Owns the shards and a node map from advertised `host:port` to shard, used to follow MOVED redirects and to resolve `CLUSTER SLOTS` primaries. `get()`/`exists()` try each shard and follow MOVED. Polling helpers (`wait_for_key`, `wait_for_value`, `wait_for_shard_alive`, `wait_for_keyspace_ready`, ...) print `CLUSTER INFO`, `BRR STATUS`, and recent shard logs on timeout. `classify_keys_by_shard()` reads key ownership from the live cluster rather than recomputing the server's assignment.
+
+### TestData
+
+Output from `brr-testgen`: the data directory, keyspace name, and expected key/value pairs sorted by key.
+
+## Running Tests
+
+Every test is marked `#[ignore]` so `cargo test --workspace` and the pre-push gate skip it; run the suite explicitly with `--run-ignored only`.
+
+```bash
+# Prerequisites: Docker running, and the server built
+direnv exec . cargo build --release -p brr-server
+
+# Bare-metal (fast, no Docker image needed for BRR itself)
+BRR_NUM_THREADS=1 direnv exec . cargo nextest run -p brr-integration-tests --run-ignored only
+
+# A single test or group
+BRR_NUM_THREADS=1 direnv exec . cargo nextest run -p brr-integration-tests --run-ignored only -E 'test(moved_redirect)'
+
+# Kubernetes (requires the Docker image tagged brr:test)
+docker build -t brr:test .
+BRR_IT_BACKEND=k8s direnv exec . cargo nextest run -p brr-integration-tests --run-ignored only --test-threads 1
+```
+
+`BRR_NUM_THREADS` is forwarded to every bare `brr-server` process. `1` keeps a parallel run from oversubscribing the machine and disables CPU pinning. Generated data, node configs, and `brr.log` files land under `$BRR_IT_WORK_DIR` (default `$TMPDIR/brr-it`) in one `<test>-<pid>` directory per test, and are kept after the run.
+
+CI runs the bare backend first (one test per CPU, `k8s_*` filtered out), then Kubernetes with two kind clusters (`BRR_IT_K8S_CLUSTERS=2`, `--test-threads 2`). Both run in one job with a 45-minute timeout and use the `integration` nextest profile, which writes JUnit reports.
+
+## Test Data Flow
+
+```
+brr-testgen          S3 (MinIO)              brr-server
+    │                      │                      │
+    │  generate files      │                      │
+    ├─────────────────►    │                      │
+    │  (manifests + SSTs)  │                      │
+    │                      │                      │
+    │          rewrite URLs & sync                 │
+    │          ────────────►                       │
+    │                      │                      │
+    │                      │   poll manifest_path  │
+    │                      ◄──────────────────────┤
+    │                      │                      │
+    │                      │   download SSTs       │
+    │                      ◄──────────────────────┤
+    │                      │                      │
+    │                      │          ingest & serve
+    │                      │                      │
+    test asserts via RESP ──────────────►
+```
+
+1. `brr-testgen` writes manifests and SST files to the test's data directory with `file://` URLs
+2. `S3Store::upload()` rewrites `file://` to `s3://` and mirrors the directory to `s3://<bucket>/data/`: data files first, then manifests, then deletion of objects that no longer exist locally
+3. `brr-server` polls the manifest URL, downloads SSTs, opens immutable SST snapshots
+4. Tests assert correctness via Valkey GET/MGET/EXISTS/SCAN commands
+
+## Behavioral Scenarios
+
+| Scenario | Expected Behavior |
+|----------|-------------------|
+| Single-shard GET/MGET/EXISTS | Returns correct values for all generated keys |
+| CLUSTER SLOTS | All 16384 slots covered; advertised primaries match the shards |
+| CLUSTER NODES | Exactly one `myself,master` entry, with the node's own address |
+| CLUSTER KEYSLOT | CRC16 hash matches Valkey specification |
+| Multi-shard GET with MOVED | Client follows redirect to correct shard |
+| Non-default slot-group counts (4, 128) | GET/EXISTS/SCAN return the full dataset; every shard owns keys |
+| Manifest version update (v1→v2) | New keys appear, cluster converges |
+| Rapid updates (v1→v2→v3) | Cluster converges on the latest version |
+| Keyspace hot-add | Second keyspace serves data alongside first |
+| Keyspace removal | Keyspace removed once its manifest has been gone for the grace period |
+| Kill one shard in 3-shard cluster | Other shards continue serving; bare answers MOVED for the dead shard's slots, K8s answers CLUSTERDOWN |
+| Restart killed shard | Re-ingests from S3, resumes serving |
+| K8s pod deletion | StatefulSet recreates pod, shard recovers |
+| K8s primary pod killed (3×3) | A replica is promoted; keys stay reachable |
+| K8s replica pod killed (3×3) | Primary unchanged; replica dropped from CLUSTER SLOTS |
+
+## Related Documentation
+
+- [ShardServer Spec](https://github.com/Nextdoor/brr/blob/main/docs/specs/shard-server.md) — The server process under test
+- [Coordinator Spec](https://github.com/Nextdoor/brr/blob/main/docs/specs/coordinator.md) — Manifest polling and reconciliation
+- [TopologyManager Spec](https://github.com/Nextdoor/brr/blob/main/docs/specs/topology-manager.md) — Cluster topology and CLUSTER commands

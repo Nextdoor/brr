@@ -1,0 +1,33 @@
+:root {
+  --vp-c-brand-1: #ff6a3d;
+  --vp-c-brand-2: #ff5a29;
+  --vp-c-brand-3: #d9481d;
+  --vp-c-brand-soft: rgba(255, 106, 61, 0.14);
+}
+
+.VPNavBarTitle .title {
+  font-weight: 700;
+}
+
+/* Remove h2 separator lines */
+.vp-doc h2 {
+  border-top: none !important;
+  padding-top: 24px !important;
+}
+
+/* Give Mermaid diagrams room to breathe */
+.mermaid {
+  overflow-x: auto;
+  max-width: 100%;
+}
+
+.mermaid svg {
+  max-width: none;
+}
+
+/* Make edge label backgrounds transparent */
+.mermaid .edgeLabel rect,
+.mermaid .labelBkg {
+  fill: transparent !important;
+  stroke: none !important;
+}

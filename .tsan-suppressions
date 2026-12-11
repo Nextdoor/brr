@@ -1,0 +1,70 @@
+# ThreadSanitizer suppressions for `cargo tsan` (see docs/development/tsan.md).
+#
+# Entries here must stay narrowly scoped and each must explain why the report
+# is not a real race in brr code — the same standard as the ASan leak policy.
+
+# tokio io-driver internals racing with a socket's ScheduledIo initialization,
+# in test binaries that run the uring data plane in-process.
+#
+# TSan models fd-mediated synchronization (epoll_ctl → epoll_wait) through its
+# libc interceptors. io_uring performs fd lifecycle operations (accept, close)
+# as submission-queue entries — no libc call — so the in-process uring data
+# plane (compio) churns fd numbers invisibly to TSan, which corrupts the
+# per-fd sync bookkeeping backing tokio's epoll happens-before edges in the
+# same process. The resulting reports always pair a `ScheduledIo` allocation
+# write on the registering thread with the io driver's readiness/waker
+# bookkeeping; both racing stacks are entirely inside tokio's io driver, with
+# no brr frames. Verified false positive: the identical tokio version, runtime
+# flavor, and connect pattern run TSan-clean without the uring server
+# in-process.
+#
+# Matching is any-frame: this entry fires whenever EITHER racing stack has a
+# frame containing "tokio::runtime::io", even if brr frames appear elsewhere
+# in the report. Before trusting a suppression during triage, check that both
+# racing stacks are tokio io-driver internals; a report with brr frames in a
+# racing stack deserves a real look even when this pattern would match it
+# (run with TSAN_OPTIONS=suppressions=/dev/null to see everything).
+race:tokio::runtime::io
+
+# OpenSSL 3.6.0's hash-table key publication during concurrent SSL_CTX_new.
+# ossl_ht_insert copies the key before publishing its pointer with a release
+# store; ossl_ht_get loads it with acquire before comparing the immutable key.
+# Nix's uninstrumented libcrypto hides those atomics from TSan, while its
+# memcpy/memcmp calls are intercepted, producing a false race on the key bytes.
+# Verified for PR #1011 with a standalone C reproducer (no brr/Rust): 8 threads
+# concurrently create SSL contexts. With suppressions disabled, the exact CI
+# library reported this race in 15/20 runs; OpenSSL 3.6.0 rebuilt with
+# -fsanitize=thread passed 20/20. See docs/development/tsan.md for source links.
+# Match only the hash-table lookup, not libcrypto or the Rust S3-client caller.
+race:ossl_ht_get
+
+# crossbeam-epoch 0.9.18 freeing its own collector bookkeeping, reached
+# through metrics-util's AtomicBucket (the histogram storage behind
+# DebuggingRecorder and brr's metrics). Two report shapes, both with racing
+# stacks made up entirely of crossbeam-epoch internals:
+#   - a garbage-queue node freed by Global::collect (Bag::drop ->
+#     <Node<SealedBag> as Pointable>::drop) vs another thread's earlier read
+#     of that node in Global::collect -> Queue::pop_if;
+#   - an exited thread's participant record freed by Global::collect
+#     (<Local as Pointable>::drop) vs another thread's earlier walk of the
+#     participant list in Global::try_advance.
+# The epoch protocol orders both frees after the reads: try_advance observes
+# each participant's Release unpin with a Relaxed load followed by
+# fence(Acquire), and pin/push_bag use fence(SeqCst). TSan does not model
+# standalone fences, so it cannot see the happens-before edge. The collector
+# is process-global, so any two tests recording histograms concurrently share
+# it, which is why this surfaced in unrelated slot_validation_e2e metrics
+# tests. A standalone control (no brr code: four threads pushing/draining
+# AtomicBucket<f64>) reported these races in 40/40 runs with suppressions
+# disabled and 0/40 with these two entries. See docs/development/tsan.md.
+#
+# Anchored on the frees of crossbeam-epoch's own node and participant types,
+# NOT on Global::collect. Deferred destructors of user values also run inside
+# Global::collect, and brr has one: moka's block cache
+# (brr-sstdb/src/sst_cache.rs) retires cached blocks, whose buffers can be
+# brr's unsafe AlignedBuf, through crossbeam-epoch. Those destructors run as
+# siblings of these frames, never beneath them, so they stay visible: a
+# planted race in a deferred destructor is reported 5/5 with these entries
+# (and was hidden 5/5 by a Global::collect pattern).
+race:<crossbeam_epoch::sync::queue::Node<crossbeam_epoch::internal::SealedBag> as crossbeam_epoch::atomic::Pointable>::drop
+race:<crossbeam_epoch::internal::Local as crossbeam_epoch::atomic::Pointable>::drop

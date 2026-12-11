@@ -1,0 +1,132 @@
+name: Fuzz Tests
+
+on:
+    workflow_call:
+        inputs:
+            duration:
+                description: "Seconds per fuzz target"
+                type: number
+                default: 30
+
+env:
+    CARGO_TERM_COLOR: always
+
+jobs:
+    fuzz:
+        name: Fuzz
+        runs-on: ${{ fromJSON(format(vars.CI_RUNNER || '"ubuntu-24.04-arm"', github.run_id)) }}
+        permissions:
+            contents: read
+            # Read the nightly's corpus artifacts.
+            actions: read
+        steps:
+            - uses: actions/checkout@v7
+            - uses: ./.github/actions/setup-nix-env
+
+            - name: Build all fuzz targets
+              run: |
+                  (cd crates/brr-protocol && cargo fuzz build)
+                  (cd crates/brr-sstfile && cargo fuzz build)
+                  (cd crates/brr-server && cargo fuzz build)
+                  (cd crates/brr-sstdb && cargo fuzz build)
+                  (cd crates/brr-storage && cargo fuzz build)
+
+            # Each target warm-starts from the nightly's minimized corpus (the
+            # newest `fuzz-corpus-<target>` artifact on the default branch; see
+            # fuzz-nightly.yml). This run never writes it back: a 30-120 s run
+            # adds little the nightly won't find, and PR-branch finds must not
+            # pollute the canonical corpus. Restore is best-effort — no
+            # artifact yet (a fresh fork) or an API error just falls back to
+            # the committed seeds rather than failing the gate.
+            - name: Run all fuzz targets concurrently (${{ inputs.duration }}s each)
+              env:
+                  GH_TOKEN: ${{ github.token }}
+                  FUZZ_CORPUS_BRANCH: ${{ github.event.repository.default_branch }}
+              run: |
+                  # crate:target:dict[:timeout] — each target runs with its
+                  # committed seed corpus merged in and a format dictionary for
+                  # structured tokens. timeout is the per-input hang budget in
+                  # seconds (default 10): without it libFuzzer waits its default
+                  # 1200 s before flagging a hang, so a slow input would stall
+                  # this gate instead of failing fast with a timeout-* reproducer.
+                  # connection/connection_data get 60 s (real socket I/O per
+                  # iteration, with 2 s handler timeouts and 5 s join bounds to
+                  # wait out); scan_cursor gets 60 s (real SST files per iteration).
+                  targets=(
+                    "brr-protocol:resp_parse:resp.dict"
+                    "brr-protocol:resp_command:resp.dict"
+                    "brr-protocol:resp_pipeline:resp.dict"
+                    "brr-protocol:resp_roundtrip:resp.dict"
+                    "brr-protocol:resp3_roundtrip:resp.dict"
+                    "brr-protocol:parse_commands_limited:resp.dict"
+                    "brr-protocol:serializer_injection:resp.dict"
+                    "brr-protocol:hash_slot:hash.dict"
+                    "brr-sstfile:block_data:sst.dict"
+                    "brr-sstfile:block_index:sst.dict"
+                    "brr-sstfile:decompress:sst.dict"
+                    "brr-sstfile:decompress_dict:sst.dict"
+                    "brr-sstfile:sst_open:sst.dict"
+                    "brr-sstfile:bloom:sst.dict"
+                    "brr-server:connection:connection.dict:60"
+                    "brr-server:connection_data:data.dict:60"
+                    "brr-sstdb:scan_cursor:sstdb.dict:60"
+                    "brr-sstdb:get_path:sstdb.dict:60"
+                    "brr-storage:manifest_parse:manifest.dict"
+                  )
+
+                  pids=()
+                  for entry in "${targets[@]}"; do
+                    IFS=: read -r crate target dict timeout <<< "$entry"
+                    timeout="${timeout:-10}"
+                    echo "Starting fuzz: $crate/$target"
+                    (
+                      cd "crates/$crate"
+                      fuzzdir="$(pwd)/fuzz"
+                      # First corpus dir is writable (new finds land here); the
+                      # committed seeds dir is merged in read-only.
+                      mkdir -p "$fuzzdir/corpus/$target"
+                      "$GITHUB_WORKSPACE/scripts/fuzz-corpus-fetch.sh" "$target" \
+                        "$fuzzdir/corpus/$target" > "fuzz_${target}.log" 2>&1 \
+                        || echo "::warning::Corpus restore failed for $crate/$target; fuzzing from seeds"
+                      cargo fuzz run "$target" \
+                        "$fuzzdir/corpus/$target" "$fuzzdir/seeds/$target" -- \
+                        -dict="$fuzzdir/$dict" \
+                        -timeout="$timeout" \
+                        -max_total_time=${{ inputs.duration }} \
+                        -print_final_stats=1 \
+                        >> "fuzz_${target}.log" 2>&1
+                    ) &
+                    pids+=($!)
+                  done
+
+                  failed=0
+                  for i in "${!pids[@]}"; do
+                    IFS=: read -r crate target dict timeout <<< "${targets[$i]}"
+                    if ! wait "${pids[$i]}"; then
+                      echo "::error::Fuzz target $crate/$target FAILED"
+                      failed=1
+                    else
+                      echo "Fuzz target $crate/$target passed"
+                    fi
+                  done
+
+                  # Print logs for all targets
+                  for entry in "${targets[@]}"; do
+                    IFS=: read -r crate target dict timeout <<< "$entry"
+                    log="crates/$crate/fuzz_${target}.log"
+                    if [ -f "$log" ]; then
+                      echo "::group::$crate/$target"
+                      tail -20 "$log"
+                      echo "::endgroup::"
+                    fi
+                  done
+
+                  exit $failed
+
+            - name: Upload crash artifacts
+              if: failure()
+              uses: actions/upload-artifact@v6
+              with:
+                  name: fuzz-crashes
+                  path: crates/*/fuzz/artifacts/
+                  retention-days: 30

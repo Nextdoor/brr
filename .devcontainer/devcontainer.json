@@ -1,0 +1,25 @@
+{
+  "name": "brr",
+  "build": {
+    "dockerfile": "Dockerfile",
+    "context": ".."
+  },
+  "remoteUser": "root",
+  "userEnvProbe": "loginShell",
+  "postCreateCommand": "prek install",
+  "mounts": [
+    "source=brr-cargo-registry,target=/root/.cargo/registry,type=volume",
+    "source=brr-sccache,target=/root/.cache/sccache,type=volume",
+    "source=brr-target,target=${containerWorkspaceFolder}/target,type=volume"
+  ],
+  "customizations": {
+    "vscode": {
+      "extensions": [
+        "rust-lang.rust-analyzer",
+        "tamasfe.even-better-toml",
+        "jnoortheen.nix-ide",
+        "vadimcn.vscode-lldb"
+      ]
+    }
+  }
+}

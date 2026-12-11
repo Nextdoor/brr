@@ -1,0 +1,2 @@
+# Override root *.sst ignore for committed test fixtures
+!*.sst

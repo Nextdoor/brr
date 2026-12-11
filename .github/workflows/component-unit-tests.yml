@@ -1,0 +1,116 @@
+name: Unit Tests
+
+on:
+    workflow_call:
+        inputs:
+            publish:
+                description: "Save baselines and warm caches (main branch)"
+                type: boolean
+                default: false
+
+env:
+    CARGO_TERM_COLOR: always
+    RUSTFLAGS: -Dwarnings
+
+jobs:
+    spark-producer:
+        name: Spark Producer Tests (Scala ${{ matrix.scala-binary-version }} / Spark ${{ matrix.spark-version }})
+        runs-on: ${{ fromJSON(format(vars.CI_RUNNER || '"ubuntu-24.04-arm"', github.run_id)) }}
+        strategy:
+            fail-fast: false
+            matrix:
+                include:
+                    - spark-profile: "3.5"
+                      scala-binary-version: "2.12"
+                      spark-version: "3.5.0"
+                    - spark-profile: "4"
+                      scala-binary-version: "2.13"
+                      spark-version: "4.0.1"
+        permissions:
+            contents: read
+        steps:
+            - uses: actions/checkout@v7
+            - uses: ./.github/actions/setup-nix-env
+
+            - name: Run producer black-box test
+              working-directory: producer-scala
+              run: |
+                  sbt --batch \
+                      -Dbrr.spark.profile=${{ matrix.spark-profile }} \
+                      clean \
+                      "testOnly com.brr.producer.BrrWriterRocksDbIntegrationTest"
+
+    checks:
+        name: Checks
+        runs-on: ${{ fromJSON(format(vars.CI_RUNNER || '"ubuntu-24.04-arm"', github.run_id)) }}
+        permissions:
+            id-token: write
+            contents: read
+            checks: write
+        steps:
+            - uses: actions/checkout@v7
+            - uses: ./.github/actions/setup-nix-env
+
+            - name: Run all checks
+              run: prek run --all-files --hook-stage manual
+
+            - name: Collect test results
+              if: always()
+              run: |
+                  # nextest JUnit path is target-dir-relative; cargo-llvm-cov
+                  # uses its own target dir, so the XML may be buried inside it.
+                  mkdir -p test-results
+                  find target -name 'rust-tests.xml' -exec cp {} test-results/ \; 2>/dev/null || true
+
+            - name: Upload Rust test results
+              if: always()
+              uses: dorny/test-reporter@v3
+              with:
+                  name: Rust Tests
+                  path: test-results/rust-tests.xml
+                  reporter: java-junit
+                  fail-on-error: false
+
+            - name: Generate coverage summary
+              if: always()
+              run: |
+                  python3 scripts/test_coverage_summary.py
+                  if [ -f lcov.info ]; then
+                    ./scripts/coverage-summary.sh lcov.info > coverage-summary.json
+                  fi
+
+            - name: Upload coverage summary
+              if: always()
+              uses: actions/upload-artifact@v6
+              with:
+                  name: coverage-summary
+                  path: coverage-summary.json
+                  retention-days: 7
+
+            - name: Prepare coverage baseline
+              if: inputs.publish
+              run: |
+                  if [ -f coverage-summary.json ]; then
+                    mkdir -p coverage-baseline
+                    cp coverage-summary.json coverage-baseline/
+                  fi
+
+            - name: Save coverage baseline
+              if: inputs.publish
+              uses: actions/cache/save@v6
+              with:
+                  path: coverage-baseline
+                  key: coverage-baseline-${{ github.sha }}
+
+            - name: Warm sccache with release and bench builds
+              if: inputs.publish
+              run: |
+                  cargo build --release -p brr-server -p brr-testgen
+                  cargo bench --no-run
+
+            - name: Save sccache cache
+              if: inputs.publish
+              uses: actions/cache/save@v6
+              with:
+                  path: ~/.cache/sccache
+                  key: sccache-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('Cargo.lock') }}

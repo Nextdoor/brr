@@ -1,0 +1,297 @@
+name: Docker
+
+# Builds one multi-arch image from the Dockerfile and publishes it. `target`
+# picks which:
+#   runtime  ghcr.io/<owner>/brr        brr, brr-pprof-top (deployments)
+#   tools    ghcr.io/<owner>/brr-tools  brr-testgen, brr-valkey-loader
+#                                       (benchmarks, debugging)
+# Callers invoke this workflow once per image, because a reusable workflow
+# returns its outputs only when all of its jobs finish: separate calls let
+# the integration tests start on the server image without waiting for the
+# tools build, which compiles RocksDB's C++ library.
+#
+# With push, the image goes to GHCR: CI jobs that need the image
+# (integration tests, benchmark chart) pull it from there,
+# and release semver tags are cut there.
+#
+# Without push (PR builds), nothing goes to a registry: both arches are
+# built to prove they compile, and the arm64 image is handed to the PR's
+# arm64 consumers as a workflow artifact (the `image-artifact` output,
+# which loads as `brr:test` or `brr-tools:test`). This keeps test images out of the public
+# package and works for fork PRs, which cannot write packages.
+#
+# Tags:
+#   pull_request              test-<sha8>  (only pushed if push is set)
+#   push / dispatch on main   main-<sha8>
+#   dispatch on other branch  test-<sha8>
+#   release (released)        release-<tag, non [A-Za-z0-9_-] -> '-'>,
+#                             retagged from main-<sha8> without a rebuild
+#                             (+ <semver>, <major.minor>, `latest`)
+#
+# `latest` is the newest release (what public users pull), never a main build.
+
+on:
+    workflow_call:
+        inputs:
+            target:
+                description: "Dockerfile target: runtime (brr) or tools (brr-tools)"
+                type: string
+                default: runtime
+            push:
+                description: "Push the image to GHCR"
+                type: boolean
+                default: false
+        outputs:
+            tag:
+                description: "Docker image tag"
+                value: ${{ jobs.meta.outputs.tag }}
+            image-artifact:
+                description: "When push is false, the artifact holding the arm64 image tarball (loads as brr:test or brr-tools:test); empty otherwise"
+                value: ${{ jobs.meta.outputs.image-artifact }}
+    workflow_dispatch:
+        inputs:
+            target:
+                description: "Dockerfile target: runtime (brr) or tools (brr-tools)"
+                type: choice
+                options: [runtime, tools]
+                default: runtime
+            push:
+                description: "Push the image to GHCR"
+                type: boolean
+                default: false
+
+jobs:
+    meta:
+        name: Resolve Tags
+        runs-on: ubuntu-latest
+        permissions:
+            contents: read # read the repo's Latest release
+        outputs:
+            image: ${{ steps.meta.outputs.image }}
+            name: ${{ steps.meta.outputs.name }}
+            stage: ${{ steps.meta.outputs.stage }}
+            tag: ${{ steps.meta.outputs.tag }}
+            source-tag: ${{ steps.meta.outputs.source-tag }}
+            release-tags: ${{ steps.meta.outputs.release-tags }}
+            image-artifact: ${{ steps.meta.outputs.image-artifact }}
+        steps:
+            - name: Resolve image name, stage and tags
+              id: meta
+              env:
+                  REPOSITORY: ${{ github.repository }}
+                  REPOSITORY_OWNER: ${{ github.repository_owner }}
+                  EVENT_NAME: ${{ github.event_name }}
+                  EVENT_ACTION: ${{ github.event.action }}
+                  REF_NAME: ${{ github.ref_name }}
+                  DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+                  # PR builds tag the head commit, not the synthetic merge commit.
+                  SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+                  RELEASE_TAG: ${{ github.event.release.tag_name }}
+                  GH_TOKEN: ${{ github.token }}
+                  PUSH: ${{ inputs.push }}
+                  TARGET: ${{ inputs.target }}
+              run: |
+                  set -euo pipefail
+                  case "$TARGET" in
+                      runtime) name=brr ;;
+                      tools) name=brr-tools ;;
+                      *) echo "::error::unknown target '$TARGET'"; exit 1 ;;
+                  esac
+                  short="${SHA:0:8}"
+                  source_tag=""
+                  release_tags=""
+                  case "$EVENT_NAME" in
+                      pull_request)
+                          stage=build
+                          tag="test-$short"
+                          ;;
+                      push | workflow_dispatch)
+                          stage=build
+                          if [[ "$REF_NAME" == "$DEFAULT_BRANCH" ]]; then
+                              tag="main-$short"
+                          else
+                              tag="test-$short"
+                          fi
+                          ;;
+                      release)
+                          if [[ "$EVENT_ACTION" != "released" ]]; then
+                              echo "::error::unsupported release action '$EVENT_ACTION'"
+                              exit 1
+                          fi
+                          stage=release
+                          source_tag="main-$short"
+                          tag="release-$(printf '%s' "$RELEASE_TAG" | sed 's/[^a-zA-Z0-9_-]/-/g')"
+                          semver="${RELEASE_TAG#v}"
+                          release_tags="$semver"
+                          if [[ "${semver%.*}" != "$semver" ]]; then
+                              release_tags+=" ${semver%.*}"
+                          fi
+                          # Only move `latest` when this is the repo's
+                          # Latest release, so a backport to an older line
+                          # never moves it backwards.
+                          newest="$(gh api "repos/$REPOSITORY/releases/latest" --jq .tag_name || true)"
+                          if [[ "$newest" == "$RELEASE_TAG" ]]; then
+                              release_tags+=" latest"
+                          else
+                              echo "::notice::$RELEASE_TAG is not the Latest release (${newest:-unknown}); leaving latest alone"
+                          fi
+                          ;;
+                      *)
+                          echo "::error::unsupported event '$EVENT_NAME'"
+                          exit 1
+                          ;;
+                  esac
+                  {
+                      echo "image=ghcr.io/${REPOSITORY_OWNER,,}/$name"
+                      echo "name=$name"
+                      echo "stage=$stage"
+                      echo "tag=$tag"
+                      echo "source-tag=$source_tag"
+                      echo "release-tags=$release_tags"
+                      if [[ "$PUSH" != true && "$stage" == build ]]; then
+                          echo "image-artifact=docker-$name-image-arm64"
+                      fi
+                  } >> "$GITHUB_OUTPUT"
+                  echo "::notice::stage=$stage tag=$tag source=$source_tag release-tags=$release_tags"
+
+    # Each architecture builds natively on its own runner. With push it
+    # pushes an untagged, by-digest image that the ghcr job stitches into
+    # one tag; without push, arm64 exports a tarball artifact and amd64
+    # only builds.
+    build:
+        name: Build (${{ matrix.arch }})
+        needs: [meta]
+        if: needs.meta.outputs.stage == 'build'
+        strategy:
+            fail-fast: true
+            matrix:
+                include:
+                    - arch: amd64
+                      runner: ${{ vars.CI_RUNNER_X64 || '"ubuntu-24.04"' }}
+                    - arch: arm64
+                      runner: ${{ vars.CI_RUNNER || '"ubuntu-24.04-arm"' }}
+        runs-on: ${{ fromJSON(format(matrix.runner, format('{0}-docker-{1}-{2}', github.run_id, inputs.target, matrix.arch))) }}
+        permissions:
+            contents: read
+            packages: write
+        timeout-minutes: 60
+        steps:
+            # Enables RunsOn's S3-backed "magic cache", which transparently
+            # serves the type=gha buildx cache below.
+            - uses: runs-on/action@v2
+
+            - uses: actions/checkout@v7
+              with:
+                  ref: ${{ github.event.pull_request.head.sha || github.sha }}
+
+            - uses: docker/setup-buildx-action@v4
+
+            - name: Login to GHCR
+              if: inputs.push
+              uses: docker/login-action@v4
+              with:
+                  registry: ghcr.io
+                  username: ${{ github.actor }}
+                  password: ${{ secrets.GITHUB_TOKEN }}
+
+            - name: Build${{ inputs.push && ' and push' || '' }}
+              id: build
+              uses: docker/build-push-action@v7
+              env:
+                  DOCKER_BUILD_RECORD_UPLOAD: false
+                  BUILDKIT_PROGRESS: plain
+              with:
+                  context: .
+                  target: ${{ inputs.target }}
+                  platforms: linux/${{ matrix.arch }}
+                  outputs: >-
+                      ${{ inputs.push && format('type=image,name={0},push-by-digest=true,name-canonical=true,push=true', needs.meta.outputs.image)
+                      || matrix.arch == 'arm64' && format('type=docker,name={0}:test,dest={1}/image.tar', needs.meta.outputs.name, runner.temp)
+                      || 'type=cacheonly' }}
+                  cache-from: type=gha,scope=${{ inputs.target == 'tools' && 'docker-tools' || 'docker' }}-${{ matrix.arch }}
+                  cache-to: type=gha,scope=${{ inputs.target == 'tools' && 'docker-tools' || 'docker' }}-${{ matrix.arch }},mode=max,ignore-error=true
+                  # Attestations turn each single-arch push into a manifest
+                  # list, which the multi-arch manifest cannot nest.
+                  provenance: false
+                  sbom: false
+
+            - name: Record digest
+              if: inputs.push
+              env:
+                  DIGEST: ${{ steps.build.outputs.digest }}
+              run: |
+                  mkdir -p "$RUNNER_TEMP/digests"
+                  touch "$RUNNER_TEMP/digests/${DIGEST#sha256:}"
+
+            - uses: actions/upload-artifact@v7
+              if: inputs.push
+              with:
+                  name: docker-digests-${{ matrix.arch }}-${{ needs.meta.outputs.name }}
+                  path: ${{ runner.temp }}/digests/*
+                  if-no-files-found: error
+                  retention-days: 1
+
+            - uses: actions/upload-artifact@v7
+              if: ${{ !inputs.push && matrix.arch == 'arm64' }}
+              with:
+                  name: ${{ needs.meta.outputs.image-artifact }}
+                  path: ${{ runner.temp }}/image.tar
+                  if-no-files-found: error
+                  retention-days: 1
+                  # Layers inside the tarball are already gzip-compressed.
+                  compression-level: 0
+
+    ghcr:
+        name: Publish to GHCR
+        needs: [meta, build]
+        if: ${{ !cancelled() && !failure() && inputs.push }}
+        runs-on: ubuntu-latest
+        permissions:
+            contents: read
+            packages: write
+        steps:
+            - uses: docker/setup-buildx-action@v4
+
+            - name: Login to GHCR
+              uses: docker/login-action@v4
+              with:
+                  registry: ghcr.io
+                  username: ${{ github.actor }}
+                  password: ${{ secrets.GITHUB_TOKEN }}
+
+            - name: Download digests
+              if: needs.meta.outputs.stage == 'build'
+              uses: actions/download-artifact@v8
+              with:
+                  # Both images build in the same run. The name goes last so that
+                  # brr's pattern (*-brr) cannot match brr-tools' artifacts.
+                  pattern: docker-digests-*-${{ needs.meta.outputs.name }}
+                  path: ${{ runner.temp }}/digests
+                  merge-multiple: true
+
+            - name: Create multi-arch manifest
+              if: needs.meta.outputs.stage == 'build'
+              working-directory: ${{ runner.temp }}/digests
+              env:
+                  IMAGE: ${{ needs.meta.outputs.image }}
+                  TAG: ${{ needs.meta.outputs.tag }}
+              run: |
+                  set -euo pipefail
+                  sources=()
+                  for digest in *; do sources+=("$IMAGE@sha256:$digest"); done
+                  docker buildx imagetools create --tag "$IMAGE:$TAG" "${sources[@]}"
+                  docker buildx imagetools inspect "$IMAGE:$TAG"
+
+            # Releases ship the exact image main already built and tested.
+            - name: Retag release
+              if: needs.meta.outputs.stage == 'release'
+              env:
+                  IMAGE: ${{ needs.meta.outputs.image }}
+                  SOURCE_TAG: ${{ needs.meta.outputs.source-tag }}
+                  TAG: ${{ needs.meta.outputs.tag }}
+                  RELEASE_TAGS: ${{ needs.meta.outputs.release-tags }}
+              run: |
+                  set -euo pipefail
+                  args=(--tag "$IMAGE:$TAG")
+                  for t in $RELEASE_TAGS; do args+=(--tag "$IMAGE:$t"); done
+                  docker buildx imagetools create "${args[@]}" "$IMAGE:$SOURCE_TAG"

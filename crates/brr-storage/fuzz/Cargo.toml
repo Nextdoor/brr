@@ -1,0 +1,25 @@
+[package]
+name = "brr-storage-fuzz"
+version = "0.0.0"
+publish = false
+edition = "2021"
+
+[workspace]
+
+[package.metadata]
+cargo-fuzz = true
+
+[dependencies]
+libfuzzer-sys = "0.4"
+
+[dependencies.brr-storage]
+path = ".."
+
+# Target: keyspace-manifest parsing + validation — the S3-facing trust
+# boundary — with roundtrip and shard-ownership invariants.
+[[bin]]
+name = "manifest_parse"
+path = "fuzz_targets/manifest_parse.rs"
+test = false
+doc = false
+bench = false

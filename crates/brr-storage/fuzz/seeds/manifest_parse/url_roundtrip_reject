@@ -1,0 +1,1 @@
+{"keyspace":"k","version":"v","num_slot_groups":1,"slot_groups":[{"start_slot":0,"end_slot":16383,"base":[{"path":"file://a//v|/x","checksum":"sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","size_bytes":1}]}]}

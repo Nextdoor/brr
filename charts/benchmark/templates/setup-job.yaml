@@ -1,0 +1,220 @@
+{{- if .Values.setupJob.enabled }}
+{{- $numSlotGroups := required "brr.config.numSlotGroups must be set" .Values.brr.config.numSlotGroups | int }}
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: {{ include "benchmark.fullname" . }}-setup
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "benchmark.labels" . | nindent 4 }}
+    app.kubernetes.io/component: setup
+spec:
+  backoffLimit: {{ .Values.setupJob.backoffLimit | default 6 }}
+  ttlSecondsAfterFinished: 86400
+  template:
+    metadata:
+      labels:
+        {{- include "benchmark.selectorLabels" . | nindent 8 }}
+        app.kubernetes.io/component: setup
+    spec:
+      restartPolicy: OnFailure
+      containers:
+        - name: setup
+          image: "{{ .Values.setupJob.image.repository }}:{{ .Values.setupJob.image.tag | default "latest" }}"
+          imagePullPolicy: {{ .Values.setupJob.image.pullPolicy }}
+          command: ["/bin/bash", "-euo", "pipefail", "-c"]
+          args:
+            - |
+              MINIO_ENDPOINT="http://{{ .Values.minio.fullnameOverride | default "benchmark-minio" }}:9000"
+              S3_BUCKET="{{ .Values.setupJob.s3Bucket }}"
+              S3_BASE="s3://${S3_BUCKET}"
+              KEYSPACE="{{ .Values.setupJob.keyspace }}"
+              DATA_ROOT="${S3_BASE}/data/${KEYSPACE}"
+              LATEST_ROOT="${S3_BASE}/latest"
+              {{- if .Values.valkey.enabled }}
+              VALKEY_HOST="{{ include "benchmark.fullname" . }}-valkey"
+              {{- end }}
+
+              aws configure set default.s3.max_concurrent_requests 50
+
+              echo "=== Waiting for MinIO ==="
+              until aws --endpoint-url "$MINIO_ENDPOINT" s3api list-buckets >/dev/null 2>&1; do
+                echo "Waiting for MinIO at $MINIO_ENDPOINT..."
+                sleep 2
+              done
+              aws --endpoint-url "$MINIO_ENDPOINT" s3api head-bucket --bucket "$S3_BUCKET" >/dev/null 2>&1 \
+                || aws --endpoint-url "$MINIO_ENDPOINT" s3 mb "$S3_BASE"
+
+              echo "=== Creating canonical S3 prefixes ==="
+              aws s3api put-object --endpoint-url "$MINIO_ENDPOINT" --bucket "$S3_BUCKET" --key "data/"
+              aws s3api put-object --endpoint-url "$MINIO_ENDPOINT" --bucket "$S3_BUCKET" --key "latest/"
+
+              # ── v1: generate, load into Valkey, upload ─────────────────────
+              echo "=== Generating v1 test data ==="
+              brr-testgen \
+                -o /data \
+                -n "$KEYSPACE" \
+                -k {{ .Values.setupJob.numKeys | int }} \
+                -s {{ $numSlotGroups | int }} \
+                -v v1 \
+                -f {{ .Values.setupJob.valueFormat }} \
+                --seed {{ .Values.setupJob.seed }} \
+                {{- if .Values.setupJob.valueSize }}
+                --value-size {{ .Values.setupJob.valueSize | int }} \
+                {{- end }}
+                {{- if .Values.setupJob.blockAlign }}
+                --block-align \
+                {{- end }}
+                --data-block-hash-index \
+                --skip-expected-data
+
+              {{- if .Values.valkey.enabled }}
+              echo "=== Waiting for Valkey ==="
+              until valkey-cli -h "$VALKEY_HOST" -p 6379 PING 2>/dev/null | grep -q PONG; do
+                echo "Waiting for Valkey at $VALKEY_HOST:6379..."
+                sleep 2
+              done
+
+              echo "=== Loading v1 data into Valkey ==="
+              brr-valkey-loader \
+                -m /data/manifests/${KEYSPACE}.json \
+                -r "redis://${VALKEY_HOST}:6379" \
+                --flush \
+                --measure-memory
+
+              DBSIZE=$(valkey-cli -h "$VALKEY_HOST" -p 6379 DBSIZE | awk '{print $NF}')
+              echo "Valkey DBSIZE after load: $DBSIZE"
+              if [ "$DBSIZE" -lt 1 ]; then
+                echo "ERROR: Valkey has no keys after loading — aborting"
+                exit 1
+              fi
+              {{- end }}
+
+              echo "=== Rewriting v1 manifest paths to S3 ==="
+              for manifest in /data/manifests/*.json; do
+                sed -i "s|file:///data/${KEYSPACE}/|${DATA_ROOT}/v1/|g" "$manifest"
+                echo "Rewrote $manifest"
+              done
+
+              echo "=== Uploading v1 to S3 ==="
+              aws s3 sync /data/"$KEYSPACE"/ \
+                ${DATA_ROOT}/v1/ \
+                --endpoint-url "$MINIO_ENDPOINT"
+              aws s3 cp /data/manifests/${KEYSPACE}.json \
+                ${DATA_ROOT}/v1/${KEYSPACE}.json \
+                --endpoint-url "$MINIO_ENDPOINT"
+              aws s3 cp /data/manifests/${KEYSPACE}.json \
+                ${LATEST_ROOT}/${KEYSPACE}.json \
+                --endpoint-url "$MINIO_ENDPOINT"
+
+              # ── v2: generate, upload (skip Valkey) ─────────────────────────
+              echo "=== Cleaning up v1 local data ==="
+              rm -rf /data/"$KEYSPACE" /data/manifests
+
+              echo "=== Generating v2 test data ==="
+              brr-testgen \
+                -o /data \
+                -n "$KEYSPACE" \
+                -k {{ .Values.setupJob.numKeys | int }} \
+                -s {{ $numSlotGroups | int }} \
+                -v v2 \
+                -f {{ .Values.setupJob.valueFormat }} \
+                --seed {{ .Values.setupJob.seedV2 | default 99 }} \
+                {{- if .Values.setupJob.valueSize }}
+                --value-size {{ .Values.setupJob.valueSize | int }} \
+                {{- end }}
+                -c lz4 --dict-bytes 16384 \
+                --data-block-hash-index \
+                --skip-expected-data
+
+              echo "=== Rewriting v2 manifest paths to S3 ==="
+              for manifest in /data/manifests/*.json; do
+                sed -i "s|file:///data/${KEYSPACE}/|${DATA_ROOT}/v2/|g" "$manifest"
+                echo "Rewrote $manifest"
+              done
+
+              echo "=== Uploading v2 to canonical S3 path ==="
+              aws s3 sync /data/"$KEYSPACE"/ \
+                ${DATA_ROOT}/v2/ \
+                --endpoint-url "$MINIO_ENDPOINT"
+              aws s3 cp /data/manifests/${KEYSPACE}.json \
+                ${DATA_ROOT}/v2/${KEYSPACE}.json \
+                --endpoint-url "$MINIO_ENDPOINT"
+
+              # ── v3: generate no-bloom, page-sized, upload (skip Valkey) ────
+              echo "=== Cleaning up v2 local data ==="
+              rm -rf /data/"$KEYSPACE" /data/manifests
+
+              echo "=== Generating v3 no-bloom page-sized test data ==="
+              brr-testgen \
+                -o /data \
+                -n "$KEYSPACE" \
+                -k {{ .Values.setupJob.numKeys | int }} \
+                -s {{ $numSlotGroups | int }} \
+                -v v3 \
+                -f {{ .Values.setupJob.valueFormat }} \
+                --seed {{ .Values.setupJob.seedV3 | default 123 }} \
+                {{- if .Values.setupJob.valueSize }}
+                --value-size {{ .Values.setupJob.valueSize | int }} \
+                {{- end }}
+                --table-layout unpartitioned \
+                --block-size 4096 \
+                --no-bloom-filter \
+                {{- if .Values.setupJob.blockAlign }}
+                --block-align \
+                {{- end }}
+                --skip-expected-data
+
+              echo "=== Rewriting v3 manifest paths to S3 ==="
+              for manifest in /data/manifests/*.json; do
+                sed -i "s|file:///data/${KEYSPACE}/|${DATA_ROOT}/v3/|g" "$manifest"
+                echo "Rewrote $manifest"
+              done
+
+              echo "=== Uploading v3 to canonical S3 path ==="
+              aws s3 sync /data/"$KEYSPACE"/ \
+                ${DATA_ROOT}/v3/ \
+                --endpoint-url "$MINIO_ENDPOINT"
+              aws s3 cp /data/manifests/${KEYSPACE}.json \
+                ${DATA_ROOT}/v3/${KEYSPACE}.json \
+                --endpoint-url "$MINIO_ENDPOINT"
+
+              echo "=== Setup complete ==="
+              echo "  v1 data: ${DATA_ROOT}/v1/<slotgroup>/"
+              echo "  v1 manifest: ${DATA_ROOT}/v1/${KEYSPACE}.json"
+              echo "  v2 data: ${DATA_ROOT}/v2/<slotgroup>/"
+              echo "  v2 manifest: ${DATA_ROOT}/v2/${KEYSPACE}.json"
+              echo "  v3 data: ${DATA_ROOT}/v3/<slotgroup>/"
+              echo "  v3 manifest: ${DATA_ROOT}/v3/${KEYSPACE}.json"
+              echo "  live manifest: ${LATEST_ROOT}/${KEYSPACE}.json"
+          env:
+            - name: AWS_ACCESS_KEY_ID
+              value: {{ .Values.minio.rootUser | quote }}
+            - name: AWS_SECRET_ACCESS_KEY
+              value: {{ .Values.minio.rootPassword | quote }}
+            - name: AWS_DEFAULT_REGION
+              value: "us-east-1"
+            - name: AWS_REQUEST_CHECKSUM_CALCULATION
+              value: "WHEN_REQUIRED"
+            - name: AWS_RESPONSE_CHECKSUM_VALIDATION
+              value: "WHEN_REQUIRED"
+          resources:
+            {{- toYaml .Values.setupJob.resources | nindent 12 }}
+          volumeMounts:
+            - name: data
+              mountPath: /data
+      volumes:
+        - name: data
+          emptyDir:
+            sizeLimit: 100Gi
+      {{- with .Values.setupJob.nodeSelector }}
+      nodeSelector:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.setupJob.tolerations }}
+      tolerations:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      affinity:
+        {{- include "benchmark.azAffinity" . | nindent 8 }}
+{{- end }}

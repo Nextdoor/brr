@@ -1,0 +1,23 @@
+{{- if .Values.pdb.create }}
+{{- $shardCount := int .Values.shards }}
+{{- $fullname := include "brr.fullname" . }}
+{{- range $i := until $shardCount }}
+---
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: {{ $fullname }}-shard-{{ $i }}
+  namespace: {{ $.Release.Namespace }}
+  labels:
+    {{- include "brr.shardLabels" (dict "root" $ "shardIndex" $i) | nindent 4 }}
+spec:
+  selector:
+    matchLabels:
+      {{- include "brr.shardSelectorLabels" (dict "root" $ "shardIndex" $i) | nindent 6 }}
+  {{- if $.Values.pdb.maxUnavailable }}
+  maxUnavailable: {{ $.Values.pdb.maxUnavailable }}
+  {{- else }}
+  minAvailable: {{ $.Values.pdb.minAvailable | default 1 }}
+  {{- end }}
+{{- end }}
+{{- end }}

@@ -1,0 +1,91 @@
+# Release Drafter configuration (release-drafter/release-drafter@v7).
+#
+# Releases are Semantic Versioning tags of the form vMAJOR.MINOR.PATCH. The
+# next version is resolved from the merged pull requests since the last
+# published v* release, using each PR's title as a Conventional Commits header
+# (https://www.conventionalcommits.org/); labels can raise the bump:
+#
+#   major  `type!: ...` title, or the `breaking` label
+#   minor  `feat: ...` / `feature: ...` title, or `feature` / `enhancement` label
+#   patch  everything else, including titles that are not conventional
+#
+# Only tags starting with `v` count as previous releases, so the legacy
+# counter tags (0001-0148) and their `-chart` siblings are ignored.
+
+tag-prefix: 'v'
+tag-template: 'v$RESOLVED_VERSION'
+name-template: 'v$RESOLVED_VERSION'
+filter-by-commitish: true
+
+categories:
+    # Version resolution. The highest increment across all merged PRs wins;
+    # the category without `when` is the fallback.
+    - type: 'version-resolver'
+      semver-increment: 'major'
+      when:
+          - conventional:
+                breaking: true
+          - label: 'breaking'
+    - type: 'version-resolver'
+      semver-increment: 'minor'
+      when:
+          - conventional:
+                types: ['feat', 'feature']
+          - labels: ['feature', 'enhancement']
+    - type: 'version-resolver'
+      semver-increment: 'patch'
+
+    # Changelog sections, first match wins.
+    - title: '💥 Breaking Changes'
+      exclusive: true
+      when:
+          - conventional:
+                breaking: true
+          - label: 'breaking'
+    - title: '🚀 Features'
+      exclusive: true
+      when:
+          - conventional:
+                types: ['feat', 'feature']
+          - labels: ['feature', 'enhancement']
+    - title: '🐛 Bug Fixes'
+      exclusive: true
+      when:
+          - conventional:
+                types: ['fix', 'bugfix']
+          - labels: ['fix', 'bugfix', 'bug']
+    - title: '⚡ Performance'
+      exclusive: true
+      when:
+          conventional:
+              type: 'perf'
+    - title: '📖 Documentation'
+      exclusive: true
+      when:
+          - conventional:
+                type: 'docs'
+          - label: 'documentation'
+    - title: '⬆️ Dependencies'
+      exclusive: true
+      collapse-after: 5
+      when:
+          - label: 'dependencies'
+          - conventional:
+                type: 'chore'
+                scope: 'deps'
+    - title: '🧰 Maintenance'
+      exclusive: true
+      when:
+          - conventional:
+                types: ['chore', 'ci', 'build', 'refactor', 'test', 'tests', 'style', 'revert']
+          - label: 'chore'
+    - title: '📦 Other Changes'
+
+change-template: '- $TITLE @$AUTHOR (#$NUMBER)'
+change-title-escapes: '\<*_&'
+template: |
+    ## Changes
+
+    $CHANGES
+
+    **Full Changelog**: https://github.com/$OWNER/$REPOSITORY/compare/$PREVIOUS_TAG...$RESOLVED_TAG

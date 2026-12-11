@@ -1,0 +1,71 @@
+# Static test defaults for the umbrella chart.
+# The integration harness (crates/brr-integration-tests) only overrides dynamic
+# values (ports, shards, replicas, slot groups).
+
+brr:
+  shards: 1
+  replicas: 1
+  image:
+    repository: brr
+    tag: test
+    pullPolicy: Never
+  config:
+    storage:
+      manifestPath: "s3://test-bucket/data/manifests/"
+      dataDir: "/data/brr"
+      pollIntervalSecs: 1
+    reconciler:
+      removalGraceSecs: 2
+      removalBulkMaxPercent: 100
+  aws:
+    region: "us-east-1"
+    endpoint: "http://brr-minio:9000"
+    accessKeyId: "minioadmin"
+    secretAccessKey: "minioadmin"
+  pdb:
+    create: false
+  service:
+    enabled: true
+    type: NodePort
+  shardNodePort:
+    enabled: false
+  logLevel: "info,brr_storage=debug,object_store=debug"
+  extraEnv:
+    - name: AWS_ALLOW_HTTP
+      value: "true"
+    - name: AWS_EC2_METADATA_DISABLED
+      value: "true"
+    - name: AWS_METADATA_SERVICE_TIMEOUT
+      value: "1"
+    - name: AWS_METADATA_SERVICE_NUM_ATTEMPTS
+      value: "1"
+    - name: BRR_NUM_THREADS
+      value: "1"
+  # Kind pods carry no topology.kubernetes.io/zone label; the downward-API
+  # fieldRef would fail container creation.
+  topologyZone:
+    enabled: false
+  resources: { requests: null, limits: null }
+  podSecurityContext: { runAsUser: null, runAsGroup: null, fsGroup: null, runAsNonRoot: null }
+  securityContext: { readOnlyRootFilesystem: null, allowPrivilegeEscalation: null, capabilities: null }
+
+minio:
+  mode: standalone
+  replicas: 1
+  persistence:
+    enabled: false
+  rootUser: minioadmin
+  rootPassword: minioadmin
+  users: []
+  resources:
+    requests:
+      memory: 256Mi
+  service:
+    type: NodePort
+    nodePort: 30566
+  consoleService:
+    type: ClusterIP
+  image:
+    repository: minio
+    tag: test
+    pullPolicy: Never

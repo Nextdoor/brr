@@ -1,0 +1,17 @@
+{
+  "version": "0.0.1",
+  "configurations": [
+    {
+      "name": "docs-dev",
+      "runtimeExecutable": "/opt/homebrew/bin/node",
+      "runtimeArgs": ["docs/node_modules/vitepress/bin/vitepress.js", "dev", "docs"],
+      "port": 5173
+    },
+    {
+      "name": "docs-preview",
+      "runtimeExecutable": "/opt/homebrew/bin/node",
+      "runtimeArgs": ["docs/node_modules/vitepress/bin/vitepress.js", "preview", "docs"],
+      "port": 4173
+    }
+  ]
+}

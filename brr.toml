@@ -1,0 +1,294 @@
+################################ brr.toml ######################################
+#
+# BRR server configuration file.
+#
+# This file documents every option with its default value. Only
+# `manifest_path` under [storage] must be changed before starting.
+# Commented-out options show the built-in defaults — uncomment and
+# modify only what you need.
+#
+################################################################################
+
+# Shard identity. Each server in a cluster must have a unique shard_id.
+shard_id = 0
+
+# Slot range this server owns: [start, end] inclusive.
+# Required for multi-shard clusters; omit for single-shard.
+# slot_range = [0, 16383]
+
+################################### [server] ####################################
+#
+# RESP protocol listener. Clients connect here for GET/MGET/EXISTS and
+# cluster-aware discovery (CLUSTER SLOTS / CLUSTER NODES).
+#
+################################################################################
+
+[server]
+
+# Bind address and port.
+bind = "0.0.0.0:6379"
+
+# Maximum concurrent client connections. New connections block (via
+# semaphore) until an existing one closes.
+max_connections = 10000
+
+# -- Per-connection safety limits --
+# These protect against misbehaving or adversarial clients.
+# See the resp_protocol_server module docs for the threat model.
+
+# Maximum time to wait for a write to complete (seconds).
+# Defends against slow readers whose TCP receive window stays full.
+# write_timeout_secs = 30
+
+# Idle timeout: seconds to wait for a new command after the last read.
+# 0 = disabled (default), matching Valkey/Dragonfly behavior where
+# long-lived idle connections from connection pools are expected.
+# read_timeout_secs = 0
+
+# Maximum pipelined commands processed per write cycle.
+# max_pipeline_depth = 64
+
+# Maximum per-client response buffer (bytes) before a flush is forced.
+# client_output_buffer_limit = 131072
+
+# Timeout (seconds) for flushing to a stalled client.
+# client_stall_timeout_secs = 5
+
+# TCP keepalive interval (seconds). Detects dead peers.
+# keepalive_secs = 300
+
+# Maximum per-client read buffer (bytes). Connections exceeding this
+# without completing a parseable RESP command are dropped.
+# max_read_buffer_size = 65536
+
+# Enable io_uring zero-copy send (SEND_ZC) for large response flushes.
+# When enabled, flushes at or above zerocopy_flush_threshold are sent
+# directly from the response pages, skipping the copy into the kernel
+# socket send buffer. The small-response hot path (GET/PING) always uses an
+# ordinary vectored write.
+#
+# Off by default: the connection must wait for the kernel to release the
+# pages, which for TCP happens only after the peer ACKs the data, so each
+# zero-copy flush stalls that client for a network round trip before the
+# next pipeline batch is read. Enable only when measured to be a win.
+# zerocopy_enabled = false
+
+# Response size (bytes) at or above which a flush uses zero-copy send, when
+# zerocopy_enabled is true. Below this an ordinary writev is cheaper.
+# zerocopy_flush_threshold = 16384
+
+# -- Data-plane scheduling (opt-in experiments) --
+# See docs/development/chunk-yield.md. Each may also be overridden at
+# startup by BRR_CHUNK_YIELD, BRR_CHUNK_YIELD_BUDGET and
+# BRR_URING_EVENT_INTERVAL.
+
+# Yield to the executor between 16-command chunks of a page-cache-resident
+# pipeline batch once chunk_yield_budget commands have run since the
+# connection last suspended, so other connections on the same thread get a
+# turn mid-batch. Reply order is unchanged. Off by default: at production
+# load it is neutral on latency and costs a few percent CPU.
+# chunk_yield = false
+
+# Commands executed before yielding at the next chunk boundary. Only takes
+# effect when chunk_yield is true; must be positive. Yielding happens only
+# between 16-command chunks, so a smaller budget still yields once per chunk.
+# chunk_yield_budget = 16
+
+# compio executor event interval on the io_uring data-plane threads: task
+# polls per tick before the runtime services I/O completions. Unset keeps
+# compio's default (61). Must be positive; smaller values poll I/O more
+# often at the cost of more io_uring_enter syscalls, and values below 8 have
+# measured as a regression at every load level.
+# uring_event_interval = 61
+
+################################## [status] ####################################
+#
+# HTTP status server. Exposes /healthz, /readyz, and /metrics (when
+# metrics are enabled).
+#
+################################################################################
+
+[status]
+
+# Bind address and port.
+bind = "0.0.0.0:8080"
+
+################################## [storage] ###################################
+#
+# Storage layer: manifest discovery, RocksDB data paths, block cache,
+# and background concurrency.
+#
+################################################################################
+
+[storage]
+
+# Path to the manifest directory (REQUIRED). Supports s3://, gs://, or
+# local file:// paths.
+manifest_path = "CHANGE_ME"
+
+# Local data directory for RocksDB. Each keyspace creates db/ and
+# staging/ subdirectories under this path.
+# data_dir = "./data"
+
+# Path to metadata.json. Defaults to <data_dir>/metadata.json.
+# metadata_path = "./data/metadata.json"
+
+# Manifest poll interval (seconds). Controls how frequently brr polls for
+# manifests. Decreasing this allows new manifests to be discovered more
+# quickly at the cost of more S3 List commands.
+# poll_interval_secs = 30
+
+# Opt in to progressive steady-state activation, one slot group/file at a time.
+# Atomic activation is the default; startup and initial loads remain atomic.
+# progressive_activation_steady_state = false
+# Required positive pause between activations when enabled; ignored otherwise.
+# Example trial value (select through load testing):
+# activation_interval_steady_state_ms = 1000
+
+# Maximum concurrent file downloads per keyspace during startup.
+# download_concurrency = 32
+
+# Maximum concurrent file downloads per keyspace after all discovered
+# keyspaces finish initial reconciliation. Each file can still fetch several
+# byte ranges concurrently, subject to download_global_range_concurrency.
+# download_concurrency_steady_state = 4
+
+# Maximum concurrent byte ranges per file during startup, and during steady
+# state when the override below is omitted.
+# download_intra_file_fanout = 16
+
+# Optional maximum concurrent byte ranges per file during steady state.
+# Omit to inherit download_intra_file_fanout; 0 is clamped to 1.
+# With download_concurrency_steady_state = 1 and this set to 4, steady-state
+# downloads fetch one file at a time with up to four ranges in parallel.
+# download_intra_file_fanout_steady_state = 4
+
+# Global ceiling on concurrent byte-range fetches across all keyspaces.
+# Per-keyspace ceilings (download_concurrency × download_intra_file_fanout)
+# multiply by the number of concurrently-reconciling keyspaces; past a point
+# every stream is starved below the S3 request timeout, times out, and
+# refetches — saturating the NIC with discarded bytes. This bounds the
+# aggregate no matter how many keyspaces reconcile at once.
+# download_global_range_concurrency = 256
+
+# Ceiling on concurrent download verification hashes across all keyspaces.
+# Hashing is CPU-bound SHA-256, so the right ceiling is core count —
+# independent of the download bounds, which are sized by the NIC and request
+# timeout. 0 (the default) derives the ceiling from the pod's effective CPU
+# core count at startup.
+# download_verify_concurrency = 0
+
+# Enable the mmap page-cache fast path for buffered reads. When true and
+# O_DIRECT is not active, reads optimistically serve page-cache-resident
+# blocks via mmap after checking residence with mincore. There is a known
+# race between the mincore check and the memcpy that makes it possible for
+# a major page fault to temporarily stall the event loop on a disk read.
+# Monitor major page faults when enabled.
+# enable_mmap = false
+
+# Open SST files with O_DIRECT, bypassing the page cache. All reads go
+# through io_uring with aligned buffers. Forces enable_mmap off at open time
+# because mmap requires buffered I/O. Independent of this setting,
+# steady-state downloads bypass the page cache with O_DIRECT staging writes
+# and verify reads; see warm_after_gc for how a new version's pages are
+# brought back in afterward.
+# direct_io = false
+
+# Warm the page cache for a newly-activated keyspace version once garbage
+# collection has deleted the previous one. Steady-state downloads bypass the
+# page cache, and the serving mmap and read descriptors disable readahead, so
+# a freshly swapped version starts cold and only warms where traffic happens
+# to land. This issues a paced posix_fadvise(WILLNEED) pass over the new
+# files, bounded by the page-cache residency GC just released — it refills the
+# hole rather than growing total occupancy.
+#
+# Skipped for keyspaces that were not queried in the last 5 minutes, for
+# keyspaces serving with direct_io (no page cache to warm), and when
+# cachestat(2) is unavailable (Linux < 6.5) so the hole cannot be measured.
+# Watch brr_keyspace_warm_skipped_total{reason} to see which applies.
+# warm_after_gc = true
+
+# Global byte-rate ceiling for the warm pass, as a plain integer or a
+# Kubernetes-style quantity. The ceiling is global rather than per-keyspace
+# because sibling keyspaces' cleanups run concurrently and would otherwise
+# multiply the intended rate. Pacing matters: issuing readahead as fast as the
+# device allows can outrun background reclaim and push allocating threads into
+# direct reclaim, which is what actually stalls.
+# warm_rate_bytes_per_sec = "200Mi"
+
+# Verify per-block SST checksums on every read. Computing checksums on each
+# block at read time contributes a significant fraction of CPU and can
+# reduce throughput in CPU-bound scenarios by ~10%, but is the safest option
+# and generally performant enough to not be noticed.
+# verify_checksums = true
+
+# Load SST bloom filters at open and probe them on point lookups. When
+# false, stores open without filter blocks and absent-key lookups pay a
+# data-block read.
+# use_bloom_filters = true
+
+# Probe the bloom filter before the in-memory block sources (block cache,
+# resident mmap) instead of only before the disk read. A bloom negative
+# then skips the block-cache lookup and the residency-probe syscall, at the
+# cost of one probe on every lookup; pays off when a meaningful share of
+# lookups are for absent keys (break-even around a 15-20% miss rate). No
+# effect when use_bloom_filters is false. BRR_BLOOM_FIRST=1 overrides at
+# startup.
+# bloom_filters_first = false
+
+# Storage budget for data_dir, as a Kubernetes-style quantity string
+# (binary: "100Gi", "2Ti"; decimal: "100G", "2T"; plain bytes: "1073741824").
+# When set, any manifest whose peak on-disk footprint would exceed this
+# budget is rejected. Leave unset when the node has exclusive use of the
+# data_dir filesystem; set it explicitly when data_dir sits on a shared
+# volume, a tmpfs, or a Kubernetes ephemeral-storage / PVC claim whose size
+# statvfs cannot see.
+# storage_capacity = "100Gi"
+
+################################# [threading] ##################################
+#
+# Process-wide CPU layout knobs. Resolved before the Tokio runtime is built,
+# so changes here only take effect on the next process start.
+#
+################################################################################
+
+# [threading]
+
+# Pin one data-plane thread per available CPU and reserve the last CPU for
+# background / control-plane work. Equivalent to BRR_PIN_CPUS=1. Ignored
+# when BRR_NUM_THREADS is set, which always disables pinning.
+# pin_cpus = false
+
+################################## [metrics] ###################################
+#
+# Prometheus metrics. When enabled, the status server exposes a /metrics
+# endpoint with fixed-bucket rolling histograms.
+#
+################################################################################
+
+# [metrics]
+# enabled = true
+#
+# [metrics.exporter]
+# type = "prometheus"
+
+################################# [topology] ###################################
+#
+# Multi-shard cluster topology. Omit entirely for single-shard mode.
+# For Kubernetes deployments the Helm chart generates this section
+# automatically.
+#
+################################################################################
+
+# [topology]
+# type = "kubernetes"
+# shard_count = 2
+# num_slot_groups = 64
+#
+# [topology.kubernetes]
+# namespace = "default"
+# default_port = 6379
+#
+# [topology.kubernetes.shards]
+# 0 = { service = "brr-shard-0" }
+# 1 = { service = "brr-shard-1" }

@@ -1,0 +1,13 @@
+apiVersion: v2
+name: brr-integration
+description: Umbrella chart for BRR integration tests (BRR + MinIO)
+type: application
+version: 0.1.0
+
+dependencies:
+  - name: brr
+    version: "0.1.0"
+    repository: "file://../../../charts/brr"
+  - name: minio
+    version: "5.4.0"
+    repository: "https://charts.min.io/"

@@ -1,0 +1,49 @@
+# Dictionary for the manifest_parse target: the manifest JSON schema's field
+# names and value shapes, so mutation composes well-formed manifests instead
+# of bouncing off serde's syntax errors.
+
+# JSON structure
+"{"
+"}"
+"["
+"]"
+":"
+","
+"\""
+"null"
+"true"
+"false"
+
+# Manifest fields
+"\"keyspace\""
+"\"version\""
+"\"remove\""
+"\"num_slot_groups\""
+"\"slot_groups\""
+"\"start_slot\""
+"\"end_slot\""
+"\"base\""
+"\"delta\""
+
+# FileInfo fields and value shapes
+"\"path\""
+"\"checksum\""
+"\"size_bytes\""
+"\"file:///tmp/a.sst\""
+"\"s3://bucket/key.sst\""
+"\"sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\""
+
+# Slot-group counts (powers of two) and canonical range boundaries
+"1"
+"2"
+"4"
+"8"
+"0"
+"4095"
+"4096"
+"8191"
+"8192"
+"12287"
+"12288"
+"16383"
+"16384"

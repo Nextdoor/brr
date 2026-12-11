@@ -1,0 +1,136 @@
+upstream_file,upstream_suite,upstream_test,status,local_refs,notes
+table/block_based/block_based_table_reader_test.cc,BlockBasedTableReaderGetTest,Get,covered,crates/brr-sstfile/tests/proptest_differential.rs::prop_single_file_matches_rocksdb;crates/brr-sstdb/tests/compatibility.rs::compat_v7_partitioned,real SST oracle for point lookups across format and index combinations
+table/block_based/block_based_table_reader_test.cc,BlockBasedTableReaderTest,MultiGet,covered,crates/brr-sstdb/tests/proptest_differential.rs::prop_snapshot_store_matches_rocksdb;crates/brr-sstdb/tests/integration.rs::test_many_small_files_multi_get_and_exists,snapshot multi_get oracle plus deterministic many-file case
+table/block_based/block_based_table_reader_test.cc,BlockBasedTableReaderTest,NewIterator,covered,crates/brr-sstfile/tests/proptest_differential.rs::prop_single_file_matches_rocksdb;crates/brr-sstdb/tests/integration.rs::test_scan_full_range,scan and iterator semantics covered by oracle and deterministic scans
+table/block_based/block_based_table_reader_test.cc,ChargeTableReaderTest,Basic,n/a,,cache charge accounting is RocksDB-internal and not part of brr behavior
+table/block_based/block_based_table_reader_test.cc,StrictCapacityLimitReaderTest,Get,n/a,,strict capacity limit reader test is RocksDB block cache behavior not brr surface
+table/block_based/block_based_table_reader_test.cc,StrictCapacityLimitReaderTest,MultiGet,n/a,,strict capacity limit reader test is RocksDB block cache behavior not brr surface
+table/block_based/block_based_table_reader_test.cc,BlockBasedTableReaderTestVerifyChecksum,ChecksumMismatch,covered,crates/brr-sstfile/tests/rejection.rs::reports_checksum_mismatch_on_corrupted_data_block_read;crates/brr-sstfile/tests/rejection.rs::rejects_checksum_mismatch_in_last_data_block_at_open;crates/brr-sstdb/tests/integration.rs::test_corrupted_data_block,our reader surfaces checksum mismatches both on explicit corrupted-block reads and during open when boundary data blocks are corrupted
+table/block_based/block_based_table_reader_test.cc,BlockBasedTableReaderMultiScanAsyncIOTest,MultiScanPrepare,n/a,,async multiscan preparation and request coalescing are RocksDB iterator internals not exposed by brr
+table/block_based/block_based_table_reader_test.cc,BlockBasedTableReaderMultiScanTest,MultiScanPrefetchSizeLimit,n/a,,prefetch size budgeting is a RocksDB reader implementation detail rather than brr API surface
+table/block_based/block_based_table_reader_test.cc,BlockBasedTableReaderMultiScanTest,MultiScanUnpinPreviousBlocks,n/a,,block pin and unpin behavior is internal to RocksDB iterator/cache management
+table/block_based/block_based_table_reader_test.cc,BlockBasedTableReaderTest,FSPrefetchSupportInitializedCorrectly,n/a,,filesystem prefetch capability flags are RocksDB reader internals not exposed by brr
+db/corruption_test.cc,CorruptionTest,Recovery,n/a,,DB WAL and recovery behavior is outside the SST reader surface we implement
+db/corruption_test.cc,CorruptionTest,PostPITRCorruptionWALsRetained,n/a,,DB WAL retention behavior is out of scope
+db/corruption_test.cc,CorruptionTest,RecoverWriteError,n/a,,DB write path is out of scope
+db/corruption_test.cc,CorruptionTest,NewFileErrorDuringWrite,n/a,,DB write path is out of scope
+db/corruption_test.cc,CorruptionTest,TableFile,covered,crates/brr-sstdb/tests/integration.rs::test_corrupted_data_block;crates/brr-sstfile/tests/rejection.rs::rejects_unsupported_first_data_block_compression_at_open;crates/brr-sstfile/tests/rejection.rs::rejects_checksum_mismatch_in_last_data_block_at_open,corrupted table payload is rejected locally on both explicit reads and SST open when the corruption lands in boundary data blocks
+db/corruption_test.cc,CorruptionTest,VerifyChecksumReadahead,n/a,,DB VerifyChecksum readahead accounting is a RocksDB DB-level performance concern not exposed by brr
+db/corruption_test.cc,CorruptionTest,TableFileIndexData,covered,crates/brr-sstdb/tests/integration.rs::test_corrupted_index_block,corrupted index block is rejected locally
+db/corruption_test.cc,CorruptionTest,TableFileFooterMagic,covered,crates/brr-sstdb/tests/integration.rs::test_zeroed_magic,footer magic corruption is rejected locally
+db/corruption_test.cc,CorruptionTest,TableFileFooterNotMagic,covered,crates/brr-sstdb/tests/integration.rs::test_corrupted_footer,invalid footer bytes are rejected locally
+db/corruption_test.cc,CorruptionTest,DBOpenWithWrongFileSize,n/a,,DB open behavior with manifest file-size metadata is a RocksDB DB-level concern rather than brr SST reader API
+db/corruption_test.cc,CorruptionTest,TableFileWrongSize,covered,crates/brr-sstdb/tests/integration.rs::test_truncated_file;crates/brr-sstdb/tests/integration.rs::test_truncated_at_various_offsets,wrong-size SSTs are rejected locally
+db/corruption_test.cc,CorruptionTest,MissingDescriptor,n/a,,manifest descriptor handling is DB-only
+db/corruption_test.cc,CorruptionTest,SequenceNumberRecovery,n/a,,DB recovery sequencing is out of scope
+db/corruption_test.cc,CorruptionTest,CorruptedDescriptor,n/a,,manifest descriptor handling is DB-only
+db/corruption_test.cc,CorruptionTest,CompactionInputError,n/a,,compaction recovery behavior is DB-only
+db/corruption_test.cc,CorruptionTest,CompactionInputErrorParanoid,n/a,,compaction paranoid mode is DB-only
+db/corruption_test.cc,CorruptionTest,UnrelatedKeys,n/a,,compaction corruption isolation is DB-only
+db/corruption_test.cc,CorruptionTest,RangeDeletionCorrupted,covered,crates/brr-sstdb/tests/integration.rs::test_range_deletions_error;crates/brr-sstfile/tests/rejection.rs::rejects_range_delete_marker_in_metaindex,range deletion markers are rejected locally
+db/corruption_test.cc,CorruptionTest,FileSystemStateCorrupted,n/a,,filesystem state corruption injection is DB/env behavior outside the SST reader surface
+db/corruption_test.cc,CorruptionTest,ParanoidFileChecksOnFlush,n/a,,flush-time paranoid DB checks are out of scope
+db/corruption_test.cc,CorruptionTest,ParanoidFileChecksOnCompact,n/a,,compaction-time paranoid DB checks are out of scope
+db/corruption_test.cc,CorruptionTest,ParanoidFileChecksWithDeleteRangeFirst,n/a,,delete-range compaction behavior is out of scope
+db/corruption_test.cc,CorruptionTest,ParanoidFileChecksWithDeleteRange,n/a,,delete-range compaction behavior is out of scope
+db/corruption_test.cc,CorruptionTest,ParanoidFileChecksWithDeleteRangeLast,n/a,,delete-range compaction behavior is out of scope
+db/corruption_test.cc,CorruptionTest,LogCorruptionErrorsInCompactionIterator,n/a,,compaction iterator logging is DB-only
+db/corruption_test.cc,CorruptionTest,CompactionKeyOrderCheck,n/a,,compaction ordering checks are DB-only
+db/corruption_test.cc,CorruptionTest,FlushKeyOrderCheck,n/a,,flush ordering checks are DB-only
+db/corruption_test.cc,CorruptionTest,VerifyWholeTableChecksum,n/a,,whole-file checksum verification via DB VerifyFileChecksums is not part of the brr reader API
+table/table_test.cc,TableTest,FooterTests,covered,crates/brr-sstfile/src/coding.rs::test_decode_footer_v5_parses_handles;crates/brr-sstfile/src/coding.rs::test_decode_footer_v7_parses_context_checksum_and_metaindex,footer decoding for v5 and v7 handles context checksum and metaindex placement
+table/table_test.cc,TableTest,LegacyFormatRejectionTests,covered,crates/brr-sstfile/src/coding.rs::test_decode_footer_rejects_bad_magic_number;crates/brr-sstfile/src/coding.rs::test_decode_footer_rejects_unsupported_format_version;crates/brr-sstfile/src/coding.rs::test_decode_footer_rejects_bad_extended_magic,legacy magic and unsupported footer formats are rejected at decode time
+table/table_test.cc,TableTest,UnsupportedFormatVersionConfigTest,n/a,,RocksDB write-time option sanitization is not part of the brr read-only surface
+table/table_test.cc,IndexBlockRestartIntervalTest,IndexBlockRestartInterval,covered,crates/brr-sstdb/tests/compatibility.rs::compat_index_block_restart_interval_sweep,supported-format sweep varies index_block_restart_interval across dense flat-index SSTs and checks point lookups plus ordered iteration
+table/table_test.cc,BlockBasedTableTest,BasicBlockBasedTableProperties,n/a,,table properties and stats accounting are writer-side metadata checks not exposed by brr
+table/table_test.cc,BlockBasedTableTest,IndexUncompressed,n/a,,index compression counters are RocksDB-internal writer stats not exposed by brr
+table/table_test.cc,BlockBasedTableTest,BlockBasedTableProperties2,n/a,,reverse-comparator properties checks are outside the bytewise-only supported surface
+table/table_test.cc,BlockBasedTableTest,RangeDelBlock,n/a,,range tombstone iteration semantics are intentionally unsupported and brr rejects range-delete SST features
+table/table_test.cc,BlockBasedTableTest,FilterPolicyNameProperties,n/a,,filter policy name in table properties is metadata not part of the brr API
+table/table_test.cc,BlockBasedTableTest,PrefetchTest,n/a,,prefetch behavior is a RocksDB reader performance detail not exposed by brr
+table/table_test.cc,BlockBasedTableTest,TotalOrderSeekOnHashIndex,n/a,,total_order_seek and mixed unsupported index modes are RocksDB iterator internals outside brr
+table/table_test.cc,BlockBasedTableTest,NoopTransformSeek,n/a,,prefix extractor seek behavior is not exposed by the brr API surface
+table/table_test.cc,BlockBasedTableTest,SkipPrefixBloomFilter,n/a,,prefix bloom skipping depends on prefix extractor identity which brr does not expose
+table/table_test.cc,BlockBasedTableTest,BadChecksumType,covered,crates/brr-sstfile/tests/rejection.rs::rejects_unknown_footer_checksum_type,unsupported checksum type in the file footer is rejected at open
+table/table_test.cc,BlockBasedTableTest,ReservedBitInDataBlockFooter,covered,crates/brr-sstfile/src/block.rs::test_parse_rejects_reserved_footer_bits,reserved data-block footer bits are rejected during block parse
+table/table_test.cc,BlockBasedTableTest,BinaryIndexTestBinarySearch,covered,crates/brr-sstdb/tests/compatibility.rs::compat_v5_binary_search;crates/brr-sstdb/tests/compatibility.rs::compat_v6_binary_search;crates/brr-sstdb/tests/compatibility.rs::compat_v7_binary_search,flat binary-search index SSTs are exercised across supported formats
+table/table_test.cc,BlockBasedTableTest,BinaryIndexTestInterpolationSearch,n/a,,interpolation search is a RocksDB reader algorithm choice not a distinct brr format surface
+table/table_test.cc,BlockBasedTableTest,HashIndexTest,n/a,,HashSearch indexes are intentionally unsupported and rejected by brr
+table/table_test.cc,BlockBasedTableTest,PartitionIndexTest,covered,crates/brr-sstdb/tests/compatibility.rs::compat_v5_partitioned;crates/brr-sstdb/tests/compatibility.rs::compat_v6_partitioned;crates/brr-sstdb/tests/compatibility.rs::compat_v7_partitioned;crates/brr-sstdb/tests/integration.rs::test_read_partitioned_sst,partitioned index SSTs are exercised across supported formats and deterministic reads
+table/table_test.cc,BlockBasedTableTest,IndexSeekOptimizationIncomplete,n/a,,index seek optimization behavior is a RocksDB reader internal not part of brr semantics
+table/table_test.cc,BlockBasedTableTest,BinaryIndexWithFirstKey1,covered,crates/brr-sstfile/src/block.rs::test_all_keyed_block_handles_delta_encoded_with_first_keys;crates/brr-sstfile/src/block.rs::test_seek_block_handle_raw_delta_with_first_keys;crates/brr-sstfile/src/reader.rs::test_parse_properties_block_accepts_binary_search_with_first_key,parser accepts RocksDB BinarySearchWithFirstKey index values and property type 3
+table/table_test.cc,BlockBasedTableTest,BinaryIndexWithFirstKey2,covered,crates/brr-sstfile/src/block.rs::test_all_keyed_block_handles_delta_encoded_with_first_keys;crates/brr-sstfile/src/block.rs::test_seek_block_handle_raw_delta_with_first_keys;crates/brr-sstfile/src/reader.rs::test_parse_properties_block_accepts_binary_search_with_first_key,parser accepts RocksDB BinarySearchWithFirstKey index values and property type 3
+table/table_test.cc,BlockBasedTableTest,BinaryIndexWithFirstKeyGlobalSeqno,n/a,,BinarySearchWithFirstKey plus global seqno is outside the supported brr index matrix
+table/table_test.cc,BlockBasedTableTest,IndexSizeStat,n/a,,index size statistics are writer-side properties not exposed by brr
+table/table_test.cc,BlockBasedTableTest,NumBlockStat,n/a,,number-of-block statistics are writer-side properties not exposed by brr
+table/table_test.cc,BlockBasedTableTest,TracingGetTest,n/a,,trace collection is not part of the brr API surface
+table/table_test.cc,BlockBasedTableTest,BlockCacheLookupSeqScans,n/a,,block cache lookup accounting is RocksDB-internal
+table/table_test.cc,BlockBasedTableTest,BlockCacheLookupAsyncScansSeek,n/a,,async scan cache accounting is RocksDB-internal
+table/table_test.cc,BlockBasedTableTest,TracingMultiGetTest,n/a,,trace collection is not part of the brr API surface
+table/table_test.cc,BlockBasedTableTest,TracingApproximateOffsetOfTest,n/a,,approximate offset tracing is not part of the brr API surface
+table/table_test.cc,BlockBasedTableTest,TracingIterator,n/a,,trace collection is not part of the brr API surface
+table/table_test.cc,BlockBasedTableTest,BlockCacheDisabledTest,n/a,,block cache behavior is RocksDB-internal
+table/table_test.cc,BlockBasedTableTest,FilterBlockInBlockCache,n/a,,filter block caching is RocksDB-internal
+table/table_test.cc,BlockBasedTableTest,InvalidOptions,n/a,,write-time option sanitization is not part of the brr read-only surface
+table/table_test.cc,BlockBasedTableTest,BlockReadCountTest,n/a,,block read count statistics are RocksDB-internal instrumentation
+table/table_test.cc,BlockBasedTableTest,BlockCacheLeak,n/a,,cache lifetime behavior is RocksDB-internal
+table/table_test.cc,BlockBasedTableTest,MemoryAllocator,n/a,,custom memory allocator behavior is not part of the brr API surface
+table/table_test.cc,BlockBasedTableTest,NoFileChecksum,n/a,,RocksDB file checksum generator behavior is not part of the brr API surface
+table/table_test.cc,BlockBasedTableTest,Crc32cFileChecksum,n/a,,RocksDB file checksum generator behavior is not part of the brr API surface
+table/table_test.cc,BlockBasedTableTest,DISABLED_TableWithGlobalSeqno,n/a,,disabled upstream global-seqno test is outside the supported brr surface
+table/table_test.cc,BlockBasedTableTest,BlockAlignTest,n/a,,writer block alignment is not part of the brr read-only surface
+table/table_test.cc,BlockBasedTableTest,FixBlockAlignMismatchedFileChecksums,n/a,,writer-time block alignment checksum repair is out of scope
+table/table_test.cc,BlockBasedTableTest,FixBlockAlignFlushDuringPadMismatchedFileChecksums,n/a,,writer-time block alignment checksum repair is out of scope
+table/table_test.cc,BlockBasedTableTest,PropertiesBlockRestartPointTest,n/a,,properties block restart-point layout is writer metadata not exposed by brr
+table/table_test.cc,BlockBasedTableTest,CompressionRatioThreshold,n/a,,writer compression threshold heuristics are out of scope
+table/table_test.cc,BlockBasedTableTest,PropertiesMetaBlockLast,n/a,,meta-block ordering is an internal layout choice not exposed by brr
+table/table_test.cc,BlockBasedTableTest,SeekMetaBlocks,n/a,,meta-block iteration with HashSearch-specific metadata is outside the brr API surface
+table/table_test.cc,BlockBasedTableTest,BadOptions,n/a,,DB open-time option validation is outside the brr read-only surface
+table/table_test.cc,BlockBasedTableTest,DataBlockHashIndex,covered,crates/brr-sstdb/tests/compatibility.rs::compat_data_block_hash_index_flat;crates/brr-sstdb/tests/compatibility.rs::compat_data_block_hash_index_partitioned;crates/brr-sstfile/src/block.rs::test_parse_block_with_hash_index;crates/brr-sstfile/src/block.rs::test_hash_index_direct_hit_skips_binary_search;crates/brr-sstfile/src/block.rs::test_hash_collision_falls_back_to_binary_search,data-block hash indexes are exercised for exact-hit collision and partitioned-vs-flat layouts
+table/table_test.cc,BlockBasedTableTest,OutOfBoundOnSeek,n/a,,iterate_upper_bound status reporting is a RocksDB iterator detail not exposed by brr
+table/table_test.cc,BlockBasedTableTest,OutOfBoundOnNext,n/a,,iterate_upper_bound status reporting is a RocksDB iterator detail not exposed by brr
+table/table_test.cc,BlockBasedTableTest,SingleLargeEntry,covered,crates/brr-sstdb/tests/compatibility.rs::compat_single_large_entry_value,an SST with one value larger than the configured block size still reads back exactly
+table/table_test.cc,ExternalTableTest,BasicTest,covered,crates/brr-sstfile/tests/proptest_differential.rs::prop_single_file_matches_rocksdb,basic external table read semantics map to single-SST oracle coverage
+table/table_test.cc,ExternalTableTest,SstReaderTest,covered,crates/brr-sstfile/tests/proptest_differential.rs::prop_single_file_matches_rocksdb;crates/brr-sstdb/tests/integration.rs::test_differential_rocksdb_vs_sstable,SST reader iterator and multiget semantics are covered against RocksDB
+table/table_test.cc,ExternalTableTest,PinnedGetTest,n/a,,pinnable slice pin-lifetime behavior is not exposed by the brr API surface
+table/table_test.cc,ExternalTableTest,SstReaderPinnableMultiGetTest,n/a,,pinnable multiget behavior is specific to RocksDB's pinnable slice API and not exposed by brr
+table/table_test.cc,ExternalTableTest,ExternalFileChecksumTest,n/a,,RocksDB external file checksum generation is not part of the brr API surface
+table/table_test.cc,ExternalTableTest,DBIterTest,covered,crates/brr-sstdb/tests/integration.rs::test_scan_full_range;crates/brr-sstdb/tests/integration.rs::test_scan_multi_file,DB iterator style ordered traversal maps to local scan coverage
+table/table_test.cc,ExternalTableTest,DBMultiScanTest,covered,crates/brr-sstdb/tests/proptest_differential.rs::prop_snapshot_store_matches_rocksdb;crates/brr-sstdb/tests/integration.rs::test_scan_many_small_files_with_limit,multi-scan semantics are covered by the snapshot oracle and deterministic many-file scans
+table/table_test.cc,ExternalTableTest,IngestionTest,n/a,,DB ingestion lifecycle is outside the read-only `brr-sstfile` and `brr-sstdb` scope
+table/table_test.cc,BuiltinChecksumTest,ChecksumSchemas,covered,crates/brr-sstfile/src/checksum.rs::test_builtin_checksum_schemas_match_upstream_rocksdb_values,exact builtin checksum outputs match the upstream RocksDB schema values
+table/table_test.cc,BuiltinChecksumTest,ChecksumZeroInputs,covered,crates/brr-sstfile/src/checksum.rs::test_builtin_checksums_do_not_return_zero_for_zero_inputs,zero-filled inputs do not spuriously hash to zero except the known upstream XXH3 empty-input case
+db/corruption_test.cc,CrashDuringRecoveryWithCorruptionTest,CrashDuringRecovery,n/a,,crash recovery is DB-only
+db/corruption_test.cc,CrashDuringRecoveryWithCorruptionTest,TxnDbCrashDuringRecovery,n/a,,transactional DB recovery is out of scope
+db/corruption_test.cc,CrashDuringRecoveryWithCorruptionTest,CrashDuringRecoveryWithFlush,n/a,,crash recovery is DB-only
+table/block_based/block_test.cc,BlockTest,SimpleTest,covered,crates/brr-sstfile/src/block.rs::test_get_with_context_found;crates/brr-sstfile/src/block.rs::test_get_with_context_not_found;crates/brr-sstfile/src/block.rs::test_get_with_context_single_entry,basic block iteration and point lookup semantics are covered by direct block reader unit tests
+table/block_based/block_test.cc,BlockTest,SimpleIndexHash,covered,crates/brr-sstfile/src/block.rs::test_parse_block_with_hash_index;crates/brr-sstfile/src/block.rs::test_hash_index_direct_hit_skips_binary_search;crates/brr-sstfile/src/block.rs::test_hash_collision_falls_back_to_binary_search,hash-indexed data blocks are exercised for direct hits and collision fallback
+table/block_based/block_test.cc,BlockTest,IndexHashWithSharedPrefix,covered,crates/brr-sstfile/src/block.rs::test_hash_index_with_shared_prefix_keys,hash-indexed data blocks with shared-prefix entries still return correct hits and misses
+table/block_based/block_test.cc,BlockTest,BlockReadAmpBitmap,n/a,,read-amp bitmap accounting is a RocksDB internal block-instrumentation detail rather than a brr reader behavior
+table/block_based/block_test.cc,BlockTest,BlockWithReadAmpBitmap,n/a,,read-amp bitmap accounting is a RocksDB internal block-instrumentation detail rather than a brr reader behavior
+table/block_based/block_test.cc,BlockTest,ReadAmpBitmapPow2,n/a,,read-amp bitmap accounting is a RocksDB internal block-instrumentation detail rather than a brr reader behavior
+table/block_based/block_test.cc,IndexBlockTest,IndexValueEncodingTest,covered,crates/brr-sstfile/src/block.rs::test_all_keyed_block_handles_delta_encoded;crates/brr-sstfile/src/block.rs::test_seek_block_handle_delta_encoded;crates/brr-sstdb/tests/compatibility.rs::compat_index_block_restart_interval_sweep,delta-encoded index handles are covered directly in unit tests and through SST compatibility sweeps
+table/block_based/block_test.cc,IndexBlockTest,InterpolationSearchPrefixBoundary,n/a,,interpolation-search boundary behavior is a RocksDB index-iterator algorithm choice rather than a distinct brr API surface
+table/block_based/block_test.cc,IndexBlockTest,InterpolationSearchPrefixBoundary2,n/a,,interpolation-search boundary behavior with internal keys is a RocksDB index-iterator algorithm choice rather than a distinct brr API surface
+table/block_based/data_block_hash_index_test.cc,DataBlockHashIndex,DataBlockHashTestSmall,covered,crates/brr-sstfile/src/block.rs::test_parse_block_with_hash_index;crates/brr-sstfile/src/block.rs::test_hash_index_direct_hit_skips_binary_search,small hash-index blocks parse and serve direct hits correctly
+table/block_based/data_block_hash_index_test.cc,DataBlockHashIndex,DataBlockHashTest,covered,crates/brr-sstfile/src/block.rs::test_parse_block_with_hash_index;crates/brr-sstfile/src/block.rs::test_hash_index_direct_hit_skips_binary_search,hash-indexed block lookup works on ordinary multi-entry blocks
+table/block_based/data_block_hash_index_test.cc,DataBlockHashIndex,DataBlockHashTestCollision,covered,crates/brr-sstfile/src/block.rs::test_hash_collision_falls_back_to_binary_search,hash collisions fall back to binary search and still return correct values
+table/block_based/data_block_hash_index_test.cc,DataBlockHashIndex,DataBlockHashTestLarge,covered,crates/brr-sstfile/tests/proptest_differential.rs::prop_single_file_matches_rocksdb;crates/brr-sstdb/tests/compatibility.rs::compat_data_block_hash_index_flat,larger hash-index SSTs are exercised against RocksDB through oracle and compatibility coverage
+table/block_based/data_block_hash_index_test.cc,DataBlockHashIndex,RestartIndexExceedMax,n/a,,restart-index cardinality limits are builder validity checks in RocksDB's hash-index builder rather than a reader surface in brr
+table/block_based/data_block_hash_index_test.cc,DataBlockHashIndex,BlockRestartIndexExceedMax,n/a,,fallback from hash index to binary search based on restart-count limits is a RocksDB block-builder behavior rather than a brr reader behavior
+table/block_based/data_block_hash_index_test.cc,DataBlockHashIndex,BlockSizeExceedMax,n/a,,fallback from hash index to binary search based on block-size limits is a RocksDB block-builder behavior rather than a brr reader behavior
+table/block_based/data_block_hash_index_test.cc,DataBlockHashIndex,BlockTestSingleKey,covered,crates/brr-sstfile/src/block.rs::test_hash_index_direct_hit_skips_binary_search,single-key hash-index lookups are covered by direct-hit block tests
+table/block_based/data_block_hash_index_test.cc,DataBlockHashIndex,BlockTestLarge,covered,crates/brr-sstfile/tests/proptest_differential.rs::prop_single_file_matches_rocksdb;crates/brr-sstfile/src/block.rs::test_hash_collision_falls_back_to_binary_search,larger hash-index lookup behavior is covered by oracle checks plus collision fallback unit coverage
+table/block_based/data_block_hash_index_test.cc,DataBlockHashIndex,BlockBoundary,covered,crates/brr-sstfile/tests/proptest_differential.rs::prop_single_file_matches_rocksdb;crates/brr-sstdb/tests/compatibility.rs::compat_data_block_hash_index_flat,block-boundary lookup behavior is exercised on real SSTs against RocksDB when hash indexes are enabled
+table/block_based/full_filter_block_test.cc,PluginFullFilterBlockTest,PluginEmptyBuilder,n/a,,plugin-defined full-filter builder behavior is not part of the brr reader surface
+table/block_based/full_filter_block_test.cc,PluginFullFilterBlockTest,PluginSingleChunk,n/a,,plugin-defined full-filter builder behavior is not part of the brr reader surface
+table/block_based/full_filter_block_test.cc,FullFilterBlockTest,EmptyBuilder,n/a,,empty full-filter builder output is a RocksDB writer/filter-builder behavior rather than a distinct brr reader behavior
+table/block_based/full_filter_block_test.cc,FullFilterBlockTest,DuplicateEntries,n/a,,duplicate-entry accounting is a RocksDB filter-builder concern rather than a brr reader behavior
+table/block_based/full_filter_block_test.cc,FullFilterBlockTest,SingleChunk,n/a,,full-filter builder construction and duplicate counting are RocksDB writer/filter-builder behavior rather than a distinct brr reader behavior
+table/block_based/partitioned_filter_block_test.cc,PartitionedFilterBlockTest,EmptyBuilder,covered,crates/brr-sstfile/src/bloom.rs::test_empty_partitioned_filter,an empty partitioned filter remains permissive locally
+table/block_based/partitioned_filter_block_test.cc,PartitionedFilterBlockTest,OneBlock,n/a,,partition cutting and metadata block sizing are RocksDB filter-builder behavior rather than brr reader behavior
+table/block_based/partitioned_filter_block_test.cc,PartitionedFilterBlockTest,TwoBlocksPerKey,n/a,,partition cutting and metadata block sizing are RocksDB filter-builder behavior rather than brr reader behavior
+table/block_based/partitioned_filter_block_test.cc,PartitionedFilterBlockTest,SamePrefixInMultipleBlocks,n/a,,prefix-extractor partitioning semantics are not part of the brr bloom-filter API surface
+table/block_based/partitioned_filter_block_test.cc,PartitionedFilterBlockTest,PrefixInWrongPartitionBug,n/a,,prefix-extractor partition selection bugs are specific to RocksDB prefix bloom behavior and are not part of the brr bloom-filter API surface
+table/block_based/partitioned_filter_block_test.cc,PartitionedFilterBlockTest,OneBlockPerKey,n/a,,partition cutting and metadata block sizing are RocksDB filter-builder behavior rather than brr reader behavior
+table/block_based/partitioned_filter_block_test.cc,PartitionedFilterBlockTest,PartitionCount,n/a,,partition-count sizing is a RocksDB filter-builder concern rather than a brr reader behavior

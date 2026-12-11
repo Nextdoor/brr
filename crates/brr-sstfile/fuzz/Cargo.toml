@@ -1,0 +1,65 @@
+[package]
+name = "brr-sstfile-fuzz"
+version = "0.0.0"
+publish = false
+edition = "2021"
+
+[workspace]
+
+[package.metadata]
+cargo-fuzz = true
+
+[dependencies]
+libfuzzer-sys = "0.4"
+bytes = "1"
+
+[dependencies.brr-sstfile]
+path = ".."
+
+# Target 1: Data block parsing + point lookup + scan.
+[[bin]]
+name = "block_data"
+path = "fuzz_targets/block_data.rs"
+test = false
+doc = false
+bench = false
+
+# Target 2: Index block parsing + handle seeking.
+[[bin]]
+name = "block_index"
+path = "fuzz_targets/block_index.rs"
+test = false
+doc = false
+bench = false
+
+# Target 3: Decompression (Snappy, LZ4, Zstd).
+[[bin]]
+name = "decompress"
+path = "fuzz_targets/decompress.rs"
+test = false
+doc = false
+bench = false
+
+# Target 3b: Dictionary-based decompression (LZ4+dict, Zstd+dict).
+[[bin]]
+name = "decompress_dict"
+path = "fuzz_targets/decompress_dict.rs"
+test = false
+doc = false
+bench = false
+
+# Target 4: Whole-file SST open and metadata parsing.
+[[bin]]
+name = "sst_open"
+path = "fuzz_targets/sst_open.rs"
+test = false
+doc = false
+bench = false
+
+# Target 5: Standalone bloom-filter block parsing + membership probing.
+[[bin]]
+name = "bloom"
+path = "fuzz_targets/bloom.rs"
+test = false
+doc = false
+bench = false

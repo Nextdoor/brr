@@ -1,0 +1,12 @@
+apiVersion: v2
+name: brr
+description: BRR — a read-only Valkey-compatible cluster serving batch-computed data from S3
+type: application
+version: 0.1.0
+appVersion: "0.1.0"
+keywords:
+  - valkey
+  - readonly
+  - rocksdb
+  - cache
+home: https://github.com/Nextdoor/brr

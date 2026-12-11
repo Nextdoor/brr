@@ -1,0 +1,12 @@
+# JVM options for the producer assembly build. The sbt launcher reads this file
+# from its working directory (CI builds the JAR from producer-scala/).
+#
+# `sbt assembly` builds a fat JAR that bundles the large rocksdbjni jar; the
+# sbt-assembly shader holds inflated jar entries in memory and, under sbt's
+# 1 GiB launcher default, exhausts the heap (OutOfMemoryError: Java heap space,
+# preceded by GCLocker retry warnings) partway through shading. 4 GiB clears it
+# with wide headroom on CI runners and dev machines.
+-Xmx4g
+# Supplying -Xmx makes the launcher skip its own default memory block, so restore
+# its -Xss4M thread stack for deep Scala compiles.
+-Xss4M

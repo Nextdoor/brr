@@ -1,0 +1,18 @@
+[profile.default]
+fail-fast = false
+
+[profile.ci]
+fail-fast = false
+
+[profile.ci.junit]
+path = "test-results/rust-tests.xml"
+
+# Integration suite (crates/brr-integration-tests); see
+# docs/development/testing.md. Each test owns whole clusters, so report slow
+# tests instead of killing them.
+[profile.integration]
+fail-fast = false
+slow-timeout = { period = "120s" }
+
+[profile.integration.junit]
+path = "integration.xml"

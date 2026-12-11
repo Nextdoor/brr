@@ -1,0 +1,19 @@
+[package]
+name = "brr-testutil"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "Test utilities for BRR"
+
+[dependencies]
+tempfile.workspace = true
+rocksdb.workspace = true
+compio.workspace = true
+tokio.workspace = true
+futures = "0.3"
+
+[dev-dependencies]
+
+[lints]
+workspace = true

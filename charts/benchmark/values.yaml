@@ -1,0 +1,123 @@
+# Benchmark chart values.
+# Keys under `brr` map directly to charts/brr/values.yaml.
+#
+# This file contains environment-neutral defaults. Layer an environment
+# overlay (values.ci.yaml or your own) on top for deployment.
+brr:
+  fullnameOverride: benchmark-brr
+
+  serviceAccount:
+    create: false
+
+  shards: 1
+  replicas: 1
+
+  aws:
+    region: us-west-2
+    endpoint: "http://benchmark-minio:9000"
+    accessKeyId: "minioadmin"
+    secretAccessKey: "minioadmin"
+
+  extraEnv:
+    - name: AWS_ALLOW_HTTP
+      value: "true"
+    - name: AWS_EC2_METADATA_DISABLED
+      value: "true"
+
+  config:
+    # Benchmark setup needs an explicit slot-group count so the generated
+    # manifests always match the BRR runtime config.
+    numSlotGroups: 64
+
+    storage:
+      manifestPath: s3://brr-benchmark/latest/
+      enableMmap: true
+      directIo: false
+      verifyChecksums: false
+    threading:
+      pinCpus: true
+
+  # Single replica — no PDB needed.
+  pdb:
+    create: false
+
+  podLabels:
+    benchmark-role: brr
+
+# ---- Valkey ----
+valkey:
+  enabled: true
+  image:
+    repository: valkey/valkey
+    tag: "9"
+  args:
+    - "--save"
+    - ""
+    - "--appendonly"
+    - "no"
+
+# ---- Benchmark pod (memtier) ----
+benchmarkPod:
+  enabled: false
+  image:
+    repository: ""
+    tag: "latest"
+    pullPolicy: IfNotPresent
+
+# ---- Setup Job (data generation + Valkey loading) ----
+setupJob:
+  enabled: true
+  backoffLimit: 6
+  image:
+    repository: ""
+    tag: "latest"
+    pullPolicy: IfNotPresent
+
+  # brr-testgen parameters
+  # Total number of keys to generate.
+  numKeys: 1000
+  keyspace: bench
+  valueFormat: ycsb
+  # Target value size in bytes. When set, overrides the default size for the
+  # chosen format (random-bytes: 32-96B, ycsb: mixed 100B-10KB).
+  # valueSize:
+  seed: 42
+  # Seed for v2 dataset (staged for version-swap testing).
+  seedV2: 99
+  # Seed for v3 dataset (no-bloom, page-sized blocks).
+  seedV3: 123
+  # Pad SST data blocks to block-size boundaries (brr-testgen --block-align),
+  # so a random block read costs one device page instead of straddling two.
+  # Applies to the uncompressed datasets (v1 and v3) only; v2 is lz4+dict by
+  # design and is never aligned — brr-testgen rejects align+compression.
+  # Requires a brr image that can read block-aligned SSTs.
+  blockAlign: false
+  # S3 bucket name for uploading generated data.
+  s3Bucket: brr-benchmark
+
+# ---- AZ co-location ----
+azAffinity:
+  enabled: false
+  topologyKey: topology.kubernetes.io/zone
+
+# ---- MinIO (self-contained S3) ----
+# When enabled, deploys MinIO as the S3 backend so the chart needs no
+# external bucket or IAM roles. This is the default.
+minio:
+  enabled: true
+  fullnameOverride: benchmark-minio
+  mode: standalone
+  replicas: 1
+  persistence:
+    enabled: false
+  rootUser: minioadmin
+  rootPassword: minioadmin
+  users: []
+  image:
+    repository: public.ecr.aws/chainguard/minio
+    tag: "latest@sha256:33c0bd052ced5ed23feb802e08c43dc241129ceeccec4182be87fdfb7cccfcf7"
+  resources:
+    requests:
+      memory: 256Mi
+  service:
+    type: ClusterIP

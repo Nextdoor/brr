@@ -1,0 +1,65 @@
+name: Spark JAR
+
+# Builds the Spark producer assembly JAR for each supported Scala/Spark pair and
+# keeps it as a workflow run artifact named brr-producer-scala<scala>-spark<spark>.jar.
+# release-drafter.yml attaches these artifacts to the draft GitHub release.
+
+on:
+    workflow_call:
+    workflow_dispatch:
+
+jobs:
+    spark-jar:
+        name: Spark Producer JAR (Scala ${{ matrix.scala-binary-version }} / Spark ${{ matrix.spark-version }})
+        runs-on: ${{ fromJSON(format(vars.CI_RUNNER || '"ubuntu-24.04-arm"', github.run_id)) }}
+        strategy:
+            fail-fast: false
+            matrix:
+                include:
+                    - spark-profile: "3.5"
+                      scala-binary-version: "2.12"
+                      spark-version: "3.5.0"
+                    - spark-profile: "4"
+                      scala-binary-version: "2.13"
+                      spark-version: "4.0.1"
+        permissions:
+            contents: read
+        steps:
+            - uses: actions/checkout@v7
+            - uses: ./.github/actions/setup-nix-env
+
+            - name: Build assembly
+              working-directory: producer-scala
+              run: |
+                  sbt --batch \
+                      -Dbrr.spark.profile=${{ matrix.spark-profile }} \
+                      clean \
+                      assembly
+
+            - name: Stage JAR
+              working-directory: producer-scala
+              env:
+                  SCALA_BINARY_VERSION: ${{ matrix.scala-binary-version }}
+                  SPARK_VERSION: ${{ matrix.spark-version }}
+              run: |
+                  JAR="target/scala-${SCALA_BINARY_VERSION}/brr-producer-assembly.jar"
+                  test -f "$JAR" || {
+                      echo "::error::Expected JAR not found: $JAR"
+                      echo "Available JARs:"
+                      find target -type f -name "*.jar" | sort
+                      exit 1
+                  }
+                  ASSET="brr-producer-scala${SCALA_BINARY_VERSION}-spark${SPARK_VERSION}.jar"
+                  mkdir -p "$RUNNER_TEMP/spark-jar"
+                  cp "$JAR" "$RUNNER_TEMP/spark-jar/$ASSET"
+                  {
+                      echo "ASSET_NAME=$ASSET"
+                      echo "ASSET_PATH=$RUNNER_TEMP/spark-jar/$ASSET"
+                  } >> "$GITHUB_ENV"
+
+            - name: Upload JAR
+              uses: actions/upload-artifact@v6
+              with:
+                  name: ${{ env.ASSET_NAME }}
+                  path: ${{ env.ASSET_PATH }}
+                  if-no-files-found: error
