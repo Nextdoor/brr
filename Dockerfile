@@ -88,6 +88,7 @@ RUN cargo build --release \
 # - gpg, lsb-release: needed to add the Redis APT repo, which is only there for
 #   memtier-benchmark (not packaged in the Ubuntu archive)
 FROM ubuntu:24.04 AS tools
+LABEL org.opencontainers.image.source="https://github.com/Nextdoor/brr"
 RUN apt-get update && apt-get install -y --no-install-recommends \
     ca-certificates \
     curl \
@@ -139,6 +140,7 @@ COPY --from=builder-tools /build/target/release/brr-testgen /usr/local/bin/brr-t
 # the bookworm builder's glibc. To debug a live pod, attach the tools image:
 #   kubectl debug -it <pod> --target=brr --image=<brr-tools image> -- bash
 FROM gcr.io/distroless/cc-debian12 AS runtime
+LABEL org.opencontainers.image.source="https://github.com/Nextdoor/brr"
 COPY --from=builder-server /build/target/release/brr /usr/local/bin/brr
 COPY --from=builder-server /build/target/release/brr-pprof-top /usr/local/bin/brr-pprof-top
 
