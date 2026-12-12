@@ -185,12 +185,20 @@ impl AlignedBuf {
         unsafe { std::slice::from_raw_parts_mut(self.ptr.as_ptr(), self.cap) }
     }
 
-    /// The first `len` bytes (`len <= cap`) — a pwrite source or the valid
-    /// prefix of a read to hash.
+    /// The first `len` bytes — a pwrite source or the valid prefix of a read to
+    /// hash. Panics if `len > cap`.
     #[allow(unsafe_code)]
     pub(super) fn as_slice(&self, len: usize) -> &[u8] {
-        debug_assert!(len <= self.cap);
-        // SAFETY: ptr is valid for `cap` >= `len` bytes, all initialized.
+        // A hard assert, not a debug_assert: this is a safe fn, so the bound is
+        // what keeps an oversized `len` from becoming an out-of-bounds read in
+        // release builds. The check is noise next to the pwrite/pread it feeds.
+        assert!(
+            len <= self.cap,
+            "AlignedBuf::as_slice({len}) exceeds capacity ({})",
+            self.cap
+        );
+        // SAFETY: ptr is valid for `cap` >= `len` bytes (asserted above), all
+        // zero-initialized in `new`.
         unsafe { std::slice::from_raw_parts(self.ptr.as_ptr(), len) }
     }
 }
@@ -410,3 +418,10 @@ fn hash_buffered(file: File, verify_bytes: &metrics::Counter) -> io::Result<Sha2
     }
     Ok(Sha256Digest::from_hash(hasher.finalize()))
 }
+
+// The AlignedBuf tests are pure `std::alloc` + raw-slice code with no file I/O,
+// exactly the unsafe surface Miri exists to check, so they run under Miri.
+// CI selects them by module path (`component-miri.yml`); update that filter
+// if this module moves.
+#[cfg(test)]
+mod tests;
