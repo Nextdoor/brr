@@ -25,18 +25,21 @@ first unsupported operation, so any unsupported test that *runs* takes the whole
 run down with it.
 
 We therefore point Miri at the crates whose value is in pure-Rust binary
-parsing, where UB bugs actually hide:
+parsing, where UB bugs actually hide, plus the hand-written `unsafe` allocators
+in crates that are otherwise I/O-bound:
 
 | Crate | What Miri covers | Excluded |
 |-------|------------------|----------|
 | `brr-protocol` | All of it — RESP2/RESP3 parsing & serialization (lib + integration tests) | doctests (unsupported) |
 | `brr-sstfile` | The SST parsing core: `block`, `coding` (varints), `internal_key`, `checksum`, `bloom`-block parsing, the `reader`'s sync index-walker + properties-block parser, the `uring_reader`'s `AlignedBuf` allocator, and the pure `compression` codecs (LZ4/Snappy) — lib unit tests | the `sync_reader`/`tokio_reader` I/O modules, the individual FFI-probe / Tokio-runtime / real-I/O tests (below), and the RocksDB-fixture integration tests |
+| `brr-storage` | Only the download pipeline's O_DIRECT `AlignedBuf` (`alloc_zeroed` / `from_raw_parts{,_mut}` / `dealloc`) — `keyspace_store::downloader::directio::tests` | everything else: the crate's other tests drive Tokio, the filesystem, and object stores |
 
 The command CI runs (`.github/workflows/component-miri.yml`):
 
 ```bash
 cargo miri test -p brr-protocol --lib --tests
 cargo miri test -p brr-sstfile --lib
+cargo miri test -p brr-storage --lib keyspace_store::downloader::directio::tests
 ```
 
 `--lib`/`--tests` exclude doctests, which Miri does not support.
@@ -50,6 +53,7 @@ cargo miri test -p brr-sstfile --lib
 # Everything CI runs:
 cargo miri test -p brr-protocol --lib --tests
 cargo miri test -p brr-sstfile --lib
+cargo miri test -p brr-storage --lib keyspace_store::downloader::directio::tests
 
 # A single module or test:
 cargo miri test -p brr-sstfile --lib block::tests
@@ -119,6 +123,12 @@ Two patterns, both keyed on the `miri` cfg (set automatically under
   block parsing, the index walker, the properties-block parser, the `AlignedBuf`
   allocator, the legacy probe path, LZ4/Snappy — stays enabled under Miri.
 
+- **A crate whose tests are almost all unsupported** — filter the Miri run to
+  the pure module instead of annotating every other test. Used for
+  `brr-storage`, where CI passes the `keyspace_store::downloader::directio::tests`
+  filter so only the `AlignedBuf` tests run. Keep such modules free of I/O, and
+  give new `unsafe` there a test in the same module so the filter picks it up.
+
 This per-test approach is preferred over module gating wherever a module mixes
 pure logic with unsupported operations: it keeps the binary-parser and
 `unsafe`-heavy code (exactly what Miri is here to check) under the interpreter,
@@ -132,6 +142,7 @@ function ...`) rather than silently — add the appropriate gate to fix it.
 
 `component-miri.yml` runs inside the Nix environment on every PR and on `main`,
 as a blocking check (a downstream job `needs: [..., miri]`), mirroring the fuzz
-job. It is scoped to the two crates above and completes in roughly 10–15
-minutes (the `brr-sstfile` interpretation alone is ~10 min); the workflow caps
-it with a 30-minute timeout.
+job. It is scoped to the crates above and completes in roughly 10–15 minutes
+(the `brr-sstfile` interpretation alone is ~10 min; the `brr-storage`
+`AlignedBuf` tests add well under a minute); the workflow caps it with a
+30-minute timeout.
