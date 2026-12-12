@@ -189,17 +189,13 @@ impl AlignedBuf {
     /// hash. Panics if `len > cap`.
     #[allow(unsafe_code)]
     pub(super) fn as_slice(&self, len: usize) -> &[u8] {
-        // A hard assert, not a debug_assert: this is a safe fn, so the bound is
-        // what keeps an oversized `len` from becoming an out-of-bounds read in
-        // release builds. The check is noise next to the pwrite/pread it feeds.
-        assert!(
-            len <= self.cap,
-            "AlignedBuf::as_slice({len}) exceeds capacity ({})",
-            self.cap
-        );
-        // SAFETY: ptr is valid for `cap` >= `len` bytes (asserted above), all
-        // zero-initialized in `new`.
-        unsafe { std::slice::from_raw_parts(self.ptr.as_ptr(), len) }
+        // Bound `len` by slicing the full buffer rather than by an assert: this
+        // is a safe fn, and slice indexing is checked in every build profile, so
+        // an oversized `len` panics instead of becoming an out-of-bounds read in
+        // release builds (where a `debug_assert!` would compile out).
+        // SAFETY: ptr is valid for `cap` bytes, all zero-initialized in `new`.
+        let full = unsafe { std::slice::from_raw_parts(self.ptr.as_ptr(), self.cap) };
+        &full[..len]
     }
 }
 

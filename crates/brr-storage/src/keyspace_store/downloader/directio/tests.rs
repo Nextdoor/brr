@@ -108,7 +108,7 @@ fn test_aligned_buf_repeated_alloc_and_drop() {
 }
 
 #[test]
-#[should_panic(expected = "exceeds capacity")]
+#[should_panic(expected = "out of range for slice of length")]
 fn test_aligned_buf_as_slice_past_capacity_panics() {
     let buf = AlignedBuf::new(DIO_ALIGN as usize);
     buf.as_slice(DIO_ALIGN as usize + 1);
