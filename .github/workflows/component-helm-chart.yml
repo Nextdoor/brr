@@ -132,7 +132,10 @@ jobs:
                   ref="oci://ghcr.io/${GITHUB_REPOSITORY_OWNER,,}/charts/brr"
                   export HELM_REGISTRY_CONFIG="$RUNNER_TEMP/empty-registry.json"
                   echo '{}' > "$HELM_REGISTRY_CONFIG"
+                  # helm pull does not create --destination; without this the
+                  # pull succeeds and then fails writing the tarball.
+                  mkdir -p "$RUNNER_TEMP/pull"
                   if ! helm pull "$ref" --version "$VERSION" --destination "$RUNNER_TEMP/pull"; then
-                      echo "::error::$ref:$VERSION was pushed but cannot be pulled anonymously. A package admin must set the charts/brr package's visibility to public in the org's package settings, then re-run this job."
+                      echo "::error::$ref:$VERSION was pushed but the anonymous pull failed (see the helm error above). If it is an auth error, a package admin must set the charts/brr package's visibility to public in the org's package settings, then re-run this job."
                       exit 1
                   fi
