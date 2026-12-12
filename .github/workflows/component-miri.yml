@@ -13,9 +13,10 @@ jobs:
         permissions:
             contents: read
         # Miri interprets MIR, so it is ~an order of magnitude slower than a
-        # native test run. Scoped to two crates it completes in roughly 10-15
-        # minutes (the brr-sstfile interpretation alone is ~10 min); the
-        # timeout just guards against a hang.
+        # native test run. Scoped as below it completes in roughly 10-15
+        # minutes (the brr-sstfile interpretation alone is ~10 min; the
+        # brr-storage AlignedBuf tests add well under a minute); the timeout
+        # just guards against a hang.
         timeout-minutes: 30
         steps:
             - uses: actions/checkout@v7
@@ -35,7 +36,19 @@ jobs:
                   # brr-sstfile:  pure SST block/varint/key parsing core (lib
                   #   only; the integration tests build fixtures with the RocksDB
                   #   C++ library, which Miri can't call into).
+                  # brr-storage:  only the O_DIRECT AlignedBuf tests (raw
+                  #   alloc_zeroed / from_raw_parts / dealloc). The rest of the
+                  #   crate's tests drive tokio, the filesystem, and object
+                  #   stores, so the run is filtered to that module rather than
+                  #   gating every other test with cfg_attr(miri, ignore).
                   #
                   # `cargo miri` resolves to the nix-wrapped nightly toolchain.
                   cargo miri test -p brr-protocol --lib --tests
                   cargo miri test -p brr-sstfile --lib
+                  set -o pipefail
+                  # The filter is a substring match, so a renamed module would
+                  # match zero tests and pass silently; fail if nothing ran.
+                  cargo miri test -p brr-storage --lib keyspace_store::downloader::directio::tests 2>&1 \
+                      | tee miri-brr-storage.log
+                  grep -Eq '^running [1-9][0-9]* tests?$' miri-brr-storage.log \
+                      || { echo "::error::brr-storage Miri filter matched no tests"; exit 1; }
