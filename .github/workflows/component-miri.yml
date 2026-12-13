@@ -47,8 +47,10 @@ jobs:
                   cargo miri test -p brr-sstfile --lib
                   set -o pipefail
                   # The filter is a substring match, so a renamed module would
-                  # match zero tests and pass silently; fail if nothing ran.
+                  # match zero tests and pass silently. Check the passed count,
+                  # not the "running N tests" header, which also counts tests
+                  # ignored under Miri.
                   cargo miri test -p brr-storage --lib keyspace_store::downloader::directio::tests 2>&1 \
                       | tee miri-brr-storage.log
-                  grep -Eq '^running [1-9][0-9]* tests?$' miri-brr-storage.log \
-                      || { echo "::error::brr-storage Miri filter matched no tests"; exit 1; }
+                  grep -Eq '^test result: ok\. [1-9][0-9]* passed' miri-brr-storage.log \
+                      || { echo "::error::brr-storage Miri run passed no tests"; exit 1; }
