@@ -74,6 +74,21 @@ suite_brr-sstfile() {
     run_miri brr-sstfile 176 "" -p brr-sstfile --lib
 }
 
+# The multi-file store: the flat SharedIndex (Eytzinger lower_bound, prefix
+# stripping, multi-get dedup), scan-cursor encoding, and the block cache's
+# budget accounting. Tests that build RocksDB fixtures are ignored under Miri.
+#
+# sst_cache runs separately because dropping moka's cache unpins a
+# crossbeam-epoch handle whose intrusive list (crossbeam-epoch 0.9.18,
+# `Local::element_of`) violates Stacked Borrows but passes Tree Borrows; its
+# global collector also outlives the test, which Miri reports as a leak. Both
+# are in the dependency, not brr; drop the split if moka is replaced.
+suite_brr-sstdb() {
+    run_miri brr-sstdb 65 "" -p brr-sstdb --lib -- --skip sst_cache::
+    run_miri brr-sstdb-sst-cache 8 "-Zmiri-tree-borrows -Zmiri-ignore-leaks" \
+        -p brr-sstdb --lib sst_cache::
+}
+
 # Only modules with no I/O. The rest of the crate drives RocksDB fixtures,
 # io_uring, and object stores.
 suite_brr-storage() {
