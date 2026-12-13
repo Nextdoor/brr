@@ -1,0 +1,107 @@
+#!/usr/bin/env bash
+#
+# Run brr's Miri (undefined-behavior) suites.
+#
+#   scripts/miri.sh              # every suite
+#   scripts/miri.sh brr-sstfile  # one or more named suites
+#   scripts/miri.sh --list       # print suite names (CI builds its matrix from this)
+#
+# CI (.github/workflows/component-miri.yml) runs one job per suite; locally
+# the same command reproduces a CI job exactly. See docs/development/miri.md.
+#
+# Miri cannot execute FFI (RocksDB, the zstd C library, the xxph3 shim), raw
+# syscalls, io_uring, or sockets, and it aborts the whole test binary at the
+# first unsupported operation. Each suite therefore either runs a whole target
+# whose unsupported tests carry #[cfg_attr(miri, ignore = "...")], or filters
+# to modules that are known to be runnable.
+#
+# Every invocation states the minimum number of tests it must pass. Filters are
+# substring matches, so a renamed module silently matches nothing, and a test
+# newly ignored under Miri silently drops coverage; both fail the floor. Raise
+# a floor when you add Miri-runnable tests. Lower one only when tests are
+# deleted or genuinely cannot run under Miri, and say why in the commit.
+
+set -euo pipefail
+
+cd "$(dirname "${BASH_SOURCE[0]}")/.."
+
+log_dir="${MIRI_LOG_DIR:-target/miri-logs}"
+mkdir -p "$log_dir"
+
+# run_miri LABEL MIN_PASSED MIRIFLAGS CARGO_TEST_ARGS...
+#
+# Runs `cargo miri test CARGO_TEST_ARGS...` with MIRIFLAGS, then sums the
+# "N passed" counts over every test binary the invocation ran and fails if the
+# total is below MIN_PASSED.
+run_miri() {
+    local label=$1 min=$2 flags=$3
+    shift 3
+    local log="$log_dir/$label.log"
+    echo "::group::miri $label: cargo miri test $*"
+    MIRIFLAGS="$flags" cargo miri test "$@" 2>&1 | tee "$log"
+    echo "::endgroup::"
+    local passed
+    passed=$(sed -nE 's/^test result: ok\. ([0-9]+) passed.*/\1/p' "$log" | awk '{s += $1} END {print s + 0}')
+    if ((passed < min)); then
+        echo "::error::miri $label passed $passed tests, below its floor of $min (scripts/miri.sh)"
+        return 1
+    fi
+    echo "miri $label: $passed passed (floor $min)"
+    if [[ -n "${GITHUB_STEP_SUMMARY:-}" ]]; then
+        echo "| $label | $passed | $min |" >>"$GITHUB_STEP_SUMMARY"
+    fi
+}
+
+# ---------------------------------------------------------------------------
+# Suites. Each function is one CI job.
+# ---------------------------------------------------------------------------
+
+# RESP2/RESP3 parsing and serialization: fully pure, lib + integration tests
+# (doctests are unsupported under Miri).
+suite_brr-protocol() {
+    run_miri brr-protocol 283 "" -p brr-protocol --lib --tests
+}
+
+# The SST parsing core: blocks, varints, internal keys, checksums, bloom-block
+# parsing, the reader's index walker and properties parser, the io_uring
+# reader's AlignedBuf, and the pure LZ4/Snappy codecs. FFI-, Tokio- and
+# real-I/O tests are individually ignored under Miri.
+suite_brr-sstfile() {
+    run_miri brr-sstfile 176 "" -p brr-sstfile --lib
+}
+
+# Only modules with no I/O. The rest of the crate drives RocksDB fixtures,
+# io_uring, and object stores.
+suite_brr-storage() {
+    run_miri brr-storage 8 "" -p brr-storage --lib \
+        keyspace_store::downloader::directio::tests
+}
+
+# ---------------------------------------------------------------------------
+
+suites() {
+    declare -F | awk '{print $3}' | sed -n 's/^suite_//p'
+}
+
+if [[ "${1:-}" == "--list" ]]; then
+    suites
+    exit 0
+fi
+
+if [[ -n "${GITHUB_STEP_SUMMARY:-}" ]]; then
+    printf '| Miri run | Passed | Floor |\n|---|---|---|\n' >>"$GITHUB_STEP_SUMMARY"
+fi
+
+if (($# == 0)); then
+    mapfile -t selected < <(suites)
+else
+    selected=("$@")
+fi
+
+for s in "${selected[@]}"; do
+    if ! declare -F "suite_$s" >/dev/null; then
+        echo "unknown Miri suite: $s (known: $(suites | tr '\n' ' '))" >&2
+        exit 2
+    fi
+    "suite_$s"
+done
