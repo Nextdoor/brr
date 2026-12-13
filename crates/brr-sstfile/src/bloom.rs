@@ -21,16 +21,35 @@ use bytes::Bytes;
 
 use crate::error::{Error, Result};
 
+#[cfg(not(miri))]
 extern "C" {
     fn brr_xxph3_64(data: *const u8, len: usize) -> u64;
 }
+
+// Miri cannot call the C shim, so it hashes with a Rust port that native tests
+// check against the shim byte-for-byte.
+#[cfg(any(test, miri))]
+mod xxph3;
 
 /// Compute the XXPH3 64-bit hash used by RocksDB bloom filters.
 ///
 /// RocksDB uses a forked preview version of XXH3 ("XXPH3") that produces
 /// different outputs than the final/stable XXH3 (xxHash >= 0.8.0).
-#[allow(unsafe_code)]
 pub(crate) fn bloom_hash(key: &[u8]) -> u64 {
+    #[cfg(not(miri))]
+    {
+        c_bloom_hash(key)
+    }
+    #[cfg(miri)]
+    {
+        xxph3::xxph3_64(key)
+    }
+}
+
+#[cfg(not(miri))]
+#[allow(unsafe_code)]
+fn c_bloom_hash(key: &[u8]) -> u64 {
+    // SAFETY: `key` is a valid slice for `key.len()` bytes; the shim only reads it.
     unsafe { brr_xxph3_64(key.as_ptr(), key.len()) }
 }
 
@@ -575,9 +594,7 @@ impl SstBloomFilter {
     }
 }
 
-// Bloom-block parsing (from_block / from_block_rocksdb_compatible) is pure Rust
-// and runs under Miri. Only the new-format `may_contain` probe reaches the C
-// `brr_xxph3_64` FFI shim, so those individual tests carry #[cfg_attr(miri,
-// ignore)]; the legacy probe (pure) and all parse/metadata tests stay enabled.
+// Bloom parsing and both probe formats run under Miri: the new-format probe
+// hashes with the Rust XXPH3 port there instead of the C shim.
 #[cfg(test)]
 mod tests;

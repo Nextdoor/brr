@@ -31,7 +31,7 @@ in crates that are otherwise I/O-bound:
 | Crate | What Miri covers | Excluded |
 |-------|------------------|----------|
 | `brr-protocol` | All of it — RESP2/RESP3 parsing & serialization (lib + integration tests) | doctests (unsupported) |
-| `brr-sstfile` | The SST parsing core: `block`, `coding` (varints), `internal_key`, `checksum`, `bloom`-block parsing, the `reader`'s sync index-walker + properties-block parser, the `uring_reader`'s `AlignedBuf` allocator, and the pure `compression` codecs (LZ4/Snappy) — lib unit tests | the `sync_reader`/`tokio_reader` I/O modules, the individual FFI-probe / Tokio-runtime / real-I/O tests (below), and the RocksDB-fixture integration tests |
+| `brr-sstfile` | The SST parsing core: `block`, `coding` (varints), `internal_key`, `checksum`, `bloom` parsing and both probe formats (the new format hashes with the pure-Rust XXPH3 port in `bloom/xxph3.rs` under Miri, checked natively against the C shim), the `reader`'s open / `read_raw_block` path over an in-memory `BlockReader` plus its index walker and properties parser, the `uring_reader`'s `AlignedBuf` allocator, and the pure `compression` codecs (LZ4/Snappy) — lib unit tests, plus the `block_lookup_alloc` integration test | the `sync_reader`/`tokio_reader` I/O modules, the individual zstd / RocksDB-fixture / real-I/O tests (below), and the integration tests that build RocksDB fixtures |
 | `brr-sstdb` | The flat `SharedIndex` (Eytzinger `lower_bound`, prefix stripping, multi-get dedup), scan-cursor encoding, and the `sst_cache` budget accounting — lib unit tests. `sst_cache` runs as a separate invocation under Tree Borrows with leak checks off: moka's `crossbeam-epoch` 0.9.18 dependency violates Stacked Borrows (`Local::element_of`) and its global collector outlives the test | the four index tests that build RocksDB fixtures, and the integration tests |
 | `brr-storage` | Only the download pipeline's O_DIRECT `AlignedBuf` (`alloc_zeroed` / `from_raw_parts{,_mut}` / `dealloc`) — `keyspace_store::downloader::directio::tests` | everything else: the crate's other tests drive Tokio, the filesystem, and object stores |
 
@@ -112,13 +112,18 @@ Two patterns, both keyed on the `miri` cfg (set automatically under
   fn test_zstd_roundtrip() { /* ... */ }
   ```
 
-  Used widely in `brr-sstfile`: the zstd tests in `compression`; the `bloom`
-  tests whose `may_contain` probes a new-format filter (the FastLocal path
-  hashes via the `brr_xxph3_64` C shim); the `reader` tests that drive a Tokio
-  runtime or build RocksDB fixtures; and the `uring_reader` tests that do real
+  Used widely in `brr-sstfile`: the zstd tests in `compression`; the `reader`
+  tests that build RocksDB fixtures; and the `uring_reader` tests that do real
   I/O or syscalls. In every case the *pure* logic in the same module — bloom and
-  block parsing, the index walker, the properties-block parser, the `AlignedBuf`
-  allocator, the legacy probe path, LZ4/Snappy — stays enabled under Miri.
+  block parsing, the reader's open path over an in-memory `BlockReader`, the
+  index walker, the properties-block parser, the `AlignedBuf` allocator,
+  LZ4/Snappy — stays enabled under Miri.
+
+- **A C dependency on a hot path** — give Miri a pure-Rust equivalent instead
+  of ignoring every test that reaches it. The bloom filter's XXPH3 hash goes
+  through a C shim in production; under `cfg(miri)` `bloom_hash` uses the Rust
+  port in `bloom/xxph3.rs`, which a native test checks against the shim for
+  every length class (and golden values check under Miri).
 
 - **A crate whose tests are almost all unsupported** — filter the Miri run to
   the pure module instead of annotating every other test. Used for

@@ -177,7 +177,6 @@ fn raw_block_bytes(
 }
 
 #[test]
-#[cfg_attr(miri, ignore = "drives the Tokio runtime")]
 fn test_footer_too_small() {
     let rt = tokio::runtime::Builder::new_current_thread()
         .enable_all()
@@ -198,7 +197,7 @@ fn test_footer_too_small() {
 }
 
 #[test]
-#[cfg_attr(miri, ignore = "drives the Tokio runtime")]
+#[cfg_attr(miri, ignore = "builds a RocksDB fixture (FFI)")]
 fn test_key_range_uses_exact_data_block_bounds() {
     let rt = tokio::runtime::Builder::new_current_thread()
         .enable_all()
@@ -232,7 +231,7 @@ fn test_key_range_uses_exact_data_block_bounds() {
 }
 
 #[test]
-#[cfg_attr(miri, ignore = "drives the Tokio runtime")]
+#[cfg_attr(miri, ignore = "builds a RocksDB fixture (FFI)")]
 fn test_key_range_uses_exact_bounds_for_partitioned_index() {
     let rt = tokio::runtime::Builder::new_current_thread()
         .enable_all()
@@ -934,7 +933,6 @@ fn test_is_ribbon_filter_policy_name_matches_supported_forms() {
 }
 
 #[test]
-#[cfg_attr(miri, ignore = "drives the Tokio runtime")]
 fn test_read_raw_block_validates_checksum_and_context() {
     let handle = BlockHandle { offset: 0, size: 4 };
     let footer = Footer {
@@ -971,7 +969,6 @@ fn test_read_raw_block_validates_checksum_and_context() {
 }
 
 #[test]
-#[cfg_attr(miri, ignore = "drives the Tokio runtime")]
 fn test_read_raw_block_rejects_checksum_mismatch() {
     let handle = BlockHandle { offset: 0, size: 4 };
     let footer = Footer {
@@ -1012,7 +1009,6 @@ fn test_read_raw_block_rejects_checksum_mismatch() {
 }
 
 #[test]
-#[cfg_attr(miri, ignore = "drives the Tokio runtime")]
 fn test_read_raw_block_skips_checksum_when_disabled() {
     let handle = BlockHandle { offset: 0, size: 4 };
     let footer = Footer {
@@ -1050,7 +1046,6 @@ fn test_read_raw_block_skips_checksum_when_disabled() {
 }
 
 #[test]
-#[cfg_attr(miri, ignore = "drives the Tokio runtime")]
 fn test_read_raw_block_rejects_unsupported_compression_byte() {
     let handle = BlockHandle { offset: 0, size: 4 };
     let footer = Footer {
@@ -1085,7 +1080,6 @@ fn test_read_raw_block_rejects_unsupported_compression_byte() {
 }
 
 #[test]
-#[cfg_attr(miri, ignore = "drives the Tokio runtime")]
 fn test_read_raw_block_rejects_size_overflow() {
     // A block handle whose size is read from untrusted SST metadata must not
     // overflow `size + BLOCK_TRAILER_LEN`. Regression test for an
@@ -1113,7 +1107,6 @@ fn test_read_raw_block_rejects_size_overflow() {
 }
 
 #[test]
-#[cfg_attr(miri, ignore = "drives the Tokio runtime")]
 fn test_read_raw_block_rejects_handle_past_eof() {
     // A handle whose body+trailer extends past the file must be rejected rather
     // than driving a wild oversized read.

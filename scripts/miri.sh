@@ -66,12 +66,16 @@ suite_brr-protocol() {
     run_miri brr-protocol 283 "" -p brr-protocol --lib --tests
 }
 
-# The SST parsing core: blocks, varints, internal keys, checksums, bloom-block
-# parsing, the reader's index walker and properties parser, the io_uring
-# reader's AlignedBuf, and the pure LZ4/Snappy codecs. FFI-, Tokio- and
-# real-I/O tests are individually ignored under Miri.
+# The SST parsing core: blocks, varints, internal keys, checksums, bloom
+# parsing and both probe formats (the new format hashes with the Rust XXPH3
+# port under Miri), the reader's open path over an in-memory BlockReader, its
+# index walker and properties parser, the io_uring reader's AlignedBuf, and the
+# pure LZ4/Snappy codecs. Tests that reach zstd, RocksDB fixtures, or real I/O
+# are individually ignored under Miri. block_lookup_alloc checks the block
+# lookup's allocation bound through a counting global allocator; the other
+# integration tests build RocksDB fixtures.
 suite_brr-sstfile() {
-    run_miri brr-sstfile 176 "" -p brr-sstfile --lib
+    run_miri brr-sstfile 193 "" -p brr-sstfile --lib --test block_lookup_alloc
 }
 
 # The multi-file store: the flat SharedIndex (Eytzinger lower_bound, prefix

@@ -206,7 +206,6 @@ fn test_parse_legacy_data_length_mismatch() {
 }
 
 #[test]
-#[cfg_attr(miri, ignore = "exercises the xxph3 C shim")]
 fn test_all_zeros_filter_rejects_everything() {
     let block = build_new_format_block(4, 7, 0x00);
     let filter = BloomFilter::from_block(Bytes::from(block)).unwrap();
@@ -216,7 +215,6 @@ fn test_all_zeros_filter_rejects_everything() {
 }
 
 #[test]
-#[cfg_attr(miri, ignore = "exercises the xxph3 C shim")]
 fn test_all_ones_filter_accepts_everything() {
     let block = build_new_format_block(4, 7, 0xFF);
     let filter = BloomFilter::from_block(Bytes::from(block)).unwrap();
@@ -235,7 +233,6 @@ fn test_fastrange32() {
 }
 
 #[test]
-#[cfg_attr(miri, ignore = "exercises the xxph3 C shim")]
 fn test_partitioned_routing() {
     // Create partitions with all-ones filters (accept everything)
     let filter_accept =
@@ -274,7 +271,6 @@ fn test_partitioned_routing() {
 }
 
 #[test]
-#[cfg_attr(miri, ignore = "exercises the xxph3 C shim")]
 fn test_partitioned_routing_uses_last_partition_beyond_all_separators() {
     let filter_reject =
         BloomFilter::from_block(Bytes::from(build_new_format_block(1, 7, 0x00))).unwrap();
@@ -303,7 +299,6 @@ fn test_empty_partitioned_filter() {
 }
 
 #[test]
-#[cfg_attr(miri, ignore = "exercises the xxph3 C shim")]
 fn test_full_wrapper_dispatch_and_heap_size() {
     let filter = BloomFilter::from_block(Bytes::from(build_new_format_block(2, 7, 0xFF))).unwrap();
     let raw_size = filter.data.len();
@@ -451,7 +446,6 @@ fn test_wrapper_always_true_and_false_have_zero_heap_and_expected_semantics() {
 }
 
 #[test]
-#[cfg_attr(miri, ignore = "exercises the xxph3 C shim")]
 fn test_partitioned_wrapper_supports_per_partition_compat_fallbacks() {
     let filter_accept =
         BloomFilter::from_block(Bytes::from(build_new_format_block(1, 7, 0xFF))).unwrap();
