@@ -430,3 +430,35 @@ fn test_decompress_context_mixed_codecs() {
         .unwrap();
     assert_eq!(result3, original3);
 }
+
+/// Under Miri the zstd C library is stubbed out. Every zstd path must fail
+/// with the stub's `Error::Decompression`, not succeed, abort, or fail some
+/// other way: owned and buffered, with and without a prepared dictionary.
+/// The fuzz seed replay discards results, so this is what pins the stub down.
+#[cfg(miri)]
+#[test]
+fn test_zstd_paths_report_the_miri_stub_error() {
+    fn is_stub_error<T>(r: &Result<T>) -> bool {
+        matches!(r, Err(Error::Decompression(msg)) if msg.contains("unavailable under Miri"))
+    }
+
+    let mut block = Vec::new();
+    encode_varint32(&mut block, 16);
+    block.extend_from_slice(&[0u8; 8]);
+    let dict = PreparedDict::new(b"dictionary-bytes");
+    let mut ctx = DecompressContext::new().unwrap();
+
+    for d in [None, Some(&dict)] {
+        assert!(is_stub_error(&ctx.decompress(
+            &block,
+            CompressionType::Zstd,
+            d
+        )));
+        assert!(is_stub_error(&ctx.decompress_into_buf(
+            &block,
+            CompressionType::Zstd,
+            d
+        )));
+    }
+    assert!(is_stub_error(&dict.decoder_dict()));
+}
