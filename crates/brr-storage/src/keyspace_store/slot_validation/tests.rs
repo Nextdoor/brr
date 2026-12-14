@@ -36,9 +36,11 @@ fn slot_for_prefixed(keyspace: &str, key: &[u8]) -> u16 {
 }
 
 /// Find a small storage_key whose computed slot falls inside [start, end].
+/// Picks the midpoint, so ranges wider than two slots exercise an interior
+/// slot rather than an endpoint (the boundary tests cover the edges).
 fn key_in_range(keyspace: &str, start: u16, end: u16) -> Vec<u8> {
     assert!(start <= end, "empty range [{start}, {end}]");
-    key_with_exact_slot(keyspace, start)
+    key_with_exact_slot(keyspace, start + (end - start) / 2)
 }
 
 /// Bitwise CRC16-XMODEM (poly 0x1021, init 0, no reflection, no xorout), the
