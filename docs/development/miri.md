@@ -129,8 +129,12 @@ Two patterns, both keyed on the `miri` cfg (set automatically under
   runnable modules instead of annotating every test in the rest. Used for
   `brr-storage`, whose suite in `scripts/miri.sh` lists its modules after `--`
   (libtest takes several filters there) and leaves out the engine, the download
-  and open paths, and the coordinator's core loop. When you add a module, add it to the list; give new `unsafe`
-  a test in a listed module so the filter picks it up.
+  and open paths, and the coordinator's core loop. When you add a module whose
+  tests Miri can run, add it to the list; leave out a module that drives
+  io_uring, object stores, or unsupported syscalls throughout, and in a mixed
+  module mark the unsupported tests individually with
+  `#[cfg_attr(miri, ignore = "...")]` (a missed one aborts the whole job). Give
+  new `unsafe` a test in a listed module so the filter picks it up.
 
 This per-test approach is preferred over module gating wherever a module mixes
 pure logic with unsupported operations: it keeps the binary-parser and
