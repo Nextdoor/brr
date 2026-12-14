@@ -68,8 +68,9 @@ suite_brr-protocol() {
 
 # The SST parsing core: blocks, varints, internal keys, checksums, bloom
 # parsing and both probe formats (the new format hashes with the Rust XXPH3
-# port under Miri), the reader's open path over an in-memory BlockReader, its
-# index walker and properties parser, the io_uring reader's AlignedBuf, and the
+# port under Miri), the reader's short-file rejection in open and its
+# read_raw_block checks over an in-memory BlockReader, its index walker and
+# properties parser, the io_uring reader's AlignedBuf, and the
 # pure LZ4/Snappy codecs. Tests that reach zstd, RocksDB fixtures, or real I/O
 # are individually ignored under Miri. block_lookup_alloc checks the block
 # lookup's allocation bound through a counting global allocator; the other

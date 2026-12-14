@@ -875,7 +875,8 @@ fn validate_filter_properties(
 }
 
 // Tests that build RocksDB fixtures carry #[cfg_attr(miri, ignore)]; everything
-// else runs under Miri, including the async open / read_raw_block tests over the
-// in-memory `MemBlockReader` (a current-thread Tokio runtime works under Miri).
+// else runs under Miri, including the async short-file open check and the
+// read_raw_block tests over the in-memory `MemBlockReader` (a current-thread
+// Tokio runtime works under Miri).
 #[cfg(test)]
 mod tests;
