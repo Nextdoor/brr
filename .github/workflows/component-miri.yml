@@ -19,7 +19,15 @@ jobs:
         steps:
             - uses: actions/checkout@v7
             - id: list
-              run: echo "suites=$(scripts/miri.sh --list | jq -Rnc '[inputs]')" >> "$GITHUB_OUTPUT"
+              shell: bash
+              run: |
+                  set -euo pipefail
+                  suites=$(scripts/miri.sh --list | jq -Rnc '[inputs]')
+                  if [[ "$suites" == "[]" ]]; then
+                      echo "::error::scripts/miri.sh --list returned no suites"
+                      exit 1
+                  fi
+                  echo "suites=$suites" >> "$GITHUB_OUTPUT"
 
     miri:
         name: Miri (${{ matrix.suite }})

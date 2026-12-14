@@ -10,10 +10,12 @@
 # not scanned. Git's `*` matches `/`, so fuzz harness libraries
 # (crates/*/fuzz/src) are scanned too.
 #
-# The scan is textual: it strips line comments and the `unsafe_code` lint name,
-# then looks for the word `unsafe`. Block comments and string literals are not
-# stripped, which can only cause a false positive (a file that must be listed
-# or reworded), never hide real unsafe code.
+# The scan is textual: it drops whole-line `//` comments, strips the
+# `unsafe_code` lint name, and looks for the word `unsafe` in what remains.
+# Trailing comments, block comments, and string literals are left in place,
+# which can only cause a false positive (a file that must be listed or
+# reworded), never hide real unsafe code. (Stripping trailing comments would
+# misread a "//" inside a string literal and hide the rest of the line.)
 
 set -euo pipefail
 
@@ -21,13 +23,13 @@ cd "$(dirname "${BASH_SOURCE[0]}")/.."
 
 list=scripts/miri-unsafe.txt
 
-# Files whose code (line comments and the `unsafe_code` lint name stripped)
-# contains the `unsafe` keyword.
+# Files whose code (whole-line comments and the `unsafe_code` lint name
+# removed) contains the `unsafe` keyword.
 actual=$(
     git ls-files 'crates/*/src/*.rs' 'crates/*/src/**/*.rs' |
         grep -vE '(^|/)tests(\.rs|/)|/test_support\.rs$|/testutil(\.rs|/)' |
         while read -r f; do
-            code=$(sed -E 's://.*$::; s/\bunsafe_code\b//g' "$f")
+            code=$(sed -E '/^[[:space:]]*\/\//d; s/\bunsafe_code\b//g' "$f")
             if grep -qw unsafe <<<"$code"; then
                 echo "$f"
             fi

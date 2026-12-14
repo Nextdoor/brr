@@ -36,7 +36,7 @@ repos:
         language: system
         entry: scripts/check-unsafe-miri.sh
         pass_filenames: false
-        files: '(\.rs|^scripts/miri(-unsafe\.txt|\.sh))$'
+        files: '(\.rs|^scripts/(miri-unsafe\.txt|miri\.sh|check-unsafe-miri\.sh))$'
         stages: [pre-commit, pre-push, manual]
 
       - id: fmt-check
