@@ -120,6 +120,29 @@ suite_brr-storage() {
         util::tests
 }
 
+# The server's pure layers: config parsing (including Kubernetes quantities),
+# topology construction and slot-range tiling, CLUSTER/INFO/SCAN command
+# rendering and the cluster view, scan cursors, keyspace routing, self-identity
+# and server phases. Left out: the connection/IO paths (compio, sockets),
+# the coordinator wiring (reads the host's cgroup limits), and profiling.
+suite_brr-server() {
+    run_miri brr-server 157 "" -p brr-server --lib -- \
+        config::tests \
+        topology:: \
+        resp_protocol_server::commands:: \
+        resp_protocol_server::keyspace::tests \
+        resp_protocol_server::scan::tests \
+        self_identity::tests \
+        server_phase::tests \
+        --skip topology::k8s::
+}
+
+# The Kubernetes topology watcher, driven through a tower-test mock API server
+# (no sockets). About 12 minutes on its own, so it runs as its own job.
+suite_brr-server-k8s() {
+    run_miri brr-server-k8s 45 "" -p brr-server --lib topology::k8s::
+}
+
 # ---------------------------------------------------------------------------
 
 suites() {

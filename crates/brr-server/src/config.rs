@@ -748,14 +748,17 @@ fn parse_k8s_quantity(raw: &str, field: &str) -> Result<u64, String> {
         return Err(format!("{field} must be non-negative: {raw:?}"));
     }
 
+    // Binary multipliers are written as exact powers of two: `powi`'s precision
+    // is unspecified (Miri perturbs it), and a result one ulp low would truncate
+    // "100Gi" to one byte short.
     let multiplier: f64 = match suffix {
         "" => 1.0,
-        "Ki" => 1024.0,
-        "Mi" => 1024f64.powi(2),
-        "Gi" => 1024f64.powi(3),
-        "Ti" => 1024f64.powi(4),
-        "Pi" => 1024f64.powi(5),
-        "Ei" => 1024f64.powi(6),
+        "Ki" => (1u64 << 10) as f64,
+        "Mi" => (1u64 << 20) as f64,
+        "Gi" => (1u64 << 30) as f64,
+        "Ti" => (1u64 << 40) as f64,
+        "Pi" => (1u64 << 50) as f64,
+        "Ei" => (1u64 << 60) as f64,
         "k" | "K" => 1e3,
         "M" => 1e6,
         "G" => 1e9,

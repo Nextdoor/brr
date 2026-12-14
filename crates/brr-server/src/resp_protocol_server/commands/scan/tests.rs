@@ -62,6 +62,10 @@ impl brr_storage::access::KeyspaceReadHandle for ProgressiveGroups {
 }
 
 #[tokio::test]
+#[cfg_attr(
+    miri,
+    ignore = "builds a Coordinator, which reads the host's cgroup CPU limits"
+)]
 async fn progressive_scan_uses_resume_groups_generation_for_both_scan_modes() {
     use crate::resp_protocol_server::test_helpers::{
         as_array, bulk_string, default_addr, make_state,
