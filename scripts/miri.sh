@@ -61,9 +61,13 @@ run_miri() {
 # ---------------------------------------------------------------------------
 
 # RESP2/RESP3 parsing and serialization: fully pure, lib + integration tests
-# (doctests are unsupported under Miri).
+# (doctests are unsupported under Miri). fuzz_seed_replay reads the committed
+# fuzz seeds from disk, so it runs separately with isolation off and the rest
+# stays isolated.
 suite_brr-protocol() {
-    run_miri brr-protocol 283 "" -p brr-protocol --lib --tests
+    run_miri brr-protocol 283 "" -p brr-protocol --lib --tests -- --skip _seeds
+    run_miri brr-protocol-fuzz-seeds 8 "-Zmiri-disable-isolation" \
+        -p brr-protocol --test fuzz_seed_replay
 }
 
 # The SST parsing core: blocks, varints, internal keys, checksums, bloom
@@ -75,8 +79,15 @@ suite_brr-protocol() {
 # are individually ignored under Miri. block_lookup_alloc checks the block
 # lookup's allocation bound through a counting global allocator; the other
 # integration tests build RocksDB fixtures.
+#
+# fuzz_seed_replay runs each fuzz harness over its committed seed corpus, so
+# the parsers see the malformed inputs the fuzzers kept; it reads the seeds
+# from disk, hence isolation off. zstd inputs take the decompression-error
+# path under Miri (the C library is stubbed out).
 suite_brr-sstfile() {
     run_miri brr-sstfile 195 "" -p brr-sstfile --lib --test block_lookup_alloc
+    run_miri brr-sstfile-fuzz-seeds 6 "-Zmiri-disable-isolation" \
+        -p brr-sstfile --test fuzz_seed_replay
 }
 
 # The multi-file store: the flat SharedIndex (Eytzinger lower_bound, prefix
@@ -118,6 +129,8 @@ suite_brr-storage() {
         tests::store_updates \
         tests::versioned_updates \
         util::tests
+    run_miri brr-storage-fuzz-seeds 1 "-Zmiri-disable-isolation" \
+        -p brr-storage --test fuzz_seed_replay
 }
 
 # Metric catalogs, per-worker accumulators, the underscore-prefix recorder

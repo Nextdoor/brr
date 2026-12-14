@@ -131,6 +131,8 @@ thread_local = "1"
 
 # Testing
 tempfile = "3"
+# Decodes structured fuzz inputs when the seed-replay tests run the fuzz harnesses.
+arbitrary = "1"
 iai-callgrind = "0.16"
 
 [profile.release]
