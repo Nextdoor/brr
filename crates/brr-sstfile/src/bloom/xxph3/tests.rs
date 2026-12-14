@@ -45,6 +45,22 @@ fn test_golden_values_per_length_class() {
     }
 }
 
+/// The same golden values through `bloom_hash`, the function the probes call:
+/// natively it dispatches to the C shim, under Miri to the port, so a wrong
+/// dispatch fails here in either build rather than slipping past probe tests
+/// whose filters answer the same for every hash.
+#[test]
+fn test_bloom_hash_dispatch_matches_golden_values() {
+    let data = input(2100);
+    for (len, expected) in GOLDEN {
+        assert_eq!(
+            super::super::bloom_hash(&data[..*len]),
+            *expected,
+            "len {len}"
+        );
+    }
+}
+
 /// `(len, XXPH3_64bits(input(2100)[..len]))`, captured from the C shim.
 const GOLDEN: &[(usize, u64)] = &[
     (0, 0x5342c3010fe1dd04),
