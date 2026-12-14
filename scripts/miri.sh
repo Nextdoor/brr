@@ -26,7 +26,6 @@ set -euo pipefail
 cd "$(dirname "${BASH_SOURCE[0]}")/.."
 
 log_dir="${MIRI_LOG_DIR:-target/miri-logs}"
-mkdir -p "$log_dir"
 
 # run_miri LABEL MIN_PASSED MIRIFLAGS CARGO_TEST_ARGS...
 #
@@ -36,6 +35,7 @@ mkdir -p "$log_dir"
 run_miri() {
     local label=$1 min=$2 flags=$3
     shift 3
+    mkdir -p "$log_dir"
     local log="$log_dir/$label.log"
     echo "::group::miri $label: cargo miri test $*"
     MIRIFLAGS="$flags" cargo miri test "$@" 2>&1 | tee "$log"
