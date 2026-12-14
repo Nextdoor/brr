@@ -94,11 +94,30 @@ suite_brr-sstdb() {
         -p brr-sstdb --lib sst_cache::
 }
 
-# Only modules with no I/O. The rest of the crate drives RocksDB fixtures,
-# io_uring, and object stores.
+# Isolation is off because state, content-store, and update tests use real
+# temp directories and the wall clock. Left out: the engine, the keyspace
+# store's download/open/verification paths, the coordinator's core loop, and
+# the end-to-end tests, all of which drive io_uring, object stores, or RocksDB
+# fixtures; plus tests marked `cfg_attr(miri, ignore)` for hard links,
+# cachestat, or setpriority (none of which Miri implements) or for being too
+# slow to interpret (each successful AmazonS3 client build takes ~10 minutes).
 suite_brr-storage() {
-    run_miri brr-storage 8 "" -p brr-storage --lib \
-        keyspace_store::downloader::directio::tests
+    run_miri brr-storage 226 "-Zmiri-disable-isolation" -p brr-storage --lib -- \
+        access::tests \
+        config::tests \
+        coordinator::error::tests \
+        coordinator::reconciler::tests \
+        coordinator::types::tests \
+        cpu::tests \
+        keyspace_store::content_store::tests \
+        keyspace_store::downloader::directio::tests \
+        keyspace_store::slot_validation::tests \
+        keyspace_store::state::tests \
+        keyspace_store::update::tests \
+        manifest:: \
+        tests::store_updates \
+        tests::versioned_updates \
+        util::tests
 }
 
 # ---------------------------------------------------------------------------

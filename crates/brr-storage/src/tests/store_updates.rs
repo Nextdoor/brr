@@ -39,6 +39,10 @@ fn get_nlink(path: &Path) -> u64 {
 }
 
 #[test]
+#[cfg_attr(
+    miri,
+    ignore = "hard-links files (linkat), which Miri does not support"
+)]
 fn test_store_directory_created_on_first_update() {
     let tmp = TempDir::new().unwrap();
     let _store = KeyspaceStore::new("test_ns".to_string(), tmp.path());
@@ -82,6 +86,10 @@ fn test_store_directory_created_on_first_update() {
 }
 
 #[test]
+#[cfg_attr(
+    miri,
+    ignore = "hard-links files (linkat), which Miri does not support"
+)]
 fn test_deduplication_across_versions() {
     let tmp = TempDir::new().unwrap();
     let _store = KeyspaceStore::new("test_ns".to_string(), tmp.path());
@@ -156,6 +164,10 @@ fn test_deduplication_across_versions() {
 }
 
 #[test]
+#[cfg_attr(
+    miri,
+    ignore = "hard-links files (linkat), which Miri does not support"
+)]
 fn test_serving_directory_contains_hard_links() {
     let tmp = TempDir::new().unwrap();
     let store_dir = tmp.path().join("store").join("test_ns");
@@ -222,6 +234,10 @@ fn test_migration_from_phase1() {
 }
 
 #[test]
+#[cfg_attr(
+    miri,
+    ignore = "hard-links files (linkat), which Miri does not support"
+)]
 fn test_partial_deduplication() {
     let tmp = TempDir::new().unwrap();
     let store_dir = tmp.path().join("store").join("test_ns");
@@ -293,6 +309,10 @@ fn test_store_file_naming() {
 }
 
 #[test]
+#[cfg_attr(
+    miri,
+    ignore = "hard-links files (linkat), which Miri does not support"
+)]
 fn test_serving_cleanup_unlinks() {
     let tmp = TempDir::new().unwrap();
     let store_dir = tmp.path().join("store").join("test_ns");
@@ -328,6 +348,10 @@ fn test_serving_cleanup_unlinks() {
 }
 
 #[test]
+#[cfg_attr(
+    miri,
+    ignore = "hard-links files (linkat), which Miri does not support"
+)]
 fn test_partial_failure_cleanup() {
     let tmp = TempDir::new().unwrap();
     let store_dir = tmp.path().join("store").join("test_ns");
@@ -358,6 +382,10 @@ fn test_partial_failure_cleanup() {
 }
 
 #[test]
+#[cfg_attr(
+    miri,
+    ignore = "hard-links files (linkat), which Miri does not support"
+)]
 fn test_temp_store_links_created_in_staging() {
     let tmp = TempDir::new().unwrap();
     let store_dir = tmp.path().join("store").join("test_ns");

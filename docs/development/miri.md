@@ -33,7 +33,7 @@ in crates that are otherwise I/O-bound:
 | `brr-protocol` | All of it — RESP2/RESP3 parsing & serialization (lib + integration tests) | doctests (unsupported) |
 | `brr-sstfile` | The SST parsing core: `block`, `coding` (varints), `internal_key`, `checksum`, `bloom` parsing and both probe formats (the new format hashes with the pure-Rust XXPH3 port in `bloom/xxph3.rs` under Miri, checked natively against the C shim), the `reader`'s short-file rejection in `open` and its `read_raw_block` checks (checksums, compression byte, size and EOF bounds) over an in-memory `BlockReader` plus its index walker and properties parser, the `uring_reader`'s `AlignedBuf` allocator, and the pure `compression` codecs (LZ4/Snappy) — lib unit tests, plus the `block_lookup_alloc` integration test | the `sync_reader`/`tokio_reader` I/O modules, the individual zstd / RocksDB-fixture / real-I/O tests (below), and the integration tests that build RocksDB fixtures |
 | `brr-sstdb` | The flat `SharedIndex` (Eytzinger `lower_bound`, prefix stripping, multi-get dedup), scan-cursor encoding, and the `sst_cache` budget accounting — lib unit tests. `sst_cache` runs as a separate invocation under Tree Borrows with leak checks off: moka's `crossbeam-epoch` 0.9.18 dependency violates Stacked Borrows (`Local::element_of`) and its global collector outlives the test | the four index tests that build RocksDB fixtures, and the integration tests |
-| `brr-storage` | Only the download pipeline's O_DIRECT `AlignedBuf` (`alloc_zeroed` / `from_raw_parts{,_mut}` / `dealloc`) — `keyspace_store::downloader::directio::tests` | everything else: the crate's other tests drive Tokio, the filesystem, and object stores |
+| `brr-storage` | Manifest parsing and Maglev shard assignment, slot validation, keyspace state and its transitions, the content-addressed store and update/versioning flows over real temp directories, the coordinator's reconciler and plan types, access checks, config, CPU-limit parsing, util helpers, and the download pipeline's O_DIRECT `AlignedBuf` (`alloc_zeroed` / `from_raw_parts{,_mut}` / `dealloc`) — lib unit tests filtered to those modules, with isolation off for the filesystem and wall clock | the engine, the keyspace store's download / open / verification paths, the coordinator's core loop, and the end-to-end tests (io_uring, object stores, RocksDB fixtures), and individual tests that hard-link files (`linkat`), call `cachestat` or `setpriority`, or are too slow to interpret |
 
 The suites, their filters, and their flags live in `scripts/miri.sh`; CI runs
 one job per suite (`.github/workflows/component-miri.yml`), each calling
@@ -125,12 +125,12 @@ Two patterns, both keyed on the `miri` cfg (set automatically under
   port in `bloom/xxph3.rs`, which a native test checks against the shim for
   every length class (and golden values check under Miri).
 
-- **A crate whose tests are almost all unsupported** — filter the Miri run to
-  the pure module instead of annotating every other test. Used for
-  `brr-storage`, whose suite in `scripts/miri.sh` passes the
-  `keyspace_store::downloader::directio::tests` filter so only the `AlignedBuf`
-  tests run. Keep such modules free of I/O, and
-  give new `unsafe` there a test in the same module so the filter picks it up.
+- **A crate whose I/O modules are unsupported** — filter the Miri run to the
+  runnable modules instead of annotating every test in the rest. Used for
+  `brr-storage`, whose suite in `scripts/miri.sh` lists its modules after `--`
+  (libtest takes several filters there) and leaves out the engine, the download
+  and open paths, and the coordinator's core loop. When you add a module, add it to the list; give new `unsafe`
+  a test in a listed module so the filter picks it up.
 
 This per-test approach is preferred over module gating wherever a module mixes
 pure logic with unsupported operations: it keeps the binary-parser and

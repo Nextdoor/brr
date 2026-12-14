@@ -34,6 +34,10 @@ fn test_file_path() {
 }
 
 #[test]
+#[cfg_attr(
+    miri,
+    ignore = "hard-links files (linkat), which Miri does not support"
+)]
 fn test_insert_new() {
     let temp = TempDir::new().unwrap();
     let store = create_test_store(&temp);
@@ -76,6 +80,10 @@ fn test_insert_duplicate() {
 }
 
 #[test]
+#[cfg_attr(
+    miri,
+    ignore = "hard-links files (linkat), which Miri does not support"
+)]
 fn test_insert_size_mismatch_replaces() {
     let temp = TempDir::new().unwrap();
     let store = create_test_store(&temp);
@@ -119,6 +127,10 @@ fn test_insert_size_mismatch_replaces() {
 /// separate staging copies must both succeed — one links, the other
 /// detects the winner via the fast-path size check or the EEXIST retry.
 #[test]
+#[cfg_attr(
+    miri,
+    ignore = "hard-links files (linkat), which Miri does not support"
+)]
 fn test_insert_concurrent_same_dest() {
     use std::sync::Arc;
     use std::thread;
@@ -166,6 +178,7 @@ fn test_insert_concurrent_same_dest() {
 // ========================================================================
 
 #[test]
+#[cfg_attr(miri, ignore = "calls cachestat (raw syscall 451)")]
 fn test_gc_removes_orphaned_files() {
     let temp = TempDir::new().unwrap();
     let store = create_test_store(&temp);

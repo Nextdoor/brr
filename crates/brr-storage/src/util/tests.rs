@@ -3,6 +3,10 @@ use super::*;
 // ── parse_s3_url ────────────────────────────────────────────────
 
 #[test]
+#[cfg_attr(
+    miri,
+    ignore = "builds an AmazonS3 client: ~10 min to interpret, and safe code"
+)]
 fn parse_s3_url_extracts_path_from_valid_url() {
     let url = Url::parse("s3://my-bucket/some/prefix/file.parquet").unwrap();
     let (_store, path) = parse_s3_url(&url).unwrap();
@@ -10,6 +14,10 @@ fn parse_s3_url_extracts_path_from_valid_url() {
 }
 
 #[test]
+#[cfg_attr(
+    miri,
+    ignore = "builds an AmazonS3 client: ~10 min to interpret, and safe code"
+)]
 fn parse_s3_url_root_path() {
     let url = Url::parse("s3://my-bucket/").unwrap();
     let (_store, path) = parse_s3_url(&url).unwrap();
@@ -17,6 +25,10 @@ fn parse_s3_url_root_path() {
 }
 
 #[test]
+#[cfg_attr(
+    miri,
+    ignore = "builds an AmazonS3 client: ~10 min to interpret, and safe code"
+)]
 fn parse_s3_url_no_trailing_slash() {
     let url = Url::parse("s3://my-bucket").unwrap();
     let (_store, path) = parse_s3_url(&url).unwrap();
@@ -49,6 +61,10 @@ fn test_opts() -> S3ClientOptions {
 }
 
 #[test]
+#[cfg_attr(
+    miri,
+    ignore = "builds an AmazonS3 client: ~10 min to interpret, and safe code"
+)]
 fn build_shared_s3_client_with_valid_url() {
     let store = build_shared_s3_client("s3://my-bucket/manifests/", &test_opts());
     assert!(store.is_ok());
@@ -91,6 +107,10 @@ fn build_shared_s3_client_rejects_non_s3_scheme() {
 }
 
 #[test]
+#[cfg_attr(
+    miri,
+    ignore = "builds an AmazonS3 client: ~10 min to interpret, and safe code"
+)]
 fn build_shared_s3_client_zero_retries() {
     // Zero retries is a valid configuration — should not panic.
     let opts = S3ClientOptions {

@@ -2,6 +2,7 @@ use super::*;
 
 #[cfg(target_os = "linux")]
 #[test]
+#[cfg_attr(miri, ignore = "calls setpriority, which Miri does not support")]
 fn test_deprioritize_sets_nice_value() {
     let nice_value = std::thread::spawn(|| {
         deprioritize_current_thread();

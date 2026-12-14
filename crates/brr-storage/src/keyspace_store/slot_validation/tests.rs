@@ -37,25 +37,70 @@ fn slot_for_prefixed(keyspace: &str, key: &[u8]) -> u16 {
 
 /// Find a small storage_key whose computed slot falls inside [start, end].
 fn key_in_range(keyspace: &str, start: u16, end: u16) -> Vec<u8> {
-    for i in 0u32..1_000_000 {
-        let key = format!("k{i}");
-        let slot = slot_for_prefixed(keyspace, key.as_bytes());
-        if slot >= start && slot <= end {
-            return key.into_bytes();
-        }
-    }
-    panic!("no key found in range [{start}, {end}] for keyspace {keyspace}");
+    assert!(start <= end, "empty range [{start}, {end}]");
+    key_with_exact_slot(keyspace, start)
 }
 
-/// Find a storage_key whose computed slot equals `target`.
-fn key_with_exact_slot(keyspace: &str, target: u16) -> Vec<u8> {
-    for i in 0u32..2_000_000 {
-        let key = format!("k{i}");
-        if slot_for_prefixed(keyspace, key.as_bytes()) == target {
-            return key.into_bytes();
+/// Bitwise CRC16-XMODEM (poly 0x1021, init 0, no reflection, no xorout), the
+/// checksum Valkey's hash slot is taken from.
+fn crc16_xmodem(data: &[u8]) -> u16 {
+    let mut crc: u16 = 0;
+    for &byte in data {
+        crc ^= u16::from(byte) << 8;
+        for _ in 0..8 {
+            crc = if crc & 0x8000 != 0 {
+                (crc << 1) ^ 0x1021
+            } else {
+                crc << 1
+            };
         }
     }
-    panic!("no key with slot {target} for keyspace {keyspace}");
+    crc
+}
+
+/// Build a storage_key whose computed slot equals `target`, by construction.
+///
+/// The key is `k` plus two bytes chosen to force the CRC. Appending 16 bits
+/// `x` to a message whose CRC is `c` yields `(c ^ x) * X^16 mod G`, and
+/// multiplying by `X^16` is invertible mod G, so `x = c ^ (target * X^-16)`
+/// gives CRC `target` exactly (and so slot `target`, since `target < 16384`).
+/// A brute-force search needs ~16k hashes per key, which is slow natively and
+/// impractical under Miri. The forced bytes cannot form a non-empty `{tag}`
+/// span, so the whole key is hashed, as the CRC math assumes.
+fn key_with_exact_slot(keyspace: &str, target: u16) -> Vec<u8> {
+    assert!(u32::from(target) < HASH_SLOT_COUNT);
+    // Multiply by X^-1 sixteen times. Dividing by X is a right shift once the
+    // value is even; an odd value first adds G (whose constant term clears bit
+    // 0), and G's X^16 term shifts down into bit 15.
+    let mut unshifted = target;
+    for _ in 0..16 {
+        unshifted = if unshifted & 1 != 0 {
+            ((unshifted ^ 0x1021) >> 1) | 0x8000
+        } else {
+            unshifted >> 1
+        };
+    }
+    let mut prefix = format!("{keyspace}:k").into_bytes();
+    let forced = crc16_xmodem(&prefix) ^ unshifted;
+    prefix.extend_from_slice(&forced.to_be_bytes());
+    let key = prefix[keyspace.len() + 1..].to_vec();
+    assert_eq!(
+        slot_for_prefixed(keyspace, &key),
+        target,
+        "CRC forcing produced the wrong slot"
+    );
+    key
+}
+
+#[test]
+#[cfg_attr(
+    miri,
+    ignore = "16,384 slots; the per-call assert covers the slots tests use"
+)]
+fn key_with_exact_slot_reaches_every_slot() {
+    for slot in 0..HASH_SLOT_COUNT {
+        key_with_exact_slot("ks", u16::try_from(slot).unwrap());
+    }
 }
 
 #[test]
