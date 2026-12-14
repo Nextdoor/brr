@@ -6,8 +6,14 @@
 # unsafe, or naming a suite that does not exist), so the list stays accurate.
 #
 # "Non-test" means crates/*/src, minus tests.rs / tests/ modules and the
-# test-support modules; integration tests, benches, and fuzz targets live
-# outside src and are not scanned.
+# test-support modules; integration tests and benches live outside src and are
+# not scanned. Git's `*` matches `/`, so fuzz harness libraries
+# (crates/*/fuzz/src) are scanned too.
+#
+# The scan is textual: it strips line comments and the `unsafe_code` lint name,
+# then looks for the word `unsafe`. Block comments and string literals are not
+# stripped, which can only cause a false positive (a file that must be listed
+# or reworded), never hide real unsafe code.
 
 set -euo pipefail
 
@@ -15,13 +21,13 @@ cd "$(dirname "${BASH_SOURCE[0]}")/.."
 
 list=scripts/miri-unsafe.txt
 
-# Files whose code (comments stripped, `unsafe_code` lint attributes ignored)
+# Files whose code (line comments and the `unsafe_code` lint name stripped)
 # contains the `unsafe` keyword.
 actual=$(
     git ls-files 'crates/*/src/*.rs' 'crates/*/src/**/*.rs' |
         grep -vE '(^|/)tests(\.rs|/)|/test_support\.rs$|/testutil(\.rs|/)' |
         while read -r f; do
-            code=$(sed -E 's://.*$::' "$f" | grep -v 'unsafe_code' || true)
+            code=$(sed -E 's://.*$::; s/\bunsafe_code\b//g' "$f")
             if grep -qw unsafe <<<"$code"; then
                 echo "$f"
             fi
@@ -32,11 +38,14 @@ suites=$(scripts/miri.sh --list)
 errors=()
 listed=()
 
-while read -r path status _; do
+while read -r path status reason; do
     [[ -z "$path" || "$path" == \#* ]] && continue
     listed+=("$path")
     case "$status" in
-        excluded) ;;
+        excluded)
+            [[ -n "${reason// /}" ]] ||
+                errors+=("$path: 'excluded' needs a reason (what stops Miri from running it)")
+            ;;
         miri:*)
             grep -qxF "${status#miri:}" <<<"$suites" ||
                 errors+=("$path: unknown Miri suite '${status#miri:}' (scripts/miri.sh --list)")
