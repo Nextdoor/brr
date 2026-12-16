@@ -9,6 +9,9 @@
 # CI (.github/workflows/component-miri.yml) runs one job per suite; locally
 # the same command reproduces a CI job exactly. See docs/development/miri.md.
 #
+# MIRIFLAGS from the environment are added after each suite's own flags, e.g.
+#   MIRIFLAGS=-Zmiri-seed=7 scripts/miri.sh brr-sstfile
+#
 # Miri cannot execute FFI (RocksDB, the zstd C library, the xxph3 shim), raw
 # syscalls, io_uring, or sockets, and it aborts the whole test binary at the
 # first unsupported operation. Each suite therefore either runs a whole target
@@ -27,17 +30,18 @@ cd "$(dirname "${BASH_SOURCE[0]}")/.."
 
 log_dir="${MIRI_LOG_DIR:-target/miri-logs}"
 
-# run_miri LABEL MIN_PASSED MIRIFLAGS CARGO_TEST_ARGS...
+# run_miri LABEL MIN_PASSED SUITE_MIRIFLAGS CARGO_TEST_ARGS...
 #
-# Runs `cargo miri test CARGO_TEST_ARGS...` with MIRIFLAGS, then sums the
+# Runs `cargo miri test CARGO_TEST_ARGS...` with SUITE_MIRIFLAGS
+# followed by any MIRIFLAGS the caller set, then sums the
 # "N passed" counts over every test binary the invocation ran and fails if the
 # total is below MIN_PASSED.
 run_miri() {
-    local label=$1 min=$2 flags=$3
+    local label=$1 min=$2 flags="$3${MIRIFLAGS:+ $MIRIFLAGS}"
     shift 3
     mkdir -p "$log_dir"
     local log="$log_dir/$label.log"
-    echo "::group::miri $label: cargo miri test $*"
+    echo "::group::miri $label: MIRIFLAGS='$flags' cargo miri test $*"
     MIRIFLAGS="$flags" cargo miri test "$@" 2>&1 | tee "$log"
     echo "::endgroup::"
     local passed
