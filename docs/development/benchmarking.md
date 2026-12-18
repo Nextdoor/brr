@@ -254,9 +254,9 @@ This allows using memtier's `--key-prefix` option to match the exact key format.
   through the mmap fast path (on by default) and the rest go through io_uring;
   with `enable_mmap = false` (or `BRR_ENABLE_MMAP=0`), all reads go through
   io_uring to disk (or the kernel page cache when `O_DIRECT` is off).
-  Benchmarks should state whether the page cache was in play — a warm page
-  cache turns a disk benchmark into a memory benchmark without changing any
-  reported flag.
+  Benchmarks should record the mmap and `O_DIRECT` settings and whether the
+  page cache was warm — a warm page cache turns a disk benchmark into a
+  memory benchmark without changing any reported flag.
 
 ## Performance Targets
 

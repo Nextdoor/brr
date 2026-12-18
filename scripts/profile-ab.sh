@@ -96,6 +96,10 @@ KEYS="${BRR_PROFILE_KEYS:-100000}"
 export BRR_DIRECT_IO="${BRR_DIRECT_IO:-0}"
 export BRR_ENABLE_MMAP="${BRR_ENABLE_MMAP:-1}"
 export BRR_SKIP_CHECKSUMS="${BRR_SKIP_CHECKSUMS:-1}"
+# Revisions before the moka block cache was removed still honor
+# BRR_BLOCK_CACHE; pin it off so an inherited value cannot enable the cache
+# on one side of the A/B only.
+export BRR_BLOCK_CACHE=0
 
 mkdir -p "$OUTPUT_DIR"
 
