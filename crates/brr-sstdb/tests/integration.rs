@@ -1509,10 +1509,11 @@ fn test_bloom_filters_disabled_store_serves_with_zero_bloom_overhead() {
 }
 
 /// Overwrite the start of the SST's first data block in place (block-based
-/// tables lay data blocks out from offset 0), so any later
-/// read of that block fails checksum verification. Readers that are already
-/// open see the new bytes (the page cache is shared), which makes "did this
-/// lookup read the data block" observable as an error.
+/// tables lay data blocks out from offset 0), so any later read of that block
+/// fails checksum verification. Readers that are already open see the new
+/// bytes (the page cache is shared), which makes "did this lookup read the
+/// data block" observable as an error. Only for stores opened with mmap off:
+/// a mapped reader assumes its file never changes while mapped.
 fn corrupt_first_data_block(sst_path: &std::path::Path) {
     use std::os::unix::fs::FileExt;
     let file = std::fs::OpenOptions::new()
@@ -1566,69 +1567,6 @@ fn test_bloom_filters_disabled_absent_key_reads_block() {
                 assert!(
                     result.is_err(),
                     "with blooms disabled the absent-key lookup must read the block; got {result:?}"
-                );
-            }
-        }
-    });
-}
-
-/// `bloom_filters_first = true` probes the bloom before the resident mmap
-/// check: an absent-key lookup returns without touching the block even when
-/// it is page-cache resident. The resident block is corrupted after priming,
-/// so searching it surfaces as a checksum error: the default ordering searches
-/// the resident bytes (error), bloom-first rejects before the residency probe.
-///
-/// Needs a working residency probe (`cachestat` on the temp filesystem);
-/// skipped where it is unavailable, e.g. overlayfs.
-#[test]
-fn test_bloom_first_absent_key_skips_resident_block() {
-    brr_testutil::uring::start(async {
-        let dir = tempfile::tempdir().unwrap();
-        if !brr_sstfile::pagecache::probe_cachestat_in(dir.path()) {
-            eprintln!("skipping: cachestat residency probe unavailable on the temp filesystem");
-            return;
-        }
-        let entries: &[(&[u8], &[u8])] = &[(b"alpha", b"one"), (b"omega", b"last")];
-
-        for bloom_first in [false, true] {
-            let sst_path = generate_sst_with_entries(
-                dir.path(),
-                &format!("bloom-first-{bloom_first}.sst"),
-                entries,
-            );
-            let mut store = ReadOnlySstStore::open(
-                std::slice::from_ref(&sst_path),
-                false,
-                true,
-                true,
-                true,
-                EntrySizeLimits::default(),
-            )
-            .await
-            .unwrap();
-            store.set_bloom_filters_first(bloom_first);
-            let sh = brr_sstdb::StoreHandle::open(std::sync::Arc::new(store))
-                .await
-                .unwrap();
-
-            // Prime: a present-key read pulls the block into the page cache.
-            assert_eq!(
-                sh.get(b"alpha").await.unwrap().as_deref(),
-                Some(b"one".as_slice())
-            );
-            corrupt_first_data_block(&sst_path);
-
-            let result = sh.get(b"middle").await;
-            if bloom_first {
-                assert_eq!(
-                    result.unwrap(),
-                    None,
-                    "bloom-first must reject the absent key before the residency probe"
-                );
-            } else {
-                assert!(
-                    result.is_err(),
-                    "default ordering must search the resident block; got {result:?}"
                 );
             }
         }

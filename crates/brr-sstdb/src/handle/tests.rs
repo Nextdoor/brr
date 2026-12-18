@@ -225,3 +225,102 @@ fn test_encode_next_cursor_consumed_entries_is_none() {
     // exhaustion from the cursor's perspective.
     assert_eq!(encode_next_cursor(&state, 10), None);
 }
+
+// --- Bloom ordering vs the resident probe ---
+
+/// In-memory `BlockReader` that serves a whole SST as "resident" and counts
+/// `resident_slice` calls, so tests can observe whether a lookup probed
+/// residency without a real mmap or a host residency syscall.
+struct ResidentCountingReader {
+    data: Bytes,
+    file_id: u64,
+    resident_probes: std::cell::Cell<usize>,
+}
+
+impl BlockReader for ResidentCountingReader {
+    async fn read_exact_at(&self, offset: u64, len: usize) -> std::io::Result<Bytes> {
+        let start = offset as usize;
+        Ok(self.data.slice(start..start + len))
+    }
+
+    fn file_size(&self) -> u64 {
+        self.data.len() as u64
+    }
+
+    fn file_id(&self) -> u64 {
+        self.file_id
+    }
+
+    fn resident_slice(&self, offset: u64, len: usize) -> Option<&[u8]> {
+        self.resident_probes.set(self.resident_probes.get() + 1);
+        let start = offset as usize;
+        self.data.get(start..start + len)
+    }
+}
+
+/// Write a bloom-filtered SST holding `alpha` and `omega` and open it as a
+/// store whose single reader is a [`ResidentCountingReader`].
+async fn open_counting_store(
+    dir: &std::path::Path,
+    bloom_filters_first: bool,
+) -> StoreHandleInner<ResidentCountingReader> {
+    let path = dir.join(format!("bloom-order-{bloom_filters_first}.sst"));
+    let mut opts = rocksdb::Options::default();
+    let mut block_opts = rocksdb::BlockBasedOptions::default();
+    block_opts.set_bloom_filter(10.0, false);
+    opts.set_block_based_table_factory(&block_opts);
+    let mut builder = brr_testutil::sst::SstBuilder::new(&path, &opts).unwrap();
+    builder.put(b"alpha", b"one").unwrap();
+    builder.put(b"omega", b"last").unwrap();
+    builder.finish().unwrap();
+
+    let mut store = ReadOnlySstStore::open(
+        std::slice::from_ref(&path),
+        false,
+        true,
+        false,
+        true,
+        brr_sstfile::EntrySizeLimits::default(),
+    )
+    .await
+    .unwrap();
+    store.set_bloom_filters_first(bloom_filters_first);
+    let reader = ResidentCountingReader {
+        data: Bytes::from(std::fs::read(&path).unwrap()),
+        file_id: store.metas[0].file_id,
+        resident_probes: std::cell::Cell::new(0),
+    };
+    StoreHandleInner::new(Arc::new(store), vec![reader]).unwrap()
+}
+
+/// Default ordering searches the resident block before the bloom, so an
+/// absent key that resolves to a block still pays the residency probe.
+#[tokio::test]
+async fn test_default_ordering_probes_residency_for_absent_key() {
+    let dir = tempfile::tempdir().unwrap();
+    let inner = open_counting_store(dir.path(), false).await;
+
+    assert_eq!(inner.get(b"middle").await.unwrap(), None);
+    assert_eq!(inner.readers[0].resident_probes.get(), 1);
+}
+
+/// Bloom-first rejects an absent key before the residency probe, while a
+/// present key still takes the resident path.
+#[tokio::test]
+async fn test_bloom_first_skips_residency_probe_for_absent_key() {
+    let dir = tempfile::tempdir().unwrap();
+    let inner = open_counting_store(dir.path(), true).await;
+
+    assert_eq!(inner.get(b"middle").await.unwrap(), None);
+    assert_eq!(
+        inner.readers[0].resident_probes.get(),
+        0,
+        "bloom-first must reject the absent key before probing residency"
+    );
+
+    assert_eq!(
+        inner.get(b"alpha").await.unwrap().as_deref(),
+        Some(b"one".as_slice())
+    );
+    assert_eq!(inner.readers[0].resident_probes.get(), 1);
+}
