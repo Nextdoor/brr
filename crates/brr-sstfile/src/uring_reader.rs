@@ -120,11 +120,18 @@ impl UringBlockReader {
 
         // When using buffered I/O with mmap enabled, also memory-map the file
         // for the page-cache fast path. Mmap is pointless with O_DIRECT.
+        //
+        // Map from the descriptor io_uring already holds rather than opening
+        // the path a second time: a second open could fail on its own (e.g.
+        // EMFILE near RLIMIT_NOFILE) and abort a reader whose io_uring fd is
+        // perfectly usable. With one descriptor, every mmap failure takes the
+        // io_uring-only fallback below, and the mapping is guaranteed to be of
+        // the same inode io_uring reads. The mapping holds its own reference to
+        // the file, so it does not depend on `file` staying open.
         let mmap = if enable_mmap && !direct_io && size > 0 {
-            let std_file = std::fs::File::open(path.as_ref())?;
             // SAFETY: the file is read-only and not modified while mapped.
             #[allow(unsafe_code)]
-            match unsafe { memmap2::MmapOptions::new().map(&std_file) } {
+            match unsafe { memmap2::MmapOptions::new().map(file.as_raw_fd()) } {
                 Ok(m) => {
                     // Tell the kernel we'll access randomly — disable readahead.
                     // Advisory hint only — deliberately ignore the result. A

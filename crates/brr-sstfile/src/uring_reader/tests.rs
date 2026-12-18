@@ -305,17 +305,37 @@ fn test_uring_open_buffered_with_mmap() {
     brr_testutil::uring::start_compio(async {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("test.dat");
-        std::fs::write(&path, vec![0u8; 4096]).unwrap();
+        let contents: Vec<u8> = (0..4096u32).map(|i| (i % 251) as u8).collect();
+        std::fs::write(&path, &contents).unwrap();
 
         let reader = UringBlockReader::open(&path, false, true).await.unwrap();
-        assert!(reader.mmap.is_some());
+        let mmap = reader
+            .mmap
+            .as_ref()
+            .expect("buffered open with mmap enabled maps the file");
+        assert_eq!(&mmap[..], &contents[..]);
         assert_eq!(reader.file_size(), 4096);
         assert!(!reader.direct_io);
 
+        // Mapping must not leave an extra descriptor open: the reader holds
+        // only its io_uring descriptor. The temp path is unique to this test,
+        // so concurrently running tests cannot skew the count.
+        assert_eq!(open_fds_for(&path), 1);
+
         // Read through the mmap fast path.
         let data: Bytes = BlockReader::read_exact_at(&reader, 0, 4096).await.unwrap();
-        assert_eq!(data.len(), 4096);
+        assert_eq!(&data[..], &contents[..]);
     });
+}
+
+/// Count this process's open descriptors that refer to `path`.
+fn open_fds_for(path: &Path) -> usize {
+    let target = std::fs::canonicalize(path).unwrap();
+    std::fs::read_dir("/proc/self/fd")
+        .unwrap()
+        .filter_map(|e| std::fs::read_link(e.ok()?.path()).ok())
+        .filter(|link| *link == target)
+        .count()
 }
 
 #[test]
@@ -421,4 +441,86 @@ fn test_page_size_returns_positive_power_of_two() {
     assert!(ps.is_power_of_two());
     // Typical values: 4096, 16384 (aarch64), 65536.
     assert!(ps >= 4096);
+}
+
+/// Env var that tells the re-executed test binary to run the child half of
+/// [`test_uring_open_mmap_survives_descriptor_exhaustion`].
+const FD_EXHAUSTION_CHILD_ENV: &str = "BRR_SSTFILE_FD_EXHAUSTION_CHILD";
+
+#[test]
+#[cfg_attr(miri, ignore = "needs real I/O / syscalls and a subprocess")]
+fn test_uring_open_mmap_survives_descriptor_exhaustion() {
+    // Regression test for opening the SST a second time just to mmap it: with
+    // only one descriptor slot free, that second open hit EMFILE and failed the
+    // whole reader. The reader must open with a mapping from its one
+    // descriptor. Shrinking RLIMIT_NOFILE and filling the table is
+    // process-wide, so the scenario runs in a re-executed copy of this test
+    // binary where it cannot disturb concurrently running tests.
+    if std::env::var_os(FD_EXHAUSTION_CHILD_ENV).is_some() {
+        fd_exhaustion_child();
+        return;
+    }
+    let output = std::process::Command::new(std::env::current_exe().unwrap())
+        .args([
+            "--exact",
+            "uring_reader::tests::test_uring_open_mmap_survives_descriptor_exhaustion",
+            "--test-threads=1",
+            "--nocapture",
+        ])
+        .env(FD_EXHAUSTION_CHILD_ENV, "1")
+        .output()
+        .unwrap();
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(
+        output.status.success(),
+        "child failed:\n{stdout}\n{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    // Guard against the filter matching nothing and the child passing vacuously.
+    assert!(stdout.contains("1 passed"), "child ran no test:\n{stdout}");
+}
+
+fn fd_exhaustion_child() {
+    // Cap the descriptor table so filling it is cheap.
+    let limit = libc::rlimit {
+        rlim_cur: 256,
+        rlim_max: 256,
+    };
+    // SAFETY: setrlimit reads a valid, initialized rlimit struct.
+    #[allow(unsafe_code)]
+    let rc = unsafe { libc::setrlimit(libc::RLIMIT_NOFILE, &limit) };
+    assert_eq!(rc, 0, "setrlimit: {}", io::Error::last_os_error());
+
+    brr_testutil::uring::start_compio(async {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("test.dat");
+        let contents: Vec<u8> = (0..4096u32).map(|i| (i % 251) as u8).collect();
+        std::fs::write(&path, &contents).unwrap();
+
+        // Fill every free slot, then release exactly one for the reader.
+        let mut fillers = Vec::new();
+        loop {
+            match std::fs::File::open("/dev/null") {
+                Ok(f) => fillers.push(f),
+                Err(e) if e.raw_os_error() == Some(libc::EMFILE) => break,
+                Err(e) => panic!("unexpected error filling descriptor table: {e}"),
+            }
+        }
+        drop(
+            fillers
+                .pop()
+                .expect("at least one descriptor slot was free"),
+        );
+
+        let reader = UringBlockReader::open(&path, false, true)
+            .await
+            .expect("open must succeed with a single free descriptor slot");
+        let mmap = reader
+            .mmap
+            .as_ref()
+            .expect("mapping is made from the reader's descriptor");
+        assert_eq!(&mmap[..], &contents[..]);
+        let data: Bytes = BlockReader::read_exact_at(&reader, 0, 4096).await.unwrap();
+        assert_eq!(&data[..], &contents[..]);
+    });
 }
