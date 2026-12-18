@@ -56,9 +56,14 @@ jobs:
               run: |
                   valgrind --version || { echo "::error::valgrind not found – add it to linuxDeps in flake.nix"; exit 1; }
 
+            # The runner refuses benches built against a different iai-callgrind
+            # version, so install exactly the one Cargo.lock pins.
             - name: Install iai-callgrind-runner
+              shell: bash
               run: |
-                  cargo install iai-callgrind-runner --root /tmp/iai-runner
+                  set -euo pipefail
+                  version=$(cargo pkgid iai-callgrind | sed 's/.*[#@]//')
+                  cargo install iai-callgrind-runner --version "=$version" --locked --root /tmp/iai-runner
                   echo "IAI_CALLGRIND_RUNNER=/tmp/iai-runner/bin/iai-callgrind-runner" >> "$GITHUB_ENV"
 
             - name: Restore baseline from main
@@ -69,10 +74,25 @@ jobs:
                   restore-keys: iai-baseline-
 
             - name: Run critical path benchmarks
+              shell: bash
               run: |
-                  cargo bench --bench critical_path_ci 2>&1 | tee /tmp/bench-protocol.txt
-                  cargo bench --bench server_handler 2>&1 | tee /tmp/bench-server.txt
-                  cargo bench -p brr-sstfile --bench decode_iai 2>&1 | tee /tmp/bench-decode.txt
+                  # A regression past a soft limit is reported, not fatal. A bench
+                  # that never prints its result line didn't run, and that fails
+                  # the job (tee alone would hide it).
+                  failed=0
+                  run_bench() {
+                      local out=$1
+                      shift
+                      cargo bench "$@" 2>&1 | tee "$out" || true
+                      if ! grep -q 'Iai-Callgrind result:' "$out"; then
+                          echo "::error::cargo bench $* produced no results; see this step's log for the build or runner error"
+                          failed=1
+                      fi
+                  }
+                  run_bench /tmp/bench-protocol.txt --bench critical_path_ci
+                  run_bench /tmp/bench-server.txt --bench server_handler
+                  run_bench /tmp/bench-decode.txt -p brr-sstfile --bench decode_iai
+                  exit "$failed"
 
             - name: Post benchmark results
               if: always()
