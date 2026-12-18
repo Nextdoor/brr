@@ -562,6 +562,9 @@ fn gen_bloom_seeds(tmp: &Path, seeds_root: &Path) -> Result<usize, Box<dyn std::
 
 /// Write an SST carrying a full (FastLocalBloom) bloom filter so a real
 /// new-format filter block can be re-extracted for the `bloom` seed corpus.
+///
+/// `bloom::tests` also probes the resulting `bloom/full_0.bin` and relies on
+/// its keys and bits per key; changing either means updating that test.
 fn write_bloom_sst(path: &Path) -> Result<(), rocksdb::Error> {
     let mut block_opts = BlockBasedOptions::default();
     block_opts.set_format_version(5);

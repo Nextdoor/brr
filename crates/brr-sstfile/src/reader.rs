@@ -874,10 +874,9 @@ fn validate_filter_properties(
     Ok(())
 }
 
-// The reader's async tests drive a Tokio runtime (and a couple build RocksDB
-// fixtures), which Miri can't run — those carry #[cfg_attr(miri, ignore)]. The
-// synchronous index-walker (first_and_last_data_block_handles,
-// take_data_block_entries) and properties-block parser tests are pure Rust and
-// run under Miri.
+// Tests that build RocksDB fixtures carry #[cfg_attr(miri, ignore)]; everything
+// else runs under Miri, including the async short-file open check and the
+// read_raw_block tests over the in-memory `MemBlockReader` (a current-thread
+// Tokio runtime works under Miri).
 #[cfg(test)]
 mod tests;

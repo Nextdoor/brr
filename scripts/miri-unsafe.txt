@@ -11,7 +11,7 @@
 # is out of Miri's reach, and keep that code as thin as possible.
 
 crates/brr-sstdb/src/index.rs excluded prefetch hint (inline asm / intrinsic) that never dereferences; compiled out under Miri
-crates/brr-sstfile/src/bloom.rs excluded calls the brr_xxph3_64 C shim (FFI)
+crates/brr-sstfile/src/bloom.rs excluded calls the brr_xxph3_64 C shim (FFI); under Miri bloom_hash uses the Rust port in bloom/xxph3.rs instead
 crates/brr-sstfile/src/compression.rs excluded lifetime-extends a zstd C dictionary (FFI); covered by ASan
 crates/brr-sstfile/src/pagecache.rs excluded cachestat / posix_fadvise syscalls
 crates/brr-sstfile/src/uring_reader.rs miri:brr-sstfile AlignedBuf alloc/dealloc/slice tests; the mmap open path is real I/O
