@@ -76,7 +76,7 @@ suite_brr-protocol() {
 # lookup's allocation bound through a counting global allocator; the other
 # integration tests build RocksDB fixtures.
 suite_brr-sstfile() {
-    run_miri brr-sstfile 194 "" -p brr-sstfile --lib --test block_lookup_alloc
+    run_miri brr-sstfile 195 "" -p brr-sstfile --lib --test block_lookup_alloc
 }
 
 # The multi-file store: the flat SharedIndex (Eytzinger lower_bound, prefix

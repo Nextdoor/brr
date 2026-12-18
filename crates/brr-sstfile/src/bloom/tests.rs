@@ -223,6 +223,36 @@ fn test_all_ones_filter_accepts_everything() {
     assert!(filter.may_contain(b""));
 }
 
+/// A FastLocal filter block written by RocksDB (`gen_fuzz_seeds`,
+/// `write_bloom_sst`) for the keys `key:00000000`..`key:00000199`, 10 bits per
+/// key. It spans four cache lines, so probes must pick the right line and bits
+/// in a filter whose bits are actually sparse; the uniform fixtures above can't
+/// tell a correct probe from one that always reads line zero.
+const ROCKSDB_FULL_FILTER: &[u8] = include_bytes!("../../fuzz/seeds/bloom/full_0.bin");
+
+#[test]
+fn test_rocksdb_built_filter_has_no_false_negatives_and_rejects_nonmembers() {
+    assert_eq!(
+        ROCKSDB_FULL_FILTER.len(),
+        4 * 64 + 5,
+        "fixture is four lines"
+    );
+    let filter = BloomFilter::from_block(Bytes::from_static(ROCKSDB_FULL_FILTER)).unwrap();
+    for i in 0..200u32 {
+        let key = format!("key:{i:08}");
+        assert!(
+            filter.may_contain(key.as_bytes()),
+            "false negative for {key}"
+        );
+    }
+    // ~1% false positives at 10 bits per key; a probe reading the wrong line or
+    // bit would let far more through (or reject members above).
+    let accepted = (200..400u32)
+        .filter(|i| filter.may_contain(format!("key:{i:08}").as_bytes()))
+        .count();
+    assert!(accepted <= 10, "{accepted} of 200 nonmembers accepted");
+}
+
 #[test]
 fn test_fastrange32() {
     assert_eq!(fastrange32(0, 100), 0);
