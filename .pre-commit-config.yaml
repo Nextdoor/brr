@@ -29,6 +29,16 @@ repos:
         files: '\.rs$'
         stages: [pre-commit, manual]
 
+      # Every non-test file with `unsafe` must be covered by a Miri suite or
+      # excluded with a reason in scripts/miri-unsafe.txt.
+      - id: unsafe-miri-coverage
+        name: Unsafe Code Miri Coverage
+        language: system
+        entry: scripts/check-unsafe-miri.sh
+        pass_filenames: false
+        files: '(\.rs|^scripts/(miri-unsafe\.txt|miri\.sh|check-unsafe-miri\.sh))$'
+        stages: [pre-commit, pre-push, manual]
+
       - id: fmt-check
         name: Rust Format Check
         language: system

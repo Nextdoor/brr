@@ -34,15 +34,10 @@ in crates that are otherwise I/O-bound:
 | `brr-sstfile` | The SST parsing core: `block`, `coding` (varints), `internal_key`, `checksum`, `bloom`-block parsing, the `reader`'s sync index-walker + properties-block parser, the `uring_reader`'s `AlignedBuf` allocator, and the pure `compression` codecs (LZ4/Snappy) — lib unit tests | the `sync_reader`/`tokio_reader` I/O modules, the individual FFI-probe / Tokio-runtime / real-I/O tests (below), and the RocksDB-fixture integration tests |
 | `brr-storage` | Only the download pipeline's O_DIRECT `AlignedBuf` (`alloc_zeroed` / `from_raw_parts{,_mut}` / `dealloc`) — `keyspace_store::downloader::directio::tests` | everything else: the crate's other tests drive Tokio, the filesystem, and object stores |
 
-The command CI runs (`.github/workflows/component-miri.yml`):
-
-```bash
-cargo miri test -p brr-protocol --lib --tests
-cargo miri test -p brr-sstfile --lib
-cargo miri test -p brr-storage --lib keyspace_store::downloader::directio::tests
-```
-
-`--lib`/`--tests` exclude doctests, which Miri does not support.
+The suites, their filters, and their flags live in `scripts/miri.sh`; CI runs
+one job per suite (`.github/workflows/component-miri.yml`), each calling
+`scripts/miri.sh <suite>`. Every suite passes `--lib` / `--tests` targets only,
+which excludes doctests (Miri does not support them).
 
 ## Running Miri locally
 
@@ -50,14 +45,15 @@ cargo miri test -p brr-storage --lib keyspace_store::downloader::directio::tests
 `flake.nix`), so inside `nix develop` / `direnv`:
 
 ```bash
-# Everything CI runs:
-cargo miri test -p brr-protocol --lib --tests
-cargo miri test -p brr-sstfile --lib
-cargo miri test -p brr-storage --lib keyspace_store::downloader::directio::tests
+scripts/miri.sh                # every suite, exactly as CI runs them
+scripts/miri.sh brr-sstfile    # one suite
+scripts/miri.sh --list         # suite names
 
-# A single module or test:
+# A single module or test while iterating:
 cargo miri test -p brr-sstfile --lib block::tests
 ```
+
+Each run's output is also written to `target/miri-logs/<run>.log`.
 
 The first invocation builds Miri's sysroot (a few minutes); later runs are
 incremental. Interpretation is ~an order of magnitude slower than native tests —
@@ -125,8 +121,9 @@ Two patterns, both keyed on the `miri` cfg (set automatically under
 
 - **A crate whose tests are almost all unsupported** — filter the Miri run to
   the pure module instead of annotating every other test. Used for
-  `brr-storage`, where CI passes the `keyspace_store::downloader::directio::tests`
-  filter so only the `AlignedBuf` tests run. Keep such modules free of I/O, and
+  `brr-storage`, whose suite in `scripts/miri.sh` passes the
+  `keyspace_store::downloader::directio::tests` filter so only the `AlignedBuf`
+  tests run. Keep such modules free of I/O, and
   give new `unsafe` there a test in the same module so the filter picks it up.
 
 This per-test approach is preferred over module gating wherever a module mixes
@@ -138,11 +135,32 @@ Because Miri aborts on the first unsupported operation, a *missed* annotation
 surfaces loudly as a failed CI run (`unsupported operation: can't call foreign
 function ...`) rather than silently — add the appropriate gate to fix it.
 
+## Keeping coverage from eroding
+
+Two checks keep Miri coverage from shrinking silently:
+
+- **Pass-count floors.** Every `run_miri` call in `scripts/miri.sh` names the
+  minimum number of tests it must pass, summed over the test binaries it runs.
+  Filters are substring matches, so a renamed module matches nothing, and a test
+  newly marked `#[cfg_attr(miri, ignore)]` stops running; either drops the count
+  below the floor and fails the job. Raise the floor when you add tests Miri
+  runs. Lower it only when tests are deleted or truly cannot run under Miri, and
+  say why in the commit.
+- **Every `unsafe` is accounted for.** `scripts/miri-unsafe.txt` lists each
+  non-test source file that contains `unsafe`, as either `miri:<suite>` (the
+  suite runs tests that reach it) or `excluded` with the reason Miri cannot run
+  it (FFI, syscalls, inline asm). The `unsafe-miri-coverage` prek hook
+  (`scripts/check-unsafe-miri.sh`) fails when a file gains `unsafe` without an
+  entry, or when an entry goes stale. When you add `unsafe`, prefer adding a test
+  a suite runs over an `excluded` entry, and keep excluded code as thin as
+  possible.
+
 ## CI
 
 `component-miri.yml` runs inside the Nix environment on every PR and on `main`,
 as a blocking check (a downstream job `needs: [..., miri]`), mirroring the fuzz
-job. It is scoped to the crates above and completes in roughly 10–15 minutes
-(the `brr-sstfile` interpretation alone is ~10 min; the `brr-storage`
-`AlignedBuf` tests add well under a minute); the workflow caps it with a
-30-minute timeout.
+job. A small job reads the suite list from `scripts/miri.sh --list`, then one
+job per suite runs in parallel, so wall-clock time tracks the slowest suite
+(`brr-sstfile`, roughly 12 minutes of interpretation) rather than the sum. Each
+job has a 30-minute timeout, and the run's pass counts and floors appear in the
+job summary.

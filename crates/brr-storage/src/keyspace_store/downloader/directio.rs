@@ -417,7 +417,7 @@ fn hash_buffered(file: File, verify_bytes: &metrics::Counter) -> io::Result<Sha2
 
 // The AlignedBuf tests are pure `std::alloc` + raw-slice code with no file I/O,
 // exactly the unsafe surface Miri exists to check, so they run under Miri.
-// CI selects them by module path (`component-miri.yml`); update that filter
+// CI selects them by module path (`scripts/miri.sh`); update that filter
 // if this module moves.
 #[cfg(test)]
 mod tests;

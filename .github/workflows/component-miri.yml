@@ -7,50 +7,51 @@ env:
     CARGO_TERM_COLOR: always
 
 jobs:
-    miri:
-        name: Miri
-        runs-on: ${{ fromJSON(format(vars.CI_RUNNER || '"ubuntu-24.04-arm"', github.run_id)) }}
+    # The suite list lives in scripts/miri.sh; one job per suite keeps the
+    # wall-clock time near the slowest suite as coverage grows.
+    suites:
+        name: List suites
+        runs-on: ubuntu-24.04
         permissions:
             contents: read
+        outputs:
+            suites: ${{ steps.list.outputs.suites }}
+        steps:
+            - uses: actions/checkout@v7
+            - id: list
+              shell: bash
+              run: |
+                  set -euo pipefail
+                  suites=$(scripts/miri.sh --list | jq -Rnc '[inputs]')
+                  if [[ "$suites" == "[]" ]]; then
+                      echo "::error::scripts/miri.sh --list returned no suites"
+                      exit 1
+                  fi
+                  echo "suites=$suites" >> "$GITHUB_OUTPUT"
+
+    miri:
+        name: Miri (${{ matrix.suite }})
+        needs: [suites]
+        # A RunsOn runner id must be unique per job, so each suite gets its own.
+        runs-on: ${{ fromJSON(format(vars.CI_RUNNER || '"ubuntu-24.04-arm"', format('{0}-miri-{1}', github.run_id, matrix.suite))) }}
+        permissions:
+            contents: read
+        strategy:
+            fail-fast: false
+            matrix:
+                suite: ${{ fromJSON(needs.suites.outputs.suites) }}
         # Miri interprets MIR, so it is ~an order of magnitude slower than a
-        # native test run. Scoped as below it completes in roughly 10-15
-        # minutes (the brr-sstfile interpretation alone is ~10 min; the
-        # brr-storage AlignedBuf tests add well under a minute); the timeout
-        # just guards against a hang.
+        # native test run. The slowest suite (brr-sstfile) takes ~12 minutes of
+        # interpretation; the timeout guards against a hang.
         timeout-minutes: 30
         steps:
             - uses: actions/checkout@v7
             - uses: ./.github/actions/setup-nix-env
 
-            - name: Run Miri (undefined-behavior checks)
-              run: |
-                  # Miri detects UB — out-of-bounds, use-after-free, invalid
-                  # values, and aliasing/strict-provenance violations — in pure
-                  # Rust and its dependency tree. It cannot execute FFI (the C
-                  # xxph3/zstd/RocksDB libraries), raw syscalls, or io_uring, so
-                  # those tests are excluded via cfg(miri) gates and
-                  # #[cfg_attr(miri, ignore)]. Doctests are unsupported too, so we
-                  # run only --lib / --tests targets.
-                  #
-                  # brr-protocol: fully pure RESP parsing — lib + integration tests.
-                  # brr-sstfile:  pure SST block/varint/key parsing core (lib
-                  #   only; the integration tests build fixtures with the RocksDB
-                  #   C++ library, which Miri can't call into).
-                  # brr-storage:  only the O_DIRECT AlignedBuf tests (raw
-                  #   alloc_zeroed / from_raw_parts / dealloc). The rest of the
-                  #   crate's tests drive tokio, the filesystem, and object
-                  #   stores, so the run is filtered to that module rather than
-                  #   gating every other test with cfg_attr(miri, ignore).
-                  #
-                  # `cargo miri` resolves to the nix-wrapped nightly toolchain.
-                  cargo miri test -p brr-protocol --lib --tests
-                  cargo miri test -p brr-sstfile --lib
-                  set -o pipefail
-                  # The filter is a substring match, so a renamed module would
-                  # match zero tests and pass silently. Check the passed count,
-                  # not the "running N tests" header, which also counts tests
-                  # ignored under Miri.
-                  cargo miri test -p brr-storage --lib keyspace_store::downloader::directio::tests 2>&1 \
-                      | tee miri-brr-storage.log
-                  grep -Eq '^test result: ok\. [1-9][0-9]* passed' miri-brr-storage.log \
-                      || { echo "::error::brr-storage Miri run passed no tests"; exit 1; }
+            # Miri detects undefined behavior (out-of-bounds, use-after-free,
+            # uninitialized reads, invalid values, aliasing and provenance
+            # violations, data races) in our code and the dependency code our
+            # tests reach. What each suite covers, and why, is documented in
+            # scripts/miri.sh and docs/development/miri.md.
+            - name: Run Miri
+              run: scripts/miri.sh "${{ matrix.suite }}"
