@@ -94,7 +94,11 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     curl \
     gpg \
     lsb-release \
-    && curl -fsSL https://packages.redis.io/gpg | gpg --dearmor -o /usr/share/keyrings/redis-archive-keyring.gpg \
+    && curl -fsSL https://packages.redis.io/keys/deb -o /tmp/redis.key \
+    && gpg --show-keys --with-colons /tmp/redis.key \
+       | grep -qx 'fpr:::::::::7D18B3118601AE8E7164060C1DAFBC586C45B649:' \
+    && gpg --dearmor -o /usr/share/keyrings/redis-archive-keyring.gpg /tmp/redis.key \
+    && rm /tmp/redis.key \
     && echo "deb [signed-by=/usr/share/keyrings/redis-archive-keyring.gpg] https://packages.redis.io/deb $(lsb_release -cs) main" \
        > /etc/apt/sources.list.d/redis.list \
     && apt-get update && apt-get install -y --no-install-recommends \
