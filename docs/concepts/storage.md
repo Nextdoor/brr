@@ -16,7 +16,7 @@ Two settings change this path:
 
 Approximate latency profile:
 - **Hot data** (in page cache, mmap fast path): ~750ns via mmap + cachestat/mincore + memcpy
-- **Hot data** (in page cache, default buffered + io_uring): ~10μs — io_uring batch reaping, no disk
+- **Hot data** (in page cache, `enable_mmap = false`, buffered + io_uring): ~10μs — io_uring batch reaping, no disk
 - **Cold data** (on NVMe): ~50-100μs — io_uring batch reaping (~10μs) plus NVMe device latency (~50μs), without blocking other requests
 - **No user-space block cache by default** — an [experimental compressed block cache](https://github.com/Nextdoor/brr/blob/main/docs/specs/block-cache.md) is available as an opt-in
 

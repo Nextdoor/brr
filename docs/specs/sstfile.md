@@ -33,7 +33,7 @@ The primary type. Represents one opened SSTable file.
 
 ### Supporting types
 
-- **`BlockReader`** trait — I/O abstraction (`read_exact_at`, `file_size`, `file_id`). Serving implementation: `UringBlockReader` (buffered io_uring by default, optional mmap or `O_DIRECT`).
+- **`BlockReader`** trait — I/O abstraction (`read_exact_at`, `file_size`, `file_id`). Serving implementation: `UringBlockReader` (buffered io_uring, with optional mmap or `O_DIRECT` chosen at open; the server enables mmap by default via `[storage].enable_mmap`).
 - **`Block`** — A parsed, decompressed data block. Provides `get_with_context(key)` for point lookups and `scan_entries(start, end)` for range scans within a single block.
 - **`read_and_verify_block()`** — Free function: read a block by handle, optionally verify checksum, decompress. Accepts a `verify_checksum` flag; when false, the checksum computation is skipped. The store calls this directly for data block I/O.
 
@@ -330,7 +330,7 @@ for synchronous borrowed mmap access. `read_exact_at` must return owned storage.
 
 This makes the parsing/decompression stack generic over the I/O backend. Three readers exist; the I/O backend determines which is used:
 
-- **`UringBlockReader`** (production hot path) — uses `compio::fs::File` with buffered I/O by default and optional mmap or `O_DIRECT`, scoped to a single compio data-plane thread.
+- **`UringBlockReader`** (production hot path) — uses `compio::fs::File` with buffered I/O and optional mmap or `O_DIRECT` (the server opens with mmap unless `enable_mmap = false` or `direct_io` is set), scoped to a single compio data-plane thread.
 - **`TokioBlockReader`** (production open path) — uses `tokio::fs::File`, scheduled on tokio's blocking pool. Called from the coordinator (a tokio runtime) when opening a store, for the one-shot metadata reads (footer, metaindex, index, filter, dict).
 - **`SyncBlockReader`** (test-only / compio-only contexts) — uses `std::fs::File` directly. Same surface as `TokioBlockReader` but does not require a tokio runtime, for callers that run inside a compio-only context (e.g. the `brr_testutil::uring::start_compio` test harness).
 

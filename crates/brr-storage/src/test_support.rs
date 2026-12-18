@@ -42,12 +42,12 @@ pub fn no_poll_coordinator(data_dir: impl Into<PathBuf>) -> Coordinator {
     Coordinator::new(no_poll_storage_config(data_dir))
 }
 
-/// Like [`no_poll_coordinator`] but enables the mmap page-cache read fast path,
-/// matching the production default (`enable_mmap = true`). Used by benchmarks
-/// that exercise the warm, page-cache-resident read path.
-pub fn no_poll_coordinator_mmap(data_dir: impl Into<PathBuf>) -> Coordinator {
+/// Like [`no_poll_coordinator`] but disables the mmap page-cache fast path, so
+/// every read goes through buffered io_uring. Used by benchmarks that measure
+/// the io_uring scheduling path rather than resident-block borrows.
+pub fn no_poll_coordinator_uring(data_dir: impl Into<PathBuf>) -> Coordinator {
     Coordinator::new(StorageConfig {
-        enable_mmap: true,
+        enable_mmap: false,
         ..no_poll_storage_config(data_dir)
     })
 }

@@ -13,7 +13,7 @@ use brr_server::resp_protocol_server::{
 use brr_server::server_phase::{PhaseCell, ServerPhase};
 use brr_server::topology::{Topology, TopologyManager};
 use brr_storage::manifest::VersionedFileSet;
-use brr_storage::test_support::{no_poll_coordinator, no_poll_coordinator_mmap};
+use brr_storage::test_support::{no_poll_coordinator, no_poll_coordinator_uring};
 use brr_storage::{
     KeyspaceEngineHandle, KeyspaceIdentifier, KeyspaceScanCursor, PositionedKeyspaceScanResult,
 };
@@ -217,9 +217,9 @@ fn create_bench_env_with(enable_mmap: bool) -> BenchEnv {
     let tmpdir = TempDir::new().unwrap();
 
     let coordinator = Arc::new(if enable_mmap {
-        no_poll_coordinator_mmap(tmpdir.path())
-    } else {
         no_poll_coordinator(tmpdir.path())
+    } else {
+        no_poll_coordinator_uring(tmpdir.path())
     });
     finish_bench_env(tmpdir, &coordinator)
 }
