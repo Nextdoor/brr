@@ -29,6 +29,10 @@ fn assignment_is_in_range_and_deterministic() {
 /// The defining Maglev property for brr: per-shard group counts differ by at
 /// most one — balance as tight as the old contiguous split.
 #[test]
+#[cfg_attr(
+    miri,
+    ignore = "O(n^2) sweep to 1,024 shards; no_shard_is_stranded covers the same code"
+)]
 fn balance_is_within_one_group() {
     for num_slot_groups in [4u32, 8, 16, 64, 128, 1024] {
         for num_shards in 1..=num_slot_groups {
