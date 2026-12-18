@@ -183,8 +183,8 @@ manifest_path = "CHANGE_ME"
 # blocks via mmap after checking residence with mincore. There is a known
 # race between the mincore check and the memcpy that makes it possible for
 # a major page fault to temporarily stall the event loop on a disk read.
-# Monitor major page faults when enabled.
-# enable_mmap = false
+# Monitor major page faults when enabled. Defaults to true.
+# enable_mmap = true
 
 # Open SST files with O_DIRECT, bypassing the page cache. All reads go
 # through io_uring with aligned buffers. Forces enable_mmap off at open time

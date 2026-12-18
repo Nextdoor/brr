@@ -6,17 +6,17 @@ Keys and values are stored in [RocksDB's Sorted String Table](https://github.com
 
 ## Read path
 
-By default, brr opens SST files with buffered I/O and serves every block read through Linux's `io_uring` interface. The kernel's page cache still acts as the data cache: hot blocks are served from RAM via the page-cache-backed file descriptor; cold blocks page in from disk while the serving thread continues processing other requests.
+brr opens SST files with buffered I/O and serves block reads through Linux's `io_uring` interface. The kernel's page cache acts as the data cache: hot blocks are served from RAM via the page-cache-backed file descriptor; cold blocks page in from disk while the serving thread continues processing other requests.
 
-Two opt-in modes change this path:
+Two settings change this path:
 
-1. **`[storage].enable_mmap = true`** — Each SST file is also memory-mapped. Reads optimistically serve page-cache-resident blocks via mmap after checking residence with `cachestat(2)` (or `mincore(2)` on kernels older than 6.5), falling back to io_uring for cache misses. **Note the trade-off:** there is a known race between the residence check and the memcpy that follows it, so a major page fault can temporarily stall the event loop on a disk read. Monitor major page faults when enabled. Measured hot-block latency can drop to ~750ns (the residency probe still requires a syscall) at the cost of that worst-case stall.
+1. **`[storage].enable_mmap`** (default `true`) — Each SST file is also memory-mapped. Reads optimistically serve page-cache-resident blocks via mmap after checking residence with `cachestat(2)` (or `mincore(2)` on kernels older than 6.5), falling back to io_uring for cache misses. **Note the trade-off:** there is a known race between the residence check and the memcpy that follows it, so a major page fault can temporarily stall the event loop on a disk read. Monitor major page faults. Measured hot-block latency can drop to ~750ns (the residency probe still requires a syscall) at the cost of that worst-case stall. Set it to `false` to serve every read through io_uring.
 
-2. **`[storage].direct_io = true`** — All SST reads issue io_uring submissions against `O_DIRECT` file descriptors using aligned buffers. Forces `enable_mmap` off because mmap requires buffered I/O. Useful for benchmarking cold-path performance.
+2. **`[storage].direct_io = true`** (opt-in) — All SST reads issue io_uring submissions against `O_DIRECT` file descriptors using aligned buffers. Forces `enable_mmap` off because mmap requires buffered I/O. Useful for benchmarking cold-path performance.
 
 Approximate latency profile:
 - **Hot data** (in page cache, mmap fast path): ~750ns via mmap + cachestat/mincore + memcpy
-- **Hot data** (in page cache, default buffered + io_uring): ~10μs — io_uring batch reaping, no disk
+- **Hot data** (in page cache, `enable_mmap = false`, buffered + io_uring): ~10μs — io_uring batch reaping, no disk
 - **Cold data** (on NVMe): ~50-100μs — io_uring batch reaping (~10μs) plus NVMe device latency (~50μs), without blocking other requests
 - **No user-space block cache by default** — an [experimental compressed block cache](https://github.com/Nextdoor/brr/blob/main/docs/specs/block-cache.md) is available as an opt-in
 

@@ -568,7 +568,8 @@ struct StorageToml {
     /// is a known race between the residency check and the memcpy that
     /// makes it possible for a major page fault to temporarily stall the
     /// event loop on a disk read; monitor major page faults when enabled.
-    #[serde(default)]
+    /// Defaults to true.
+    #[serde(default = "default_true")]
     enable_mmap: bool,
 
     /// Open SST files with `O_DIRECT` and bypass the page cache.

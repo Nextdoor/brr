@@ -166,12 +166,17 @@ fn apply_no_bloom_env_only_accepts_exactly_one() {
 // ---- BRR_ENABLE_MMAP env override (parity with the two above) -----------
 
 #[test]
-fn apply_enable_mmap_env_sets_field_when_var_is_one() {
+fn apply_enable_mmap_env_toggles_field() {
     let _guard = env_guard();
-    std::env::set_var("BRR_ENABLE_MMAP", "1");
 
     let mut config = in_place_test_config();
+    assert!(config.storage().enable_mmap);
+
+    std::env::set_var("BRR_ENABLE_MMAP", "0");
+    apply_enable_mmap_env(&mut config);
     assert!(!config.storage().enable_mmap);
+
+    std::env::set_var("BRR_ENABLE_MMAP", "1");
     apply_enable_mmap_env(&mut config);
     assert!(config.storage().enable_mmap);
 

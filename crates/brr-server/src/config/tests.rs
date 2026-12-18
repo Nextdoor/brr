@@ -184,7 +184,7 @@ fn test_storage_deserialize_with_defaults() {
     assert_eq!(config.storage.download_concurrency_steady_state, 4);
     assert_eq!(config.storage.download_intra_file_fanout, 16);
     assert_eq!(config.storage.download_intra_file_fanout_steady_state, None);
-    assert!(!config.storage.enable_mmap);
+    assert!(config.storage.enable_mmap);
     assert!(!config.storage.direct_io);
     // verify_checksums defaults to true — the safe choice for production.
     assert!(config.storage.verify_checksums);
@@ -256,15 +256,15 @@ fn test_warm_rate_rejects_zero() {
 }
 
 #[test]
-fn test_storage_enable_mmap() {
+fn test_storage_disable_mmap() {
     let toml = r#"
         [storage]
         manifest_path = "s3://bucket/manifests/"
-        enable_mmap = true
+        enable_mmap = false
     "#;
 
     let config: Config = toml::from_str(toml).unwrap();
-    assert!(config.storage.enable_mmap);
+    assert!(!config.storage.enable_mmap);
 }
 
 #[test]

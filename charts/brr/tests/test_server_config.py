@@ -206,5 +206,28 @@ class ServerConfigTest(unittest.TestCase):
                 })
 
 
+class EnableMmapConfigTest(unittest.TestCase):
+    def test_unset_or_null_leaves_the_server_default(self):
+        for storage in ({}, {"enableMmap": None}):
+            with self.subTest(storage=storage):
+                config, error = render_config({"storage": storage})
+                self.assertEqual(error, "")
+                self.assertNotIn("enable_mmap", config["storage"])
+
+    def test_booleans_render_including_false(self):
+        for value in (True, False):
+            with self.subTest(value=value):
+                config, error = render_config({"storage": {"enableMmap": value}})
+                self.assertEqual(error, "")
+                self.assertIs(config["storage"]["enable_mmap"], value)
+
+    def test_non_boolean_fails(self):
+        for value in ("false", "yes", 0):
+            with self.subTest(value=value):
+                config, error = render_config({"storage": {"enableMmap": value}})
+                self.assertIsNone(config)
+                self.assertIn("enableMmap must be a YAML boolean", error)
+
+
 if __name__ == "__main__":
     unittest.main()

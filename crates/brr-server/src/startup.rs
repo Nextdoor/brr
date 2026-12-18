@@ -75,15 +75,22 @@ fn apply_block_cache_env(config: &mut Config) {
     }
 }
 
-/// Apply `BRR_ENABLE_MMAP=1` environment override.
+/// Apply the `BRR_ENABLE_MMAP` environment override (`1` on, `0` off).
 ///
 /// `enable_mmap` is normally set via `[storage].enable_mmap` in the TOML
 /// config, which `serve-in-place` doesn't read. This env var gives benchmarks
 /// a way to toggle the mmap read path without constructing a full config.
 fn apply_enable_mmap_env(config: &mut Config) {
-    if std::env::var("BRR_ENABLE_MMAP").is_ok_and(|v| v == "1") {
-        config.storage_mut().enable_mmap = true;
-        info!("Mmap read path enabled via BRR_ENABLE_MMAP=1");
+    match std::env::var("BRR_ENABLE_MMAP").as_deref() {
+        Ok("1") => {
+            config.storage_mut().enable_mmap = true;
+            info!("Mmap read path enabled via BRR_ENABLE_MMAP=1");
+        }
+        Ok("0") => {
+            config.storage_mut().enable_mmap = false;
+            info!("Mmap read path disabled via BRR_ENABLE_MMAP=0");
+        }
+        _ => {}
     }
 }
 

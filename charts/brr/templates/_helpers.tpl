@@ -183,8 +183,11 @@ download_concurrency_steady_state = {{ $storage.downloadConcurrencySteadyState |
 {{- if and (hasKey $storage "downloadIntraFileFanoutSteadyState") (ne $storage.downloadIntraFileFanoutSteadyState nil) }}
 download_intra_file_fanout_steady_state = {{ $storage.downloadIntraFileFanoutSteadyState | int }}
 {{- end }}
-{{- if $storage.enableMmap }}
-enable_mmap = true
+{{- if and (hasKey $storage "enableMmap") (ne $storage.enableMmap nil) }}
+{{- if not (kindIs "bool" $storage.enableMmap) }}
+{{- fail "config.storage.enableMmap must be a YAML boolean (true/false), not a number or string" }}
+{{- end }}
+enable_mmap = {{ $storage.enableMmap }}
 {{- end }}
 {{- if $storage.directIo }}
 direct_io = true
