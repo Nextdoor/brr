@@ -70,9 +70,9 @@ These are illustrative estimates, not a fixed ratio. Separator lengths, block si
 
 ## Page cache
 
-brr relies on the kernel's page cache as its primary data block cache. By default, SST reads go through buffered I/O on io_uring — hot blocks are served from RAM while cold blocks page in from disk without blocking the serving thread. This avoids the complexity of a user-space cache while allowing brr to utilize all available memory — the kernel reclaims pages automatically under pressure.
+brr relies on the kernel's page cache as its primary data block cache. SST reads go through buffered I/O on io_uring — hot blocks are served from RAM while cold blocks page in from disk without blocking the serving thread. This avoids the complexity of a user-space cache while allowing brr to utilize all available memory — the kernel reclaims pages automatically under pressure.
 
-Setting `[storage].enable_mmap = true` adds an mmap fast path: page-cache-resident blocks are served via memcpy after a `cachestat(2)` residence check (or `mincore(2)` on kernels older than 6.5). There is a known race between the check and the memcpy that can stall the event loop on a major page fault for a disk read; monitor major page faults when enabled.
+`[storage].enable_mmap` (on by default) adds an mmap fast path: page-cache-resident blocks are served via memcpy after a `cachestat(2)` residence check (or `mincore(2)` on kernels older than 6.5). There is a known race between the check and the memcpy that can stall the event loop on a major page fault for a disk read; monitor major page faults. Set it to `false` (or `BRR_ENABLE_MMAP=0` for `serve-in-place` benchmarks) to serve every read through io_uring.
 
 Setting `[storage].direct_io = true` (or `BRR_DIRECT_IO=1` for `serve-in-place` benchmarks) bypasses the page cache entirely, forcing all reads through `O_DIRECT` + io_uring. Useful for cold-cache benchmarking; not recommended for production.
 

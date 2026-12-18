@@ -163,6 +163,7 @@ pub struct StorageConfig {
     /// residency check and the memcpy that makes it possible for a major page
     /// fault to temporarily stall the event loop on a disk read; monitor major
     /// page faults when enabled. Ignored when `O_DIRECT` is active.
+    /// Defaults to true.
     pub enable_mmap: bool,
 
     /// Open SST files with `O_DIRECT` and bypass the page cache.
@@ -302,7 +303,7 @@ impl Default for StorageConfig {
             s3_pool_idle_timeout_secs: 10,
             s3_request_timeout_secs: 120,
             s3_virtual_hosted_style: true,
-            enable_mmap: false,
+            enable_mmap: true,
             direct_io: false,
             warm_after_gc: true,
             warm_rate_bytes_per_sec: NonZeroU64::new(200 * 1024 * 1024)

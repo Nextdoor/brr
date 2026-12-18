@@ -79,7 +79,7 @@ plane. The diagram shows the optional CPU-pinned layout (`[threading].pin_cpus =
 ```
 
 - **Serving threads** each run a compio io_uring runtime. Optional CPU pinning assigns one worker per serving CPU and reserves a CPU for control-plane work. Each thread independently accepts connections, parses Valkey commands, and serves reads. No cross-thread coordination on the read path.
-- **Storage is read-only and shared.** Serving threads share immutable SST metadata and open runtime-local file descriptors. Buffered io_uring is the default; mmap is opt-in.
+- **Storage is read-only and shared.** Serving threads share immutable SST metadata and open runtime-local file descriptors. Buffered io_uring serves reads, with the mmap fast path for page-cache-resident blocks on by default.
 - **Control-plane tasks** handle manifest polling, downloads, verification, and snapshot publication. Workers refresh their own read handles; in-flight reads retain their prior view.
 - **NVMe storage** provides the data layer. Buffered reads can hit the OS page cache; cold reads fetch from disk via io_uring. Latency depends on the read mode and workload.
 

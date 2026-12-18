@@ -114,8 +114,8 @@ config:
     # mincore. There is a known race between the mincore check and the
     # memcpy that makes it possible for a major page fault to temporarily
     # stall the event loop on a disk read. Monitor major page faults when
-    # enabled.
-    # enableMmap: true
+    # enabled. Defaults to true.
+    # enableMmap: false
 
     # -- Open SST files with O_DIRECT, bypassing the page cache. All reads
     # go through io_uring with aligned buffers; downloaded SST files are
