@@ -296,6 +296,7 @@ async fn open_counting_store(
 /// Default ordering searches the resident block before the bloom, so an
 /// absent key that resolves to a block still pays the residency probe.
 #[tokio::test]
+#[cfg_attr(miri, ignore = "builds a RocksDB fixture (FFI)")]
 async fn test_default_ordering_probes_residency_for_absent_key() {
     let dir = tempfile::tempdir().unwrap();
     let inner = open_counting_store(dir.path(), false).await;
@@ -307,6 +308,7 @@ async fn test_default_ordering_probes_residency_for_absent_key() {
 /// Bloom-first rejects an absent key before the residency probe, while a
 /// present key still takes the resident path.
 #[tokio::test]
+#[cfg_attr(miri, ignore = "builds a RocksDB fixture (FFI)")]
 async fn test_bloom_first_skips_residency_probe_for_absent_key() {
     let dir = tempfile::tempdir().unwrap();
     let inner = open_counting_store(dir.path(), true).await;
