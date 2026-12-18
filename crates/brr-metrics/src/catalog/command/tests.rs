@@ -5,6 +5,10 @@ use super::*;
 /// Uses its own `CommandShared` so it can fill the pool without starving
 /// the process-global registry other tests register into.
 #[test]
+#[cfg_attr(
+    miri,
+    ignore = "registers all 65,536 slots; too slow to interpret, and safe code"
+)]
 fn slot_registry_is_stable_and_reports_exhaustion() {
     let shared = CommandShared::default();
     let handles = AccessCountHandles::resolve("registry-test");

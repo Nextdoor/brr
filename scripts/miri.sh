@@ -120,6 +120,13 @@ suite_brr-storage() {
         util::tests
 }
 
+# Metric catalogs, per-worker accumulators, the underscore-prefix recorder
+# layer, histograms, and the command timer (on a mock clock: quanta's TSC
+# calibration uses inline assembly). Leak checks stay on.
+suite_brr-metrics() {
+    run_miri brr-metrics 19 "" -p brr-metrics --lib
+}
+
 # The server's pure layers: config parsing (including Kubernetes quantities),
 # topology construction and slot-range tiling, CLUSTER/INFO/SCAN command
 # rendering and the cluster view, scan cursors, keyspace routing, self-identity

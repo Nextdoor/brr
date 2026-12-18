@@ -121,11 +121,11 @@ impl<R: Recorder> Recorder for UnderscorePrefix<R> {
     }
 }
 
-struct UnderscorePrefixLayer(&'static str);
+struct UnderscorePrefixLayer(SharedString);
 
 impl UnderscorePrefixLayer {
     fn new(prefix: &str) -> Self {
-        Self(Box::leak(prefix.to_owned().into_boxed_str()))
+        Self(SharedString::from(prefix.to_owned()))
     }
 }
 
@@ -133,7 +133,7 @@ impl<R> metrics_util::layers::Layer<R> for UnderscorePrefixLayer {
     type Output = UnderscorePrefix<R>;
     fn layer(&self, inner: R) -> Self::Output {
         UnderscorePrefix {
-            prefix: self.0.into(),
+            prefix: self.0.clone(),
             inner,
         }
     }

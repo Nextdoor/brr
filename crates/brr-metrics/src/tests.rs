@@ -123,11 +123,14 @@ fn connection_active_gauge_is_labeled_by_thread() {
 fn cmd_timer_records_on_drop() {
     // CmdTimer records into the per-worker command accumulator on drop, so the
     // thread must be installed as a worker. With no recorder, publish is a no-op.
+    // A mock clock keeps the test deterministic, and under Miri avoids quanta's
+    // TSC calibration, which uses inline assembly Miri cannot execute.
     crate::data_plane::install();
-    {
+    let (clock, mock) = quanta::Clock::mock();
+    quanta::with_clock(&clock, || {
         let _timer = CmdTimer::new(CmdKind::Ping);
-        std::hint::black_box(42);
-    }
+        mock.increment(std::time::Duration::from_micros(5));
+    });
     // Timer recorded into the aggregator on drop without panicking.
 }
 
