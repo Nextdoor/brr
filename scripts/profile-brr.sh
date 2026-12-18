@@ -112,10 +112,6 @@ STATUS_BASE_URL="http://127.0.0.1:8080"
 export BRR_DIRECT_IO="${BRR_DIRECT_IO:-0}"
 export BRR_ENABLE_MMAP="${BRR_ENABLE_MMAP:-1}"
 export BRR_SKIP_CHECKSUMS="${BRR_SKIP_CHECKSUMS:-1}"
-# Binaries built before the moka block cache was removed (e.g. via
-# BRR_PROFILE_BRR_BIN) still honor BRR_BLOCK_CACHE; pin it off so an
-# inherited value cannot silently enable the cache.
-export BRR_BLOCK_CACHE=0
 
 TS="$(date +%Y%m%d-%H%M%S)"
 OUTPUT_DIR="${BRR_PROFILE_OUTPUT_DIR:-$HOME/brr-profile/run-$TS}"
