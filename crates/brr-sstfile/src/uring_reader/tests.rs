@@ -305,17 +305,37 @@ fn test_uring_open_buffered_with_mmap() {
     brr_testutil::uring::start_compio(async {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("test.dat");
-        std::fs::write(&path, vec![0u8; 4096]).unwrap();
+        let contents: Vec<u8> = (0..4096u32).map(|i| (i % 251) as u8).collect();
+        std::fs::write(&path, &contents).unwrap();
 
         let reader = UringBlockReader::open(&path, false, true).await.unwrap();
-        assert!(reader.mmap.is_some());
+        let mmap = reader
+            .mmap
+            .as_ref()
+            .expect("buffered open with mmap enabled maps the file");
+        assert_eq!(&mmap[..], &contents[..]);
         assert_eq!(reader.file_size(), 4096);
         assert!(!reader.direct_io);
 
+        // Mapping must not leave an extra descriptor open: the reader holds
+        // only its io_uring descriptor. The temp path is unique to this test,
+        // so concurrently running tests cannot skew the count.
+        assert_eq!(open_fds_for(&path), 1);
+
         // Read through the mmap fast path.
         let data: Bytes = BlockReader::read_exact_at(&reader, 0, 4096).await.unwrap();
-        assert_eq!(data.len(), 4096);
+        assert_eq!(&data[..], &contents[..]);
     });
+}
+
+/// Count this process's open descriptors that refer to `path`.
+fn open_fds_for(path: &Path) -> usize {
+    let target = std::fs::canonicalize(path).unwrap();
+    std::fs::read_dir("/proc/self/fd")
+        .unwrap()
+        .filter_map(|e| std::fs::read_link(e.ok()?.path()).ok())
+        .filter(|link| *link == target)
+        .count()
 }
 
 #[test]
