@@ -623,6 +623,25 @@ fn test_storage_capacity_parses_binary_suffix() {
 }
 
 #[test]
+fn test_storage_capacity_binary_suffixes_are_exact_powers_of_two() {
+    for (raw, expected) in [
+        ("1Ki", 1u64 << 10),
+        ("1Mi", 1 << 20),
+        ("1Gi", 1 << 30),
+        ("1Ti", 1 << 40),
+        ("1Pi", 1 << 50),
+        ("1Ei", 1 << 60),
+        ("3Ti", 3 << 40),
+    ] {
+        assert_eq!(
+            parse_k8s_quantity(raw, "storage_capacity"),
+            Ok(expected),
+            "{raw}"
+        );
+    }
+}
+
+#[test]
 fn test_storage_capacity_parses_decimal_suffix() {
     let toml = r#"
         [storage]

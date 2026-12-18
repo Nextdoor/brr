@@ -211,8 +211,14 @@ fn test_compute_slot_ranges_tiles_slot_space() {
 #[test]
 fn test_compute_slot_ranges_covers_all_slots() {
     // Maglev ownership is non-contiguous, but the per-shard ranges must still
-    // tile the whole slot space for every shard count.
-    for n in 1..=16 {
+    // tile the whole slot space for every shard count. Miri samples the
+    // counts (each check walks all 16,384 slots under the interpreter).
+    let shard_counts: Vec<usize> = if cfg!(miri) {
+        vec![1, 2, 3, 5, 8, 13, 16]
+    } else {
+        (1..=16).collect()
+    };
+    for n in shard_counts {
         let ranges = compute_slot_ranges(n, 64).unwrap();
         assert_eq!(ranges.len(), n);
         assert_tiles_and_matches_assignment(&ranges, 64);
