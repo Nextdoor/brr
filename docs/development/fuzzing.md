@@ -38,6 +38,59 @@ job `needs: [..., fuzz]`, so fuzz failures are a blocking gate.
 assertions, so memory-safety and arithmetic-overflow bugs are caught **when the
 code is reached**.
 
+### Harness layout and seed replay
+
+In `brr-protocol`, `brr-sstfile`, and `brr-storage`, a target's body is not in
+its `fuzz_targets/<target>.rs` binary. It lives in the fuzz crate's library, at
+`crates/<crate>/fuzz/src/<target>.rs`, as a `pub fn run(data: &[u8])`. The
+binary is a one-line `fuzz_target!` wrapper that calls it. Each of those crates
+also has an integration test, `tests/fuzz_seed_replay.rs`, that includes the
+same harness files with `#[path]` and runs every committed seed in
+`fuzz/seeds/<target>/` through them, in name order.
+
+Committed seeds are therefore exercised in three places:
+
+- **Natively, on every PR**, as part of the ordinary `cargo test` run. A seed
+  that panics fails unit tests directly, with no fuzz build needed, and the
+  replay prints each seed path so the failing one is identifiable.
+- **Under Miri** (`scripts/miri.sh`, the `*-fuzz-seeds` runs), which checks the
+  parsers for undefined behaviour on the malformed inputs the fuzzers kept. See
+  [Miri](./miri.md).
+- **By `cargo fuzz`**, which merges the seed dirs into the corpus as before.
+
+`brr-server` (`connection`, `connection_data`) and `brr-sstdb` (`scan_cursor`,
+`get_path`) keep their bodies in `fuzz_targets/` and have no replay test: their
+harnesses drive sockets, io_uring, or per-iteration SST files, which neither the
+plain test run nor Miri can host cheaply.
+
+Because a harness file is compiled into two crates (the fuzz crate and the
+parent crate's test), it has to be self-contained:
+
+- Use only crates that both sides depend on. Nothing from `libfuzzer_sys` goes
+  in `src/`. A harness that needs `arbitrary` (`serializer_injection`) needs it
+  as a dev-dependency of the parent crate, at the same version the fuzz crate's
+  `Cargo.lock` pins, or a seed can decode to a different value in each runner.
+- Don't reach sibling harness modules through `crate::` paths, which resolve
+  differently in the two crates.
+- Structured (`Arbitrary`) harnesses also expose a byte-level entry point, as
+  `serializer_injection::run_bytes` does, because the replay feeds raw seed files.
+
+**Adding a target** to one of these three crates:
+
+1. Write the body as `pub fn run(data: &[u8])` in `fuzz/src/<target>.rs`, and
+   add `pub mod <target>;` to `fuzz/src/lib.rs`.
+2. Add the one-line wrapper in `fuzz_targets/<target>.rs` and its `[[bin]]`
+   entry in `fuzz/Cargo.toml`.
+3. Commit at least one seed to `fuzz/seeds/<target>/`. The replay asserts that
+   the directory is non-empty.
+4. In `tests/fuzz_seed_replay.rs`, add a `#[path]` module and a
+   `#[test] fn <target>_seeds()` that calls `replay("<target>", <target>::run)`.
+5. If the target runs under Miri, raise the crate's `*-fuzz-seeds` floor in
+   `scripts/miri.sh` by one.
+
+Nothing enforces step 4. A target that skips it still fuzzes, but its seeds are
+never replayed by `cargo test` or under Miri.
+
 ### What's done well
 
 - The right crates are targeted: the two genuinely untrusted binary parsers are
@@ -131,15 +184,20 @@ Compounding factors:
   pair from one input, runs both the owned and buffered decode paths, and reuses
   a single context across dict / no-dict calls so the set→clear→set dictionary
   transitions the safety invariant relies on are exercised.
-- No committed **regression corpus**, so a found-and-fixed crash is not pinned
-  against reintroduction.
+- **Regression corpus** — *mechanism in place.* The seed replay (see
+  [Harness layout and seed replay](#harness-layout-and-seed-replay)) runs every
+  committed seed under `cargo test`, so a found-and-fixed crash is pinned
+  against reintroduction once its minimized reproducer is committed to
+  `fuzz/seeds/<target>/`. This covers the three crates with a replay test, not
+  `brr-server` or `brr-sstdb`.
 
 ## Proposed changes (prioritized)
 
 **Status:** P0 landed in #855; P1 (#4 connection target, #5 RESP3 round-trip +
 `parse_commands_limited`) has landed. P2 #6 (nightly long-running fuzz) has
-landed. P2 #7's dict-decompress target has landed (`decompress_dict`); the
-committed regression corpus remains.
+landed. P2 #7's dict-decompress target has landed (`decompress_dict`), and
+committed seeds are now replayed as regression tests (see
+[Harness layout and seed replay](#harness-layout-and-seed-replay)).
 
 ### P0 — make the existing fuzzers actually reach deep code — ✅ done (#855)
 
@@ -259,9 +317,11 @@ equally coverage-starved. This is the highest-leverage work.
    TOTALs are diluted by every module the target never aims at; the union is
    the number that says what the night's fuzzing reached in total, and where a
    new target is needed.
-7. ✅ Fuzzed the **dictionary-decompression path** (`decompress_dict`). Still
-   open: commit a **regression corpus** so a found-and-fixed crash is pinned
-   against reintroduction.
+7. ✅ Fuzzed the **dictionary-decompression path** (`decompress_dict`). The
+   **regression corpus** now has a home: committed seeds are replayed by
+   `cargo test` (and under Miri) in `brr-protocol`, `brr-sstfile`, and
+   `brr-storage`, so pinning a fixed crash means committing its minimized
+   reproducer to `fuzz/seeds/<target>/`.
 
 ## Suggested sequencing
 
