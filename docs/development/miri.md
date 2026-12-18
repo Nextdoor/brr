@@ -32,6 +32,7 @@ in crates that are otherwise I/O-bound:
 |-------|------------------|----------|
 | `brr-protocol` | All of it — RESP2/RESP3 parsing & serialization (lib + integration tests) | doctests (unsupported) |
 | `brr-sstfile` | The SST parsing core: `block`, `coding` (varints), `internal_key`, `checksum`, `bloom`-block parsing, the `reader`'s sync index-walker + properties-block parser, the `uring_reader`'s `AlignedBuf` allocator, and the pure `compression` codecs (LZ4/Snappy) — lib unit tests | the `sync_reader`/`tokio_reader` I/O modules, the individual FFI-probe / Tokio-runtime / real-I/O tests (below), and the RocksDB-fixture integration tests |
+| `brr-sstdb` | The flat `SharedIndex` (Eytzinger `lower_bound`, prefix stripping, multi-get dedup), scan-cursor encoding, and the `sst_cache` budget accounting — lib unit tests. `sst_cache` runs as a separate invocation under Tree Borrows with leak checks off: moka's `crossbeam-epoch` 0.9.18 dependency violates Stacked Borrows (`Local::element_of`) and its global collector outlives the test | the four index tests that build RocksDB fixtures, and the integration tests |
 | `brr-storage` | Only the download pipeline's O_DIRECT `AlignedBuf` (`alloc_zeroed` / `from_raw_parts{,_mut}` / `dealloc`) — `keyspace_store::downloader::directio::tests` | everything else: the crate's other tests drive Tokio, the filesystem, and object stores |
 
 The suites, their filters, and their flags live in `scripts/miri.sh`; CI runs

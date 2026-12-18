@@ -276,6 +276,7 @@ fn test_heap_size_scales_with_entries() {
 }
 
 #[test]
+#[cfg_attr(miri, ignore = "builds a RocksDB fixture (FFI)")]
 fn test_build_sorts_real_ssts_by_max_key_before_flattening() {
     run_on_tokio(async {
         let dir = tempdir().unwrap();
@@ -303,6 +304,7 @@ fn test_build_sorts_real_ssts_by_max_key_before_flattening() {
 }
 
 #[test]
+#[cfg_attr(miri, ignore = "builds a RocksDB fixture (FFI)")]
 fn test_build_rejects_real_ssts_with_multiple_arc_owners() {
     run_on_tokio(async {
         let dir = tempdir().unwrap();
@@ -326,6 +328,7 @@ fn test_build_rejects_real_ssts_with_multiple_arc_owners() {
 }
 
 #[test]
+#[cfg_attr(miri, ignore = "builds a RocksDB fixture (FFI)")]
 fn test_build_rejects_real_overlapping_ssts() {
     run_on_tokio(async {
         let dir = tempdir().unwrap();
@@ -349,6 +352,7 @@ fn test_build_rejects_real_overlapping_ssts() {
 }
 
 #[test]
+#[cfg_attr(miri, ignore = "builds a RocksDB fixture (FFI)")]
 fn test_build_rejects_separator_key_longer_than_u16_max() {
     run_on_tokio(async {
         let dir = tempdir().unwrap();
@@ -534,7 +538,10 @@ fn test_lower_bound_matches_reference_with_post_strip_tie_runs() {
 /// left/right turn histories and the prefetch-guard arithmetic well past
 /// the depths the ~10-sample tests reach. Every stored key, both
 /// neighbors of every key, and both extremes must agree with the naive
-/// partition_point reference.
+/// partition_point reference. Under Miri the index keeps its full depth but
+/// only every 97th probe runs (~600 instead of ~60k). Adjacent top samples
+/// are ~64 keys (~192 probe values) apart, so every gap between samples is
+/// still probed.
 #[test]
 fn test_lower_bound_matches_reference_on_large_index() {
     let handle = bh(0);
@@ -547,7 +554,8 @@ fn test_lower_bound_matches_reference_on_large_index() {
 
     let reference = |key: &[u8]| keys.partition_point(|k| k.as_slice() < key);
     let mut probes: Vec<Vec<u8>> = vec![b"".to_vec(), b"9".to_vec()];
-    for i in 0..20_000 * 3 + 2 {
+    let stride = if cfg!(miri) { 97 } else { 1 };
+    for i in (0..20_000 * 3 + 2).step_by(stride) {
         probes.push(format!("{:09}", i).into_bytes());
     }
     for p in &probes {
