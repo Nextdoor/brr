@@ -64,15 +64,40 @@ impl PreparedDict {
     pub fn decoder_dict(&self) -> Result<&zstd::dict::DecoderDictionary<'static>> {
         self.decoder_dict
             .get_or_init(|| {
-                zstd::dict::DDict::try_create(&self.raw)
-                    .map(|_| zstd::dict::DecoderDictionary::copy(&self.raw))
+                #[cfg(miri)]
+                {
+                    None
+                }
+                #[cfg(not(miri))]
+                {
+                    zstd::dict::DDict::try_create(&self.raw)
+                        .map(|_| zstd::dict::DecoderDictionary::copy(&self.raw))
+                }
             })
             .as_ref()
-            .ok_or_else(|| Error::Decompression("invalid zstd compression dictionary".into()))
+            .ok_or_else(|| {
+                #[cfg(miri)]
+                {
+                    zstd_unavailable_under_miri()
+                }
+                #[cfg(not(miri))]
+                {
+                    Error::Decompression("invalid zstd compression dictionary".into())
+                }
+            })
     }
 }
 
 // Send + Sync derived automatically: DecoderDictionary wraps DDict which is Send + Sync.
+
+/// Under Miri, which cannot call the zstd C library, every zstd entry point
+/// (`ensure_zstd`, `PreparedDict::decoder_dict`) fails with this error instead,
+/// so inputs that reach zstd take the ordinary decompression-error path rather
+/// than aborting the interpreter. LZ4 and Snappy are pure Rust and unaffected.
+#[cfg(miri)]
+fn zstd_unavailable_under_miri() -> Error {
+    Error::Decompression("zstd is unavailable under Miri (C library)".into())
+}
 
 // Maximum decompressed block size (256 MiB).
 //
@@ -141,13 +166,20 @@ impl DecompressContext {
     /// (e.g. `decompress_to_buffer`) so the borrow checker can see the
     /// fields are accessed separately.
     fn ensure_zstd(&mut self) -> Result<()> {
-        if self.zstd.is_none() {
-            self.zstd = Some(
-                zstd::bulk::Decompressor::new()
-                    .map_err(|e| Error::Decompression(format!("zstd ctx init: {e}")))?,
-            );
+        #[cfg(miri)]
+        {
+            Err(zstd_unavailable_under_miri())
         }
-        Ok(())
+        #[cfg(not(miri))]
+        {
+            if self.zstd.is_none() {
+                self.zstd = Some(
+                    zstd::bulk::Decompressor::new()
+                        .map_err(|e| Error::Decompression(format!("zstd ctx init: {e}")))?,
+                );
+            }
+            Ok(())
+        }
     }
 
     /// Ensure the Snappy decoder is allocated. Idempotent.
