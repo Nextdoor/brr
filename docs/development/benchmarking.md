@@ -251,9 +251,11 @@ This allows using memtier's `--key-prefix` option to match the exact key format.
 - For low-concurrency measurements, keep the load generator thread count low so
   the client does not dominate the result.
 - The experimental userspace block cache is off by default (`BRR_BLOCK_CACHE=1`
-  to enable; see [block-cache spec](https://github.com/Nextdoor/brr/blob/main/docs/specs/block-cache.md)). With it off, all
-  reads go through io_uring to disk (or the kernel page cache when `O_DIRECT`
-  is off). Benchmarks should state which cache layers were active — a warm
+  to enable; see [block-cache spec](https://github.com/Nextdoor/brr/blob/main/docs/specs/block-cache.md)). With it off,
+  page-cache-resident blocks are served through the mmap fast path (on by
+  default) and the rest go through io_uring; with `enable_mmap = false` (or
+  `BRR_ENABLE_MMAP=0`), all reads go through io_uring to disk (or the kernel
+  page cache when `O_DIRECT` is off). Benchmarks should state which cache layers were active — a warm
   cache turns a disk benchmark into a memory benchmark without changing any
   reported flag.
 

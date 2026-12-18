@@ -192,12 +192,14 @@ fn create_bench_env_mmap() -> BenchEnv {
 /// Like `create_bench_env` but with the experimental block cache enabled and
 /// its background insert core running, so warm GETs become cache hits without
 /// depending on page-cache residency probing (unavailable in some sandboxes
-/// and unreliable under valgrind).
+/// and unreliable under valgrind). Mmap stays off: a resident-mmap read skips
+/// the cache insert, so warm-up would never produce cache hits.
 fn create_bench_env_cache() -> BenchEnv {
     let tmpdir = TempDir::new().unwrap();
     let coordinator = Arc::new(brr_storage::Coordinator::new(brr_storage::StorageConfig {
         experimental_block_cache: true,
         block_cache_size: Some(64 * 1024 * 1024),
+        enable_mmap: false,
         ..brr_storage::test_support::no_poll_storage_config(tmpdir.path())
     }));
     // Cache inserts drain on a background core; without one they queue
