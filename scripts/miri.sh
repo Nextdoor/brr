@@ -126,7 +126,7 @@ suite_brr-storage() {
 # and server phases. Left out: the connection/IO paths (compio, sockets),
 # the coordinator wiring (reads the host's cgroup limits), and profiling.
 suite_brr-server() {
-    run_miri brr-server 157 "" -p brr-server --lib -- \
+    run_miri brr-server 158 "" -p brr-server --lib -- \
         config::tests \
         topology:: \
         resp_protocol_server::commands:: \
