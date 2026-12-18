@@ -137,12 +137,11 @@ config:
     # keys. Defaults to true.
     # useBloomFilters: true
 
-    # -- Probe the bloom filter before the in-memory block sources (block
-    # cache, resident mmap) instead of only before the disk read. A bloom
-    # negative then skips the block-cache lookup and the residency-probe
-    # syscall entirely, at the cost of one probe on every lookup; pays off
-    # when a meaningful share of lookups are for absent keys (break-even
-    # around a 15-20% miss rate). YAML boolean; maps to
+    # -- Probe the bloom filter before the resident mmap check instead of
+    # only before the disk read. A bloom negative then skips the
+    # residency-probe syscall entirely, at the cost of one probe on every
+    # lookup; pays off when a meaningful share of lookups are for absent
+    # keys (break-even around a 15-20% miss rate). YAML boolean; maps to
     # [storage].bloom_filters_first (equivalent to BRR_BLOOM_FIRST=1). No
     # effect when useBloomFilters is false. Defaults to false.
     # bloomFiltersFirst: true
@@ -324,8 +323,8 @@ probes:
     failureThreshold: 1
 
 # Suggested starting points: cpu 500m-2 per replica, memory 1-4Gi depending
-# on dataset. BRR auto-sizes its block cache from the cgroup memory limit,
-# reserving at least 512 MiB for runtime overhead and page cache.
+# on dataset. Memory beyond brr's pinned index and bloom metadata serves as
+# kernel page cache for SST data blocks.
 #
 # Set limits.ephemeral-storage when persistence is disabled: the chart uses
 # it to populate the reconciler's storage_capacity budget so brr rejects

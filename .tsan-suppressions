@@ -60,9 +60,8 @@ race:ossl_ht_get
 #
 # Anchored on the frees of crossbeam-epoch's own node and participant types,
 # NOT on Global::collect. Deferred destructors of user values also run inside
-# Global::collect, and brr has one: moka's block cache
-# (brr-sstdb/src/sst_cache.rs) retires cached blocks, whose buffers can be
-# brr's unsafe AlignedBuf, through crossbeam-epoch. Those destructors run as
+# Global::collect, and a dependency that retires brr-owned buffers through
+# crossbeam-epoch would run brr code there. Those destructors run as
 # siblings of these frames, never beneath them, so they stay visible: a
 # planted race in a deferred destructor is reported 5/5 with these entries
 # (and was hidden 5/5 by a Global::collect pattern).

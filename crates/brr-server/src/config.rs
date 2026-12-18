@@ -613,11 +613,10 @@ struct StorageToml {
     #[serde(default = "default_use_bloom_filters")]
     use_bloom_filters: bool,
 
-    /// Probe the bloom filter before the in-memory block sources (block
-    /// cache, resident mmap) instead of only before the disk read.
-    /// Defaults to false (probe only guards the disk read). When true, a
-    /// bloom negative skips the block-cache lookup and the residency-probe
-    /// syscall entirely, at the cost of one probe on every lookup — a win
+    /// Probe the bloom filter before the resident mmap check instead of only
+    /// before the disk read. Defaults to false (probe only guards the disk
+    /// read). When true, a bloom negative skips the residency-probe syscall
+    /// entirely, at the cost of one probe on every lookup — a win
     /// for keyspaces where a meaningful share of lookups are for absent
     /// keys. No effect when `use_bloom_filters` is false.
     #[serde(default)]
@@ -812,10 +811,6 @@ impl From<StorageToml> for brr_storage::StorageConfig {
             verify_checksums: t.verify_checksums,
             use_bloom_filters: t.use_bloom_filters,
             bloom_filters_first: t.bloom_filters_first,
-            // Deliberately not exposed in the TOML config while experimental.
-            // Enable via BRR_BLOCK_CACHE=1 env var (see startup.rs).
-            experimental_block_cache: false,
-            block_cache_size: None,
             storage_capacity: t.storage_capacity,
             max_user_key_size: t.max_user_key_size,
             max_value_size: t.max_value_size,

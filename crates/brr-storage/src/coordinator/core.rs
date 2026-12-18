@@ -318,30 +318,9 @@ enum CoordinatorLifecycle {
     Starting,
     Running {
         shutdown_tx: watch::Sender<bool>,
-        tasks: Vec<BackgroundTask>,
+        tasks: Vec<tokio::task::JoinHandle<()>>,
     },
     Stopped,
-}
-
-struct BackgroundTask {
-    handle: tokio::task::JoinHandle<()>,
-    shutdown_aware: bool,
-}
-
-impl BackgroundTask {
-    fn shutdown_aware(handle: tokio::task::JoinHandle<()>) -> Self {
-        Self {
-            handle,
-            shutdown_aware: true,
-        }
-    }
-
-    fn abort_only(handle: tokio::task::JoinHandle<()>) -> Self {
-        Self {
-            handle,
-            shutdown_aware: false,
-        }
-    }
 }
 
 /// Coordinator's handle to a single registered data-plane worker.
@@ -486,9 +465,6 @@ pub struct Coordinator {
     /// Next stable keyspace identifier to assign.
     next_keyspace_identifier: std::sync::atomic::AtomicU32,
 
-    /// Shared block cache, created when `experimental_block_cache` is enabled.
-    sst_cache: Option<brr_sstdb::SstCache>,
-
     /// Reference instant captured at coordinator construction, used as the
     /// origin for `last_up_to_date_at_ns`. Monotonic; not affected by
     /// wall-clock adjustments.
@@ -598,16 +574,6 @@ impl Coordinator {
             n => n,
         };
 
-        let sst_cache = if config.experimental_block_cache {
-            let budget = config.block_cache_size.unwrap_or_else(|| {
-                resolve_default_cache_budget().unwrap_or(1_073_741_824) // 1 GiB fallback
-            });
-            info!(budget_bytes = budget, "Creating shared block cache");
-            Some(brr_sstdb::SstCache::new(budget))
-        } else {
-            None
-        };
-
         Self {
             config,
             reconciler_config,
@@ -632,7 +598,6 @@ impl Coordinator {
             next_keyspace_identifier: std::sync::atomic::AtomicU32::new(1),
             expected_access_workers: std::sync::atomic::AtomicUsize::new(0),
             access_halted: std::sync::atomic::AtomicBool::new(false),
-            sst_cache,
             process_start: Instant::now(),
             last_up_to_date_at_ns: std::sync::atomic::AtomicU64::new(0),
             last_progressed_at_ns: std::sync::atomic::AtomicU64::new(0),
@@ -641,27 +606,6 @@ impl Coordinator {
             held_back: std::sync::Mutex::new(HashMap::new()),
             listed_manifests: std::sync::Mutex::new(HashMap::new()),
         }
-    }
-
-    /// Spawn the block cache background core on the given runtime.
-    ///
-    /// Call this when using the in-place path (no `start()`) so that cache
-    /// inserts are drained on a deprioritized runtime rather than competing
-    /// with data-plane threads. No-op if the block cache is disabled.
-    pub fn spawn_cache_background(
-        &self,
-        rt: &tokio::runtime::Handle,
-    ) -> Option<tokio::task::JoinHandle<()>> {
-        self.sst_cache
-            .as_ref()
-            .map(|cache| cache.spawn_background_core(rt))
-    }
-
-    /// Block cache handle, for tests and benchmarks that assert cache
-    /// behavior (e.g. waiting until warm keys are served as cache hits).
-    #[cfg(any(test, feature = "test-utils"))]
-    pub fn sst_cache(&self) -> Option<&brr_sstdb::SstCache> {
-        self.sst_cache.as_ref()
     }
 
     /// Set the number of data-plane access workers expected to register.
@@ -970,19 +914,13 @@ impl Coordinator {
 
         let mut tasks = Vec::new();
 
-        // Spawn the block cache background core on the control-plane runtime
-        // so it never competes with data-plane threads.
-        if let Some(ref cache) = self.sst_cache {
-            tasks.push(BackgroundTask::abort_only(cache.spawn_background_core(rt)));
-        }
-
         // Task 1: Manifest poller (on control-plane runtime)
         let manifest_path = self.config.manifest_path.clone();
         let poll_interval = self.config.poll_interval_secs;
         let poller_shutdown = shutdown_rx.clone();
         let poller_object_store = self.object_store.clone();
         let poller_coordinator = Arc::clone(self);
-        tasks.push(BackgroundTask::shutdown_aware(rt.spawn(async move {
+        tasks.push(rt.spawn(async move {
             run_manifest_poller(
                 poller_coordinator,
                 manifest_path,
@@ -992,22 +930,22 @@ impl Coordinator {
                 poller_object_store,
             )
             .await;
-        })));
+        }));
 
         // Task 2: Execution loop (on control-plane runtime)
         let stats_shutdown = shutdown_rx.clone();
         let coordinator = Arc::clone(self);
-        tasks.push(BackgroundTask::shutdown_aware(rt.spawn(async move {
+        tasks.push(rt.spawn(async move {
             run_execution_loop(coordinator, manifest_rx, shutdown_rx, initial_fetch_failed).await;
-        })));
+        }));
 
         // Task 3: Metrics sampler (on control-plane runtime). The coordinator
         // owns the cadence for its own sampled gauges so no external caller has
         // to remember to poll `record_stats` to keep them fresh.
         let stats_coordinator = Arc::clone(self);
-        tasks.push(BackgroundTask::shutdown_aware(rt.spawn(async move {
+        tasks.push(rt.spawn(async move {
             run_stats_loop(stats_coordinator, stats_shutdown).await;
-        })));
+        }));
 
         // Transition Starting → Running, but only if stop() hasn't been called
         // while we were doing async work with the lock released. If stop() raced
@@ -1023,7 +961,7 @@ impl Coordinator {
                     drop(state);
                     let _ = shutdown_tx.send(true);
                     for task in tasks {
-                        task.handle.abort();
+                        task.abort();
                     }
                     return Ok(());
                 }
@@ -1055,7 +993,7 @@ impl Coordinator {
         self.cancel_all_warms();
 
         for task in tasks {
-            task.handle.abort();
+            task.abort();
         }
     }
 
@@ -1078,14 +1016,7 @@ impl Coordinator {
         // unreachable.
         self.await_warms_or_abort(Duration::from_secs(2)).await;
 
-        for task in tasks {
-            let mut handle = task.handle;
-            if !task.shutdown_aware {
-                handle.abort();
-                let _ = handle.await;
-                continue;
-            }
-
+        for mut handle in tasks {
             tokio::select! {
                 result = &mut handle => {
                     if let Err(err) = result {
@@ -1103,7 +1034,9 @@ impl Coordinator {
         }
     }
 
-    fn take_running_tasks(&self) -> Option<(watch::Sender<bool>, Vec<BackgroundTask>)> {
+    fn take_running_tasks(
+        &self,
+    ) -> Option<(watch::Sender<bool>, Vec<tokio::task::JoinHandle<()>>)> {
         let prev = std::mem::replace(
             &mut *self.lifecycle.lock().unwrap(),
             CoordinatorLifecycle::Stopped,
@@ -1685,9 +1618,6 @@ impl Coordinator {
             self.config.max_user_key_size,
             self.config.max_value_size,
         ));
-        if let Some(ref cache) = self.sst_cache {
-            ns_store.set_sst_cache(cache.clone());
-        }
         let store = Arc::new(ns_store);
         self.add_store(keyspace, store.clone());
         Ok(store)
@@ -3455,25 +3385,6 @@ fn splitmix64(state: &mut u64) -> u64 {
     z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
     z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
     z ^ (z >> 31)
-}
-
-/// Auto-size the block cache budget from the cgroup memory limit (50%).
-///
-/// Returns `None` if no cgroup memory limit is detected.
-fn resolve_default_cache_budget() -> Option<u64> {
-    use crate::cgroup::read_cgroup_value;
-    use std::path::Path;
-
-    // Try cgroup v2 first, then v1.
-    let limit: u64 = read_cgroup_value(Path::new("/sys/fs/cgroup/memory.max"))
-        .or_else(|| read_cgroup_value(Path::new("/sys/fs/cgroup/memory/memory.limit_in_bytes")))?;
-
-    // Ignore unreasonably large limits (indicates no real cap).
-    if limit > 1 << 62 {
-        return None;
-    }
-
-    Some(limit / 2)
 }
 
 #[cfg(test)]

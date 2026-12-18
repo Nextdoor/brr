@@ -61,12 +61,9 @@ pub struct SnapshotOpenOptions {
     /// When false, snapshots open without filter blocks (zero bloom memory)
     /// and absent-key lookups pay a data-block read.
     pub use_bloom_filters: bool,
-    /// Probe the bloom filter before the in-memory block sources (block
-    /// cache, resident mmap) instead of only before the disk read. No effect
-    /// when `use_bloom_filters` is false.
+    /// Probe the bloom filter before the resident mmap check instead of only
+    /// before the disk read. No effect when `use_bloom_filters` is false.
     pub bloom_filters_first: bool,
-    /// Shared block cache (when the experimental block cache is enabled).
-    pub sst_cache: Option<brr_sstdb::SstCache>,
     /// Per-entry key/value size caps enforced on every data-block read.
     pub size_limits: brr_sstdb::EntrySizeLimits,
 }

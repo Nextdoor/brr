@@ -37,9 +37,7 @@ fn store_with_metas(metas: Vec<SstFileMeta>) -> ReadOnlySstStore {
         mmap_reclaimer: None,
         use_bloom_filters: true,
         bloom_filters_first: false,
-        sst_cache: None,
         size_limits: brr_sstfile::EntrySizeLimits::default(),
-        _reservation: None,
     }
 }
 

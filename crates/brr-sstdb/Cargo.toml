@@ -10,9 +10,6 @@ description = "Multi-file SST storage layer over complete snapshots (experimenta
 brr-sstfile = { path = "../brr-sstfile" }
 bytes.workspace = true
 compio.workspace = true
-tokio = { version = "1", features = ["sync", "time", "macros", "rt"] }
-moka.workspace = true
-flume.workspace = true
 tracing.workspace = true
 
 [dev-dependencies]

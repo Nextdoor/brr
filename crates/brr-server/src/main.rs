@@ -119,8 +119,7 @@ async fn async_main(
 ) -> Result<()> {
     if args.get(1).is_some_and(|a| a == "serve-in-place") {
         let setup =
-            brr_server::startup::setup_in_place_on_runtime(&args[2..], threading, &control_handle)
-                .await?;
+            brr_server::startup::setup_in_place_with_threading(&args[2..], threading).await?;
         return brr_server::startup::serve(setup).await;
     }
 

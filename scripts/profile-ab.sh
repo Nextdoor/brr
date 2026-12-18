@@ -14,7 +14,7 @@
 # Everything is configured through BRR_PROFILE_* environment variables. The
 # load knobs are shared with scripts/profile-brr.sh (KEYS, CONNECTIONS,
 # PIPELINE, TEST_TIME, WARMUP, PORT, *_CORES) and brr's own read-path toggles
-# (BRR_DIRECT_IO / BRR_ENABLE_MMAP / BRR_BLOCK_CACHE) pass straight through to
+# (BRR_DIRECT_IO / BRR_ENABLE_MMAP / BRR_SKIP_CHECKSUMS) pass straight through to
 # both server processes.
 #
 # A/B-specific vars:
@@ -95,7 +95,6 @@ KEYS="${BRR_PROFILE_KEYS:-100000}"
 # reports the values actually used.
 export BRR_DIRECT_IO="${BRR_DIRECT_IO:-0}"
 export BRR_ENABLE_MMAP="${BRR_ENABLE_MMAP:-1}"
-export BRR_BLOCK_CACHE="${BRR_BLOCK_CACHE:-0}"
 export BRR_SKIP_CHECKSUMS="${BRR_SKIP_CHECKSUMS:-1}"
 
 mkdir -p "$OUTPUT_DIR"
@@ -258,7 +257,7 @@ SUMMARY="$OUTPUT_DIR/summary.txt"
     echo "════════════════════════════════════════════════════════════════════"
     echo
     echo "Load: keys=$KEYS connections=${BRR_PROFILE_CONNECTIONS:-128} pipeline=${BRR_PROFILE_PIPELINE:-10} test-time=${BRR_PROFILE_TEST_TIME:-20}s"
-    echo "Toggles: DIRECT_IO=$BRR_DIRECT_IO MMAP=$BRR_ENABLE_MMAP BLOCK_CACHE=$BRR_BLOCK_CACHE SKIP_CHECKSUMS=$BRR_SKIP_CHECKSUMS"
+    echo "Toggles: DIRECT_IO=$BRR_DIRECT_IO MMAP=$BRR_ENABLE_MMAP SKIP_CHECKSUMS=$BRR_SKIP_CHECKSUMS"
     echo
     printf '%-16s %16s %16s %12s\n' "Metric" "base" "head" "delta"
     printf '%-16s %16s %16s %12s\n' "----------------" "----------------" "----------------" "------------"

@@ -1,17 +1,17 @@
 //! Micro-benchmark: bloom probe cost vs the resident (page-cache) SST read.
 //!
-//! Today the read path only probes the bloom filter after the in-memory
-//! sources (block cache, resident mmap) miss, so a resident lookup pays the
-//! cachestat(2) residency probe + block search even for keys the bloom could
-//! have rejected. Moving the bloom before the in-memory check would add a
-//! probe to every resident hit and save the whole resident read on bloom
+//! By default the read path only probes the bloom filter after the resident
+//! mmap check misses, so a resident lookup pays the cachestat(2) residency
+//! probe + block search even for keys the bloom could have rejected. Moving
+//! the bloom before the resident check (`bloom_filters_first`) adds a
+//! probe to every resident hit and saves the whole resident read on bloom
 //! negatives. This bench measures the pieces of that trade:
 //!
 //!   1. `bloom probe (present)` — cost added to every hit if bloom goes first
 //!   2. `bloom probe (absent)`  — cost paid before saving work on a negative
 //!   3. `cachestat probe`       — the residency syscall a negative would skip
 //!   4. `resident lookup`       — residency probe + borrow + checksum +
-//!      decompress + parse + in-block search (the current in-memory hit path)
+//!      decompress + parse + in-block search (the resident hit path)
 //!   5. `store.get() warm`      — end-to-end resident GET for context
 //!
 //! Values are per-op means over 256-op batches (percentiles are of batch
@@ -388,7 +388,6 @@ async fn run_benchmarks(config: &CompressionConfig, path: &PathBuf) {
             true,
             true,
             true,
-            None,
             EntrySizeLimits::default(),
         )
         .await

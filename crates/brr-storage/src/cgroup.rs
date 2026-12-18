@@ -15,8 +15,7 @@ pub(crate) fn read_cgroup_value<T: std::str::FromStr>(path: &Path) -> Option<T> 
 /// The container's memory limit in bytes, or `None` when uncapped.
 ///
 /// Tries cgroup v2 (`memory.max`) then v1 (`memory.limit_in_bytes`). An
-/// implausibly large value means "no real cap" and reads as `None`, matching how
-/// the block-cache autosizer interprets it.
+/// implausibly large value means "no real cap" and reads as `None`.
 pub(crate) fn memory_limit_bytes() -> Option<u64> {
     let limit: u64 = read_cgroup_value(Path::new("/sys/fs/cgroup/memory.max"))
         .or_else(|| read_cgroup_value(Path::new("/sys/fs/cgroup/memory/memory.limit_in_bytes")))?;

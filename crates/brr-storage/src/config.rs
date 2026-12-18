@@ -218,30 +218,18 @@ pub struct StorageConfig {
     /// absent-key-heavy workloads (e.g. `EXISTS` probing) should keep it on.
     pub use_bloom_filters: bool,
 
-    /// Probe the bloom filter before the in-memory block sources (block
-    /// cache, resident mmap) instead of only before the disk read.
+    /// Probe the bloom filter before the resident mmap check instead of only
+    /// before the disk read.
     ///
     /// A bloom negative is definitive, so probing first lets absent-key
-    /// lookups skip the block-cache lookup and the residency-probe syscall
-    /// entirely (benchmarked warm absent-key GETs drop ~5-9x), at the cost
-    /// of one probe (~14-17% on warm present-key GETs). Wins for keyspaces
+    /// lookups skip the residency-probe syscall entirely (benchmarked warm
+    /// absent-key GETs drop ~5-9x), at the cost of one probe (~14-17% on
+    /// warm present-key GETs). Wins for keyspaces
     /// where a meaningful share of lookups are for absent keys (break-even
     /// near a 15-20% absent-key rate; see docs/specs/sstdb.md).
     /// Defaults to false (probe only before the disk read). No effect when
     /// `use_bloom_filters` is false.
     pub bloom_filters_first: bool,
-
-    /// Enable the experimental userspace block cache.
-    ///
-    /// When true, a shared moka-backed compressed block cache is created.
-    /// Cache hits avoid I/O, checksumming, and the residency-probe syscall.
-    /// When disabled (default), the existing mmap residency-probe path is used
-    /// unchanged.
-    pub experimental_block_cache: bool,
-
-    /// Override the block cache size. Defaults to 50% of the cgroup memory
-    /// limit when `experimental_block_cache` is enabled and this is `None`.
-    pub block_cache_size: Option<u64>,
 
     /// Storage budget for `data_dir` in bytes.
     ///
@@ -311,8 +299,6 @@ impl Default for StorageConfig {
             verify_checksums: true,
             use_bloom_filters: true,
             bloom_filters_first: false,
-            experimental_block_cache: false,
-            block_cache_size: None,
             storage_capacity: None,
             max_user_key_size: brr_sstdb::EntrySizeLimits::DEFAULT_USER_KEY_SIZE,
             max_value_size: brr_sstdb::EntrySizeLimits::DEFAULT_VALUE_SIZE,

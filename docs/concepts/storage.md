@@ -18,9 +18,9 @@ Approximate latency profile:
 - **Hot data** (in page cache, mmap fast path): ~750ns via mmap + cachestat/mincore + memcpy
 - **Hot data** (in page cache, `enable_mmap = false`, buffered + io_uring): ~10μs — io_uring batch reaping, no disk
 - **Cold data** (on NVMe): ~50-100μs — io_uring batch reaping (~10μs) plus NVMe device latency (~50μs), without blocking other requests
-- **No user-space block cache by default** — an [experimental compressed block cache](https://github.com/Nextdoor/brr/blob/main/docs/specs/block-cache.md) is available as an opt-in
+- **No user-space block cache** — the kernel page cache is the only data-block cache
 
-When `[storage].direct_io = true` is set (or `BRR_DIRECT_IO=1` for `serve-in-place` benchmarks), both mmap and page cache are bypassed entirely, forcing file reads through io_uring with direct I/O (experimental block-cache hits can still avoid I/O).
+When `[storage].direct_io = true` is set (or `BRR_DIRECT_IO=1` for `serve-in-place` benchmarks), both mmap and page cache are bypassed entirely, forcing file reads through io_uring with direct I/O.
 
 ## Key storage
 

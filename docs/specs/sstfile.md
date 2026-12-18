@@ -340,7 +340,7 @@ The hot-path reader (`UringBlockReader`) is what carries the O_DIRECT, alignment
 - Alignment is detected at open time from the device's logical block size (via sysfs), falling back to 512 bytes.
 - Aligned read buffers use an `AlignedBuf` wrapper that allocates via `std::alloc::alloc` with the exact O_DIRECT alignment `Layout` and deallocates with the matching layout in `Drop`. Since `tikv_jemallocator` is the global allocator, this routes through jemalloc's thread-cache (tcache), enabling fast recycling of similarly-sized aligned buffers on the hot read path. `AlignedBuf` implements compio's buffer traits — `IoBuf` (`as_init` exposes the filled prefix), `IoBufMut` (`as_uninit` exposes the full aligned capacity the kernel reads into), and `SetLen` (`set_len` commits the bytes the read filled) — so it can be passed directly to io_uring reads, which return it alongside the result via `BufResult`.
 - Each reader is `!Send` -- bound to the compio thread that created it.
-- A globally unique `file_id` is assigned per reader for use as a block cache key.
+- A globally unique `file_id` is assigned per reader for diagnostics.
 
 ---
 

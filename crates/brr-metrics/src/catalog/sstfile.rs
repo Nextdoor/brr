@@ -144,7 +144,7 @@ pub(crate) fn describe() {
     );
     describe_family(
         "sst.block.fetch_seconds",
-        "io_uring fetch latency for SST block cache misses (result=miss).",
+        "io_uring fetch latency for SST block page-cache misses (result=miss).",
     );
     describe_family(
         "sst.block.size_bytes",

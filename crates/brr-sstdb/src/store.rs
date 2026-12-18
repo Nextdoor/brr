@@ -8,7 +8,6 @@ use brr_sstfile::{
 };
 
 use crate::index::SharedIndex;
-use crate::sst_cache::{Reservation, SstCache};
 
 /// Breakdown of memory consumed by a `ReadOnlySstStore`.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -88,23 +87,19 @@ pub struct ReadOnlySstStore {
     pub(crate) mmap_reclaimer: Option<brr_sstfile::MmapReclaimer>,
     /// When false, filter blocks are never loaded at open and any loaded
     /// bloom filter is ignored on the read path: absent keys whose block is
-    /// neither cached nor resident pay a data-block read.
+    /// not resident pay a data-block read.
     pub(crate) use_bloom_filters: bool,
-    /// When true, point lookups probe the bloom filter before the in-memory
-    /// sources (block cache, resident mmap) instead of only before the disk
-    /// read. A bloom negative then skips the block-cache lookup and the
-    /// residency-probe syscall entirely, at the cost of one probe on every
-    /// hit. Defaults to false (probe only before the disk read); set via
+    /// When true, point lookups probe the bloom filter before the resident
+    /// mmap check instead of only before the disk read. A bloom negative then
+    /// skips the residency-probe syscall entirely, at the cost of one probe
+    /// on every hit. Defaults to false (probe only before the disk read); set via
     /// [`Self::set_bloom_filters_first`]. No effect when `use_bloom_filters`
     /// is false.
     pub(crate) bloom_filters_first: bool,
-    pub(crate) sst_cache: Option<SstCache>,
     /// Per-entry caps enforced on every data-block read. Oversize keys or
     /// values trigger `Error::KeyTooLarge` / `Error::ValueTooLarge`, treated
     /// as corruption by the caller.
     pub(crate) size_limits: EntrySizeLimits,
-    /// Held to release overhead when this store is dropped.
-    _reservation: Option<Reservation>,
 }
 
 impl ReadOnlySstStore {
@@ -126,7 +121,6 @@ impl ReadOnlySstStore {
         verify_checksums: bool,
         enable_mmap: bool,
         use_bloom_filters: bool,
-        sst_cache: Option<SstCache>,
         size_limits: EntrySizeLimits,
     ) -> brr_sstfile::Result<Self> {
         let mmap_reclaimer = if enable_mmap && !direct_io {
@@ -135,16 +129,6 @@ impl ReadOnlySstStore {
             None
         };
         let (index, metas) = open_files(paths, use_bloom_filters).await?;
-
-        // Reserve fixed overhead from the memory budget if a cache is present.
-        let reservation = if let Some(ref cache) = sst_cache {
-            let overhead = compute_overhead(&index, &metas);
-            Some(cache.try_reserve(overhead).map_err(|e| {
-                brr_sstfile::Error::Format(format!("block cache budget exceeded: {e}"))
-            })?)
-        } else {
-            None
-        };
 
         Ok(Self {
             index,
@@ -155,13 +139,11 @@ impl ReadOnlySstStore {
             mmap_reclaimer,
             use_bloom_filters,
             bloom_filters_first: false,
-            sst_cache,
             size_limits,
-            _reservation: reservation,
         })
     }
 
-    /// Probe bloom filters before the in-memory block sources instead of only
+    /// Probe bloom filters before the resident mmap check instead of only
     /// before the disk read. Called by the owning layer after `open`, before
     /// the store is shared.
     pub fn set_bloom_filters_first(&mut self, bloom_filters_first: bool) {
@@ -183,7 +165,6 @@ impl ReadOnlySstStore {
             verify_checksums,
             false,
             true,
-            None,
             EntrySizeLimits::default(),
         )
         .await?;
@@ -239,11 +220,6 @@ fn dict_bytes(metas: &[SstFileMeta]) -> usize {
         .filter_map(|m| m.prepared_dict.as_ref())
         .map(PreparedDict::raw_len)
         .sum()
-}
-
-/// Compute total fixed overhead for the memory budget reservation.
-fn compute_overhead(index: &SharedIndex, metas: &[SstFileMeta]) -> u64 {
-    index.heap_size() as u64 + (bloom_bytes(metas) + dict_bytes(metas)) as u64
 }
 
 /// Open SST files, build the index, extract metas, drop readers.

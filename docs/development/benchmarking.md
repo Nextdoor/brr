@@ -40,8 +40,8 @@ on dedicated i8g.2xlarge nodes, using the settings listed under
 - **Page cache:** the ~13 GB dataset fits in the kernel page cache, so brr
   serves every GET from memory. Its latency tracks Valkey's within 0.06 ms
   through p99.9.
-- **`O_DIRECT`:** every GET bypasses the page cache and reads from NVMe (the
-  userspace block cache is off). At 311K ops/s brr saturates the node's NVMe
+- **`O_DIRECT`:** every GET bypasses the page cache and reads from NVMe (brr
+  has no userspace block cache). At 311K ops/s brr saturates the node's NVMe
   throughput: AWS rates the i8g.2xlarge local SSD at roughly 300K random-read
   IOPS, and with block-aligned SSTs each GET costs about one device read. The
   drive is the bottleneck, not brr's CPU or network path. Latency rises to
@@ -53,7 +53,7 @@ on dedicated i8g.2xlarge nodes, using the settings listed under
 - **Servers:** brr and Valkey each on a dedicated **i8g.2xlarge** (8 vCPU
   Graviton4, 64 GiB RAM, local NVMe), pinned to 6 vCPU / 48 GiB with
   Guaranteed QoS.
-- **brr:** `BRR_BLOCK_CACHE=0`, checksums skipped, CPU pinning on. The two
+- **brr:** checksums skipped, CPU pinning on. The two
   brr runs differ only in `storage.directIo` (`false` for page cache, `true`
   for `O_DIRECT`).
 - **Valkey:** 9.2.0, `--io-threads 5`, `--maxmemory 40gb`, persistence off.
@@ -250,12 +250,11 @@ This allows using memtier's `--key-prefix` option to match the exact key format.
 
 - For low-concurrency measurements, keep the load generator thread count low so
   the client does not dominate the result.
-- The experimental userspace block cache is off by default (`BRR_BLOCK_CACHE=1`
-  to enable; see [block-cache spec](https://github.com/Nextdoor/brr/blob/main/docs/specs/block-cache.md)). With it off,
-  page-cache-resident blocks are served through the mmap fast path (on by
-  default) and the rest go through io_uring; with `enable_mmap = false` (or
-  `BRR_ENABLE_MMAP=0`), all reads go through io_uring to disk (or the kernel
-  page cache when `O_DIRECT` is off). Benchmarks should state which cache layers were active — a warm
+- brr has no userspace block cache. Page-cache-resident blocks are served
+  through the mmap fast path (on by default) and the rest go through io_uring;
+  with `enable_mmap = false` (or `BRR_ENABLE_MMAP=0`), all reads go through
+  io_uring to disk (or the kernel page cache when `O_DIRECT` is off).
+  Benchmarks should state whether the page cache was in play — a warm page
   cache turns a disk benchmark into a memory benchmark without changing any
   reported flag.
 

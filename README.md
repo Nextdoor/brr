@@ -17,7 +17,7 @@ BRR serves large amounts of data computed offline in batch processes with Valkey
 - **Batch updates only**: Data ingested via SST files from offline processes
 - **High performance, high throughput**: Valkey-level latency when data is in memory (p99.9 0.75 ms vs 0.69 ms at equal load); 310K+ QPS straight from NVMe, limited by the drive
 - **Cost efficient**: Serve datasets 100x larger than RAM from NVMe at a fraction of ElastiCache pricing
-- **Zero-downtime updates**: Atomic snapshot cutover with shared block cache
+- **Zero-downtime updates**: Atomic snapshot cutover
 - **Valkey-compatible**: Works with existing Valkey cluster clients
 
 ### Benchmark Highlights
@@ -34,13 +34,13 @@ brr and Valkey 9.2 benchmarked side by side, each on a dedicated **i8g.2xlarge**
 
 ![GET latency by percentile for Valkey, brr with page cache, and brr with O_DIRECT](docs/public/benchmarks/2026-11/get-latency-percentiles.svg)
 
-When the data fits in memory, brr's latency tracks Valkey's within 0.06 ms through p99.9. With `O_DIRECT` and the block cache off, every GET is a random read from NVMe, and brr saturates the node's NVMe throughput: the drive, not brr, sets the ceiling.
+When the data fits in memory, brr's latency tracks Valkey's within 0.06 ms through p99.9. With `O_DIRECT`, every GET is a random read from NVMe, and brr saturates the node's NVMe throughput: the drive, not brr, sets the ceiling.
 
 <details>
 <summary>Methodology</summary>
 
 - **Servers**: brr and Valkey on separate i8g.2xlarge nodes, each pinned to 6 vCPU / 48 GiB (Guaranteed QoS)
-- **brr**: userspace block cache off (`BRR_BLOCK_CACHE=0`); the two runs differ only in `storage.directIo`
+- **brr**: the two runs differ only in `storage.directIo`
 - **Valkey**: 9.2.0, `--io-threads 5`, persistence off
 - **Dataset**: 12.5M keys, 1 KiB `ycsb-compressible` values, block-aligned SSTs
 - **Client**: `memtier_benchmark` on a separate c8g pod in the same AZ; 8 threads × 4 connections, pipeline 10, 30 s, `--key-pattern=R:R --ratio=0:1`
@@ -58,7 +58,7 @@ Deployed with the [benchmark chart](charts/benchmark/). See [Benchmarking](docs/
 | BRR on i8g.2xlarge (1yr RI) | ~$320 | Same performance, reserved pricing |
 | BRR on i8g.2xlarge (3yr RI) | ~$200 | Best price-performance |
 
-BRR's key cost advantage: it doesn't require data to fit in RAM. With every read forced to NVMe (`O_DIRECT`, no block cache), a single i8g.2xlarge still serves 310K QPS at ~1.5 ms p99, so the dataset can grow well past RAM, while ElastiCache would need multiple nodes or a much larger instance to hold the same data in memory.
+BRR's key cost advantage: it doesn't require data to fit in RAM. With every read forced to NVMe (`O_DIRECT`), a single i8g.2xlarge still serves 310K QPS at ~1.5 ms p99, so the dataset can grow well past RAM, while ElastiCache would need multiple nodes or a much larger instance to hold the same data in memory.
 
 ## Quick Start
 

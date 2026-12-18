@@ -234,7 +234,6 @@ fuzz_target!(|data: &[u8]| {
                 true,
                 false,
                 true,
-                None,
                 EntrySizeLimits::default(),
             )
             .await;
@@ -252,7 +251,6 @@ fuzz_target!(|data: &[u8]| {
                 true,
                 false,
                 true,
-                None,
                 EntrySizeLimits::default(),
             )
                 .await

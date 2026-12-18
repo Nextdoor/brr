@@ -180,7 +180,6 @@ fn bench_uring_reads() {
                             true,
                             false,
                             true,
-                            None,
                             EntrySizeLimits::default(),
                         )
                         .await

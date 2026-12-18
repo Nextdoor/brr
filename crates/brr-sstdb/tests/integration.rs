@@ -1,6 +1,6 @@
 //! Integration tests: read real RocksDB-generated SST files with our reader.
 
-use brr_sstdb::{EntrySizeLimits, ReadOnlySstStore, SstCache};
+use brr_sstdb::{EntrySizeLimits, ReadOnlySstStore};
 use bytes::Bytes;
 
 /// Create SST with partitioned index (matching brr-testgen options) and read with our reader.
@@ -657,12 +657,12 @@ fn test_store_multi_get_all_missing() {
     });
 }
 
-/// Second lookup for the same key exercises the block cache hit path.
+/// Repeated lookups against the same data block return the same values.
 #[test]
-fn test_cache_hit_path() {
+fn test_repeated_lookups_same_block() {
     brr_testutil::uring::start(async {
         let dir = tempfile::tempdir().unwrap();
-        let sst_path = dir.path().join("cache_hit.sst");
+        let sst_path = dir.path().join("repeat_lookup.sst");
 
         let mut opts = rocksdb::Options::default();
         let mut block_opts = rocksdb::BlockBasedOptions::default();
@@ -684,15 +684,14 @@ fn test_cache_hit_path() {
             .await
             .unwrap();
 
-        // First lookup — populates cache
         let result1 = store.get(b"0042").await.unwrap();
         assert_eq!(result1, Some(Bytes::from_static(b"v0042")));
 
-        // Second lookup — should hit cache
+        // Same key again
         let result2 = store.get(b"0042").await.unwrap();
         assert_eq!(result2, Some(Bytes::from_static(b"v0042")));
 
-        // Different key in the same data block — also a cache hit
+        // Different key in the same data block
         let result3 = store.get(b"0043").await.unwrap();
         assert_eq!(result3, Some(Bytes::from_static(b"v0043")));
     });
@@ -952,16 +951,9 @@ fn test_rejects_sst_with_tombstones() {
         builder.delete(b"b").unwrap();
         builder.finish().unwrap();
 
-        let result = ReadOnlySstStore::open(
-            &[sst],
-            false,
-            true,
-            false,
-            true,
-            None,
-            EntrySizeLimits::default(),
-        )
-        .await;
+        let result =
+            ReadOnlySstStore::open(&[sst], false, true, false, true, EntrySizeLimits::default())
+                .await;
         let err = match result {
             Err(e) => e,
             Ok(_) => panic!("snapshot SST with tombstones should be rejected"),
@@ -1339,165 +1331,6 @@ fn test_scan_many_small_files_with_limit() {
     });
 }
 
-/// Block cache: first read is a miss + insert, second read is a hit.
-#[test]
-fn test_block_cache_hit_after_miss() {
-    brr_testutil::uring::start(async {
-        let bg_handle = tokio::runtime::Handle::current();
-        let dir = tempfile::tempdir().unwrap();
-        let sst_path = generate_sst_with_entries(
-            dir.path(),
-            "cached.sst",
-            &[(b"alpha", b"one"), (b"beta", b"two"), (b"gamma", b"three")],
-        );
-
-        let cache = SstCache::new(64 * 1024 * 1024);
-        cache.spawn_background_core(&bg_handle);
-
-        let store = std::sync::Arc::new(
-            ReadOnlySstStore::open(
-                &[sst_path],
-                false,
-                true,
-                false,
-                true,
-                Some(cache.clone()),
-                EntrySizeLimits::default(),
-            )
-            .await
-            .unwrap(),
-        );
-        let sh = brr_sstdb::StoreHandle::open(store).await.unwrap();
-
-        // First read — cache miss, populates the cache.
-        assert_eq!(
-            sh.get(b"alpha").await.unwrap().as_deref(),
-            Some(b"one".as_slice())
-        );
-        assert_eq!(
-            sh.get(b"beta").await.unwrap().as_deref(),
-            Some(b"two".as_slice())
-        );
-
-        // Let the background core process inserts.
-        compio::time::sleep(std::time::Duration::from_millis(50)).await;
-
-        let (hits_before, _) = cache.stats();
-
-        // Second read — should be a cache hit.
-        assert_eq!(
-            sh.get(b"alpha").await.unwrap().as_deref(),
-            Some(b"one".as_slice())
-        );
-        assert_eq!(
-            sh.get(b"beta").await.unwrap().as_deref(),
-            Some(b"two".as_slice())
-        );
-
-        let (hits_after, _) = cache.stats();
-        assert!(
-            hits_after > hits_before,
-            "expected cache hits on second read"
-        );
-
-        // Negative lookup should still work.
-        assert_eq!(sh.get(b"nonexistent").await.unwrap(), None);
-    });
-}
-
-/// Block cache: multi-get and scan work correctly with the cache.
-#[test]
-fn test_block_cache_multi_get_and_scan() {
-    brr_testutil::uring::start(async {
-        let bg_handle = tokio::runtime::Handle::current();
-        let dir = tempfile::tempdir().unwrap();
-        let sst_path = generate_sst_with_entries(
-            dir.path(),
-            "cached_multi.sst",
-            &[(b"a", b"1"), (b"b", b"2"), (b"c", b"3"), (b"d", b"4")],
-        );
-
-        let cache = SstCache::new(64 * 1024 * 1024);
-        cache.spawn_background_core(&bg_handle);
-
-        let store = std::sync::Arc::new(
-            ReadOnlySstStore::open(
-                &[sst_path],
-                false,
-                true,
-                false,
-                true,
-                Some(cache.clone()),
-                EntrySizeLimits::default(),
-            )
-            .await
-            .unwrap(),
-        );
-        let sh = brr_sstdb::StoreHandle::open(store).await.unwrap();
-
-        // Multi-get
-        let keys: Vec<&[u8]> = vec![b"a", b"c", b"missing"];
-        let results = sh.multi_get(&keys).await.unwrap();
-        assert_eq!(results[0].as_deref(), Some(b"1".as_slice()));
-        assert_eq!(results[1].as_deref(), Some(b"3".as_slice()));
-        assert_eq!(results[2], None);
-
-        // Let background core process.
-        compio::time::sleep(std::time::Duration::from_millis(50)).await;
-
-        // Scan
-        let scan_results = sh.scan(b"b", b"d", 10).await.unwrap();
-        assert_eq!(scan_results.len(), 2);
-        assert_eq!(scan_results[0].0, b"b");
-        assert_eq!(scan_results[1].0, b"c");
-
-        // Verify cache has entries.
-        assert!(cache.weighted_size() > 0, "cache should contain blocks");
-    });
-}
-
-/// Block cache: reservation tracks memory overhead correctly.
-#[test]
-fn test_block_cache_reservation_on_store_open() {
-    brr_testutil::uring::start(async {
-        let bg_handle = tokio::runtime::Handle::current();
-        let dir = tempfile::tempdir().unwrap();
-        let sst_path =
-            generate_sst_with_entries(dir.path(), "reservation.sst", &[(b"key", b"val")]);
-
-        let cache = SstCache::new(64 * 1024 * 1024);
-        cache.spawn_background_core(&bg_handle);
-
-        assert_eq!(cache.committed_overhead(), 0);
-
-        let store = std::sync::Arc::new(
-            ReadOnlySstStore::open(
-                &[sst_path],
-                false,
-                true,
-                false,
-                true,
-                Some(cache.clone()),
-                EntrySizeLimits::default(),
-            )
-            .await
-            .unwrap(),
-        );
-
-        // Store should have reserved index/bloom overhead.
-        let overhead = cache.committed_overhead();
-        assert!(overhead > 0, "store should reserve some overhead");
-
-        // Drop the store — overhead should be released.
-        drop(store);
-        assert_eq!(
-            cache.committed_overhead(),
-            0,
-            "overhead should be released on drop"
-        );
-    });
-}
-
 // ---------------------------------------------------------------------------
 // Per-entry size limits — full read-path tests
 // ---------------------------------------------------------------------------
@@ -1513,7 +1346,7 @@ async fn open_with_limits(
     limits: EntrySizeLimits,
 ) -> brr_sstdb::StoreHandle {
     let store = std::sync::Arc::new(
-        ReadOnlySstStore::open(&[sst_path], false, true, false, true, None, limits)
+        ReadOnlySstStore::open(&[sst_path], false, true, false, true, limits)
             .await
             .unwrap(),
     );
@@ -1638,7 +1471,6 @@ fn test_bloom_filters_disabled_store_serves_with_zero_bloom_overhead() {
             true,
             false,
             true,
-            None,
             EntrySizeLimits::default(),
         )
         .await
@@ -1652,7 +1484,6 @@ fn test_bloom_filters_disabled_store_serves_with_zero_bloom_overhead() {
                 true,
                 false,
                 false,
-                None,
                 EntrySizeLimits::default(),
             )
             .await
@@ -1677,85 +1508,100 @@ fn test_bloom_filters_disabled_store_serves_with_zero_bloom_overhead() {
     });
 }
 
-/// With filters enabled, a cold absent-key lookup is answered by the bloom
-/// and never reads (or caches) the data block; with filters disabled the
-/// block is read and cached. The cache is the observable proxy for "did the
-/// read path consult the bloom".
+/// Overwrite the start of the SST's first data block in place (block-based
+/// tables lay data blocks out from offset 0), so any later
+/// read of that block fails checksum verification. Readers that are already
+/// open see the new bytes (the page cache is shared), which makes "did this
+/// lookup read the data block" observable as an error.
+fn corrupt_first_data_block(sst_path: &std::path::Path) {
+    use std::os::unix::fs::FileExt;
+    let file = std::fs::OpenOptions::new()
+        .write(true)
+        .open(sst_path)
+        .unwrap();
+    file.write_all_at(&[0xA5; 16], 0).unwrap();
+    file.sync_data().unwrap();
+}
+
+/// With filters enabled, an absent-key lookup is answered by the bloom and
+/// never reads the data block; with filters disabled the block is read. The
+/// block is corrupted after open, so a read surfaces as a checksum error.
 #[test]
-fn test_bloom_filters_disabled_absent_key_reads_and_caches_block() {
+fn test_bloom_filters_disabled_absent_key_reads_block() {
     brr_testutil::uring::start(async {
-        let bg_handle = tokio::runtime::Handle::current();
         let dir = tempfile::tempdir().unwrap();
         let entries: &[(&[u8], &[u8])] = &[(b"alpha", b"one"), (b"omega", b"last")];
 
-        for (use_blooms, expect_cached) in [(true, false), (false, true)] {
+        for use_blooms in [true, false] {
             let sst_path = generate_sst_with_entries(
                 dir.path(),
                 &format!("absent-key-bloom-{use_blooms}.sst"),
                 entries,
             );
-            let cache = SstCache::new(64 * 1024 * 1024);
-            cache.spawn_background_core(&bg_handle);
             let store = std::sync::Arc::new(
                 ReadOnlySstStore::open(
-                    &[sst_path],
+                    std::slice::from_ref(&sst_path),
                     false,
                     true,
                     false,
                     use_blooms,
-                    Some(cache.clone()),
                     EntrySizeLimits::default(),
                 )
                 .await
                 .unwrap(),
             );
             let sh = brr_sstdb::StoreHandle::open(store).await.unwrap();
+            corrupt_first_data_block(&sst_path);
 
-            // Absent key between the two present keys: resolves to a block,
-            // misses the cache, then either bloom-rejects or reads the block.
-            assert_eq!(sh.get(b"middle").await.unwrap(), None);
-            compio::time::sleep(std::time::Duration::from_millis(50)).await;
-
-            let (hits_before, _) = cache.stats();
-            assert_eq!(sh.get(b"middle").await.unwrap(), None);
-            let (hits_after, _) = cache.stats();
-            assert_eq!(
-                hits_after > hits_before,
-                expect_cached,
-                "use_bloom_filters={use_blooms}: absent-key read should{} have cached the block",
-                if expect_cached { "" } else { " not" }
-            );
+            // Absent key between the two present keys: resolves to the data
+            // block, then either bloom-rejects or reads the (corrupt) block.
+            let result = sh.get(b"middle").await;
+            if use_blooms {
+                assert_eq!(
+                    result.unwrap(),
+                    None,
+                    "bloom must reject the absent key without reading the block"
+                );
+            } else {
+                assert!(
+                    result.is_err(),
+                    "with blooms disabled the absent-key lookup must read the block; got {result:?}"
+                );
+            }
         }
     });
 }
 
-/// `bloom_filters_first = true` probes the bloom before the in-memory
-/// sources: an absent-key lookup returns without touching the block cache
-/// even when the block is already cached. The cache hit counter is the
-/// observable — under the default ordering the cached block is searched (a
-/// hit), under bloom-first the probe rejects before the cache lookup.
+/// `bloom_filters_first = true` probes the bloom before the resident mmap
+/// check: an absent-key lookup returns without touching the block even when
+/// it is page-cache resident. The resident block is corrupted after priming,
+/// so searching it surfaces as a checksum error: the default ordering searches
+/// the resident bytes (error), bloom-first rejects before the residency probe.
+///
+/// Needs a working residency probe (`cachestat` on the temp filesystem);
+/// skipped where it is unavailable, e.g. overlayfs.
 #[test]
-fn test_bloom_first_absent_key_skips_cached_block() {
+fn test_bloom_first_absent_key_skips_resident_block() {
     brr_testutil::uring::start(async {
-        let bg_handle = tokio::runtime::Handle::current();
         let dir = tempfile::tempdir().unwrap();
+        if !brr_sstfile::pagecache::probe_cachestat_in(dir.path()) {
+            eprintln!("skipping: cachestat residency probe unavailable on the temp filesystem");
+            return;
+        }
         let entries: &[(&[u8], &[u8])] = &[(b"alpha", b"one"), (b"omega", b"last")];
 
-        for (bloom_first, expect_cache_hit) in [(false, true), (true, false)] {
+        for bloom_first in [false, true] {
             let sst_path = generate_sst_with_entries(
                 dir.path(),
                 &format!("bloom-first-{bloom_first}.sst"),
                 entries,
             );
-            let cache = SstCache::new(64 * 1024 * 1024);
-            cache.spawn_background_core(&bg_handle);
             let mut store = ReadOnlySstStore::open(
-                &[sst_path],
+                std::slice::from_ref(&sst_path),
                 false,
                 true,
-                false,
                 true,
-                Some(cache.clone()),
+                true,
                 EntrySizeLimits::default(),
             )
             .await
@@ -1765,38 +1611,26 @@ fn test_bloom_first_absent_key_skips_cached_block() {
                 .await
                 .unwrap();
 
-            // Warm the block into the cache via a present key, then wait for
-            // the background insert core to pick it up.
+            // Prime: a present-key read pulls the block into the page cache.
             assert_eq!(
                 sh.get(b"alpha").await.unwrap().as_deref(),
                 Some(b"one".as_slice())
             );
-            compio::time::sleep(std::time::Duration::from_millis(50)).await;
+            corrupt_first_data_block(&sst_path);
 
-            // Absent key resolving to the cached block: default ordering
-            // searches the cached bytes (a cache hit), bloom-first rejects
-            // before the cache lookup.
-            let (hits_before, _) = cache.stats();
-            assert_eq!(sh.get(b"middle").await.unwrap(), None);
-            let (hits_after, _) = cache.stats();
-            assert_eq!(
-                hits_after > hits_before,
-                expect_cache_hit,
-                "bloom_filters_first={bloom_first}: absent-key lookup should{} have hit the cache",
-                if expect_cache_hit { "" } else { " not" }
-            );
-
-            // Present keys still hit the cache under either ordering.
-            let (hits_before, _) = cache.stats();
-            assert_eq!(
-                sh.get(b"alpha").await.unwrap().as_deref(),
-                Some(b"one".as_slice())
-            );
-            let (hits_after, _) = cache.stats();
-            assert!(
-                hits_after > hits_before,
-                "bloom_filters_first={bloom_first}: present-key lookup should hit the cache"
-            );
+            let result = sh.get(b"middle").await;
+            if bloom_first {
+                assert_eq!(
+                    result.unwrap(),
+                    None,
+                    "bloom-first must reject the absent key before the residency probe"
+                );
+            } else {
+                assert!(
+                    result.is_err(),
+                    "default ordering must search the resident block; got {result:?}"
+                );
+            }
         }
     });
 }
@@ -1825,7 +1659,6 @@ fn test_bloom_first_serves_correct_results() {
             true,
             false,
             true,
-            None,
             EntrySizeLimits::default(),
         )
         .await
@@ -1885,7 +1718,6 @@ fn test_mixed_bloom_and_no_bloom_snapshot() {
                 true,
                 false,
                 true,
-                None,
                 EntrySizeLimits::default(),
             )
             .await

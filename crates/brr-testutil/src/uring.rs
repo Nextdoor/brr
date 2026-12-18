@@ -6,8 +6,7 @@
 //!
 //! `start_compio()` mirrors the production compio data-plane: no tokio runtime
 //! is entered. `start()` is the compatibility helper for tests that still call
-//! into helpers with tokio dependencies (e.g. `TokioBlockReader::open`,
-//! `SstCache::spawn_background_core`).
+//! into helpers with tokio dependencies (e.g. `TokioBlockReader::open`).
 //!
 //! `spawn_catch_unwind()` wraps `compio::runtime::spawn` so a panic in the
 //! spawned task surfaces as `Err(payload)` on the returned future instead of

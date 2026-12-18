@@ -152,7 +152,6 @@ async fn test_snapshot_identifier_advances_on_publish() {
             enable_mmap: false,
             use_bloom_filters: true,
             bloom_filters_first: false,
-            sst_cache: None,
             size_limits: brr_sstdb::EntrySizeLimits::default(),
         },
     )
@@ -176,7 +175,6 @@ async fn test_snapshot_identifier_advances_on_publish() {
             enable_mmap: false,
             use_bloom_filters: true,
             bloom_filters_first: false,
-            sst_cache: None,
             size_limits: brr_sstdb::EntrySizeLimits::default(),
         },
     )

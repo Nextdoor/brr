@@ -14,15 +14,15 @@ pub trait BlockReader {
     ///
     /// Returns a `Bytes` handle so callers can sub-slice without copying.
     /// The returned `Bytes` must own its storage — it must not alias the
-    /// reader's mmap. Callers (the block cache in particular) hold it for
-    /// an unbounded lifetime; borrowed mmap access goes through
+    /// reader's mmap. Callers may hold it for an unbounded lifetime;
+    /// borrowed mmap access goes through
     /// [`resident_slice`](Self::resident_slice) instead.
     fn read_exact_at(&self, offset: u64, len: usize) -> impl Future<Output = io::Result<Bytes>>;
 
     /// File size in bytes.
     fn file_size(&self) -> u64;
 
-    /// A unique ID for this file (used as cache key).
+    /// A process-unique ID for this file (used in diagnostics).
     fn file_id(&self) -> u64;
 
     /// If the block at `[offset, offset + len)` is resident in the page cache

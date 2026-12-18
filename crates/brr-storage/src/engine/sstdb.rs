@@ -132,7 +132,6 @@ pub(crate) async fn open_sstdb_snapshot(
         options.verify_checksums,
         options.enable_mmap,
         options.use_bloom_filters,
-        options.sst_cache.clone(),
         options.size_limits,
     )
     .await
