@@ -2888,6 +2888,45 @@ fn test_uring_text_replies_follow_protocol() {
 }
 
 #[test]
+fn test_uring_hello_reports_a_stable_client_id_per_connection() {
+    brr_testutil::uring::start(async {
+        let (state, _tmp) = make_state_with_data().await;
+        let state = Arc::new(state);
+
+        // Two HELLOs on one connection, then one on a second connection.
+        let mut ids = Vec::new();
+        for hellos in [2, 1] {
+            let (mut client, server) = spawn_uring_handler(Arc::clone(&state)).await;
+            let request = "*2\r\n$5\r\nHELLO\r\n$1\r\n3\r\n".repeat(hellos);
+            let BufResult(result, _) = client.write_all(request.into_bytes()).await;
+            result.unwrap();
+            client.shutdown().await.unwrap();
+            let data = uring_read_to_eof(&mut client, Duration::from_secs(2)).await;
+            let replies = parse_replies(&data);
+            assert_eq!(replies.len(), hellos);
+            ids.push(
+                replies
+                    .iter()
+                    .map(|hello| as_int(map_get(hello, "id")))
+                    .collect::<Vec<_>>(),
+            );
+            server.await.unwrap();
+        }
+
+        // Valkey's client ID is fixed for a connection and unique across them.
+        assert_eq!(ids[0][0], ids[0][1], "one connection keeps its ID: {ids:?}");
+        assert_ne!(
+            ids[0][0], ids[1][0],
+            "connections get distinct IDs: {ids:?}"
+        );
+        assert!(
+            ids.iter().flatten().all(|&id| id > 0),
+            "IDs start at 1: {ids:?}"
+        );
+    });
+}
+
+#[test]
 fn test_uring_hello_unsupported_version_replies_noproto() {
     brr_testutil::uring::start(async {
         let (state, _tmp) = make_state_with_data().await;
@@ -3674,8 +3713,8 @@ fn test_uring_hello_protocol_switch_mid_pipeline() {
     // HELLO is handled inline; `response_buf.set_protocol` must
     // take effect between commands within a single batch. We
     // pipeline `HELLO 2` followed by `HELLO 3`. The first reply
-    // is a flat RESP2 array (`*10\r\n...`), the second is a
-    // RESP3 map (`%5\r\n...`). Their wire format differs, so
+    // is a flat RESP2 array (`*14\r\n...`), the second is a
+    // RESP3 map (`%7\r\n...`). Their wire format differs, so
     // observing both shapes back-to-back proves the inline
     // handler ran and applied the protocol change between them.
     brr_testutil::uring::start(async {
@@ -3696,13 +3735,13 @@ fn test_uring_hello_protocol_switch_mid_pipeline() {
         let response = std::str::from_utf8(&data).unwrap();
 
         assert!(
-            response.starts_with("*10\r\n"),
+            response.starts_with("*14\r\n"),
             "HELLO 2 must return flat RESP2 array, got: {response}"
         );
-        // RESP2 reply is exactly 10 flat entries; the next
+        // RESP2 reply is exactly 14 flat entries; the next
         // top-level element after them must be the RESP3 map.
         assert!(
-            response.contains("\r\n%5\r\n"),
+            response.contains("\r\n%7\r\n"),
             "HELLO 3 must return RESP3 map after HELLO 2's array, got: {response}"
         );
 
