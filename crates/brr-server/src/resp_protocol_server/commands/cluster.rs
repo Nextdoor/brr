@@ -170,6 +170,8 @@ fn push_node_line(
     out.push('\n');
 }
 
+/// CLUSTER NODES: one line per node, sent as Valkey sends it with
+/// `addReplyVerbatim(..., "txt")` (a bulk string on RESP2).
 pub(super) fn execute_cluster_nodes(view: &AdvertisedClusterView<'_>) -> RespValue {
     // ~96 bytes per node line is typical (40B id + host:port + flags + slots).
     let mut output = String::with_capacity(96 * view.known_node_count());
@@ -213,7 +215,7 @@ pub(super) fn execute_cluster_nodes(view: &AdvertisedClusterView<'_>) -> RespVal
             );
         }
     }
-    RespValue::bulk(output.into_bytes())
+    RespValue::verbatim_txt(output.into_bytes())
 }
 
 #[cfg(test)]

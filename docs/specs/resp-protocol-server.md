@@ -14,8 +14,10 @@ requests correctly.
 - Accept and manage Valkey client connections
 - Parse RESP commands and return RESP responses (RESP2 by default, RESP3 when
   negotiated via `HELLO 3`). A RESP2 connection never receives a RESP3-only
-  frame: as in Valkey, a null is sent as `$-1` or `*-1` and a map as a flat
-  array of its keys and values, twice the entry count
+  frame: as in Valkey, a null is sent as `$-1` or `*-1`, a map as a flat
+  array of its keys and values, twice the entry count, and a verbatim string
+  as a bulk string. `CLUSTER NODES`, `CLUSTER INFO` and `INFO` are `txt`
+  verbatim strings (`=`) on RESP3, as Valkey sends them
 - Serve read-only data commands for local keys
 - Return cluster metadata and redirections for non-local keys
 - Enforce per-connection safety limits so one client cannot monopolize the
@@ -533,10 +535,11 @@ the `redis` crate's built-in parser. This is a deliberate tradeoff.
    layer with its own bugs and overhead.
 
 4. **Minimal RESP3 surface.** brr is a read-only cache, not a general-purpose
-   Valkey. It only needs two RESP3 types beyond RESP2: null (`_`) and map (`%`),
-   for missing-value replies and map-shaped replies such as `HELLO`. A full RESP3 library carries 10+ additional types
-   (double, bignum, verbatim string, set, push, attribute, etc.) that would be
-   dead code here.
+   Valkey. It only needs three RESP3 types beyond RESP2: null (`_`), map (`%`)
+   and verbatim string (`=`), for missing-value replies, map-shaped replies
+   such as `HELLO`, and the text replies of `INFO` and `CLUSTER NODES`. A full
+   RESP3 library carries more types (double, bignum, set, push, attribute,
+   etc.) that would be dead code here.
 
 ### What we give up
 
