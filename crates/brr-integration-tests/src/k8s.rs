@@ -407,7 +407,9 @@ pub(crate) fn start_cluster(
         Some(env.clone()),
     );
     // Advertised addresses, so MOVED and CLUSTER SLOTS resolve to NodePorts.
-    // The topology watcher builds "{pod}.{service}.{namespace}.svc.{domain}".
+    // brr advertises pod IPs by default, which `Cluster::shard_for_address`
+    // resolves through `shard_for_pod_ip`; the DNS names below cover the
+    // `hostname` endpoint type ("{pod}.{service}.{namespace}.svc.{domain}").
     for (i, spec) in topology.shards.iter().enumerate() {
         cluster.alias(format!("brr-shard-{i}:6379"), i);
         for ordinal in 0..=spec.num_replicas {
@@ -418,6 +420,31 @@ pub(crate) fn start_cluster(
         }
     }
     Ok(cluster)
+}
+
+/// Shard index of the BRR pod whose IP is `ip`, read from the pod's
+/// `brr.dev/shard` label. brr advertises pod IPs by default, and pods get new
+/// IPs when tests delete them, so this is looked up per call rather than
+/// cached.
+pub(crate) fn shard_for_pod_ip(env: &K8sEnv, ip: &str) -> Option<usize> {
+    let out = kubectl(
+        &env.context,
+        &[
+            "get",
+            "pods",
+            "-l",
+            LABEL_INSTANCE,
+            "-o",
+            r#"jsonpath={range .items[*]}{.status.podIP} {.metadata.labels.brr\.dev/shard}{'\n'}{end}"#,
+        ],
+        2,
+    );
+    String::from_utf8_lossy(&out.stdout)
+        .lines()
+        .find_map(|line| {
+            let (pod_ip, shard) = line.split_once(' ')?;
+            (pod_ip == ip).then(|| shard.trim().parse().ok()).flatten()
+        })
 }
 
 fn brr_pod_lines(env: &K8sEnv) -> usize {

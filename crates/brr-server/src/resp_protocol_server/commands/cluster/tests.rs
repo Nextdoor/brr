@@ -13,6 +13,8 @@ fn online_node(id: &str, host: &str, port: u16) -> Node {
         host: host.to_string(),
         port,
         health: NodeHealth::Online,
+        ip: None,
+        hostname: None,
     }
 }
 
@@ -22,6 +24,8 @@ fn failed_node(id: &str, host: &str, port: u16) -> Node {
         host: host.to_string(),
         port,
         health: NodeHealth::Failed,
+        ip: None,
+        hostname: None,
     }
 }
 
@@ -114,13 +118,15 @@ fn node_builders_field_layout() {
         state: AdvertisedNodeState::Online,
     };
 
-    // cluster_node_array: [host, port, id]
+    // cluster_node_array: [endpoint, port, id, metadata]; with no IP or
+    // hostname beyond the endpoint, the metadata is empty but present.
     let slots_resp = cluster_node_array(node);
     let slots_arr = as_array(&slots_resp);
-    assert_eq!(slots_arr.len(), 3);
+    assert_eq!(slots_arr.len(), 4);
     assert_eq!(bulk_string(&slots_arr[0]), "10.0.0.1");
     assert_eq!(as_int(&slots_arr[1]), 6380);
     assert_eq!(bulk_string(&slots_arr[2]), "abc");
+    assert!(map_entries(&slots_arr[3]).is_empty());
 
     // cluster_shards_node_map: Valkey's keys, in the order Valkey 8.0 and 9.2
     // send them (port before ip and endpoint)
@@ -144,6 +150,115 @@ fn node_builders_field_layout() {
     assert_eq!(bulk_string(map_get(&shards_resp, "role")), "master");
     assert_eq!(as_int(map_get(&shards_resp, "replication-offset")), 0);
     assert_eq!(bulk_string(map_get(&shards_resp, "health")), "online");
+}
+
+const POD_DNS: &str = "brr-shard-0-0.brr-shard-0.brr.svc.cluster.local";
+
+/// A Kubernetes-discovered node advertising `host`, with both its IP and
+/// DNS name known.
+fn discovered_node(host: &str) -> Node {
+    Node {
+        id: format!("{POD_DNS}:6379"),
+        host: host.to_string(),
+        port: 6379,
+        health: NodeHealth::Online,
+        ip: Some("10.1.2.3".parse().unwrap()),
+        hostname: Some(POD_DNS.to_string()),
+    }
+}
+
+fn advertised(node: &Node) -> AdvertisedNode<'_> {
+    AdvertisedNode {
+        node,
+        role: super::super::cluster_view::AdvertisedRole::Primary,
+        state: AdvertisedNodeState::Online,
+    }
+}
+
+fn string_entries(resp: &RespValue) -> Vec<(String, String)> {
+    map_entries(resp)
+        .iter()
+        .map(|(key, value)| (bulk_string(key), bulk_string(value)))
+        .collect()
+}
+
+/// Valkey reports whichever of the IP and the hostname is not the
+/// advertised endpoint as CLUSTER SLOTS metadata.
+#[test]
+fn cluster_slots_metadata_carries_the_non_preferred_endpoint() {
+    let ip_mode = discovered_node("10.1.2.3");
+    let slots = cluster_node_array(advertised(&ip_mode));
+    let slots = as_array(&slots);
+    assert_eq!(bulk_string(&slots[0]), "10.1.2.3");
+    assert_eq!(
+        string_entries(&slots[3]),
+        [("hostname".to_string(), POD_DNS.to_string())]
+    );
+
+    let hostname_mode = discovered_node(POD_DNS);
+    let slots = cluster_node_array(advertised(&hostname_mode));
+    let slots = as_array(&slots);
+    assert_eq!(bulk_string(&slots[0]), POD_DNS);
+    assert_eq!(
+        string_entries(&slots[3]),
+        [("ip".to_string(), "10.1.2.3".to_string())]
+    );
+}
+
+/// CLUSTER SHARDS reports the real IP and the hostname whichever endpoint
+/// is advertised, with `hostname` right after `endpoint`.
+#[test]
+fn cluster_shards_reports_ip_endpoint_and_hostname() {
+    for host in ["10.1.2.3", POD_DNS] {
+        let node = discovered_node(host);
+        let entry = cluster_shards_node_map(advertised(&node));
+        assert_eq!(
+            map_keys(&entry),
+            [
+                "id",
+                "port",
+                "ip",
+                "endpoint",
+                "hostname",
+                "role",
+                "replication-offset",
+                "health"
+            ]
+        );
+        assert_eq!(bulk_string(map_get(&entry, "ip")), "10.1.2.3", "{host}");
+        assert_eq!(bulk_string(map_get(&entry, "endpoint")), host);
+        assert_eq!(bulk_string(map_get(&entry, "hostname")), POD_DNS);
+    }
+}
+
+/// CLUSTER NODES uses Valkey's `ip:port@cport[,hostname]` address field,
+/// always with the IP, whichever endpoint is advertised.
+#[test]
+fn cluster_nodes_address_is_ip_with_hostname_suffix() {
+    for host in ["10.1.2.3", POD_DNS] {
+        let topology = topology_for(vec![Shard {
+            id: 0,
+            slots: vec![(0, 16383)],
+            primary: discovered_node(host),
+            replicas: vec![],
+        }]);
+        let view = AdvertisedClusterView::new(&topology, ServerPhase::Serving, None);
+        let text = verbatim_text(&execute_cluster_nodes(&view));
+        let address = text.split(' ').nth(1).unwrap();
+        assert_eq!(address, format!("10.1.2.3:6379@0,{POD_DNS}"), "host {host}");
+    }
+
+    // With no IP or hostname known (e.g. a static name), the endpoint stands
+    // in for the IP and no hostname follows.
+    let topology = topology_for(vec![Shard {
+        id: 0,
+        slots: vec![(0, 16383)],
+        primary: online_node("p", "cache.example", 6379),
+        replicas: vec![],
+    }]);
+    let view = AdvertisedClusterView::new(&topology, ServerPhase::Serving, None);
+    let text = verbatim_text(&execute_cluster_nodes(&view));
+    assert_eq!(text.split(' ').nth(1).unwrap(), "cache.example:6379@0");
 }
 
 #[test]

@@ -1,4 +1,4 @@
-use super::super::config::KubernetesShardConfig;
+use super::super::config::{IpFamily, KubernetesShardConfig, PreferredEndpointType};
 use super::*;
 use crate::config::DEFAULT_NUM_SLOT_GROUPS;
 use k8s_openapi::api::discovery::v1::{Endpoint, EndpointConditions};
@@ -40,6 +40,7 @@ fn discovered_endpoint(
     DiscoveredEndpoint {
         hostname: hostname.to_string(),
         dns_name: format!("{hostname}.{service}.{namespace}.svc.{TEST_CLUSTER_DOMAIN}"),
+        addresses: Vec::new(),
         ready,
     }
 }
@@ -190,6 +191,8 @@ fn test_self_pin(shard_id: u32, hostname: &str, service: &str, port: u16) -> Sel
             host,
             port,
             health: NodeHealth::Online,
+            ip: None,
+            hostname: None,
         },
     }
 }
@@ -204,6 +207,8 @@ fn test_self_pin_injects_when_self_missing_from_discovery() {
         namespace: "brr".to_string(),
         port: 6379,
         cluster_domain: TEST_CLUSTER_DOMAIN.to_string(),
+        preferred_endpoint_type: PreferredEndpointType::Hostname,
+        ip_family: IpFamily::Ipv4,
         shards: vec![KubernetesShardConfig {
             service: "brr-shard0".to_string(),
             port: None,
@@ -252,6 +257,8 @@ fn test_self_pin_noop_when_self_already_present() {
         namespace: "brr".to_string(),
         port: 6379,
         cluster_domain: TEST_CLUSTER_DOMAIN.to_string(),
+        preferred_endpoint_type: PreferredEndpointType::Hostname,
+        ip_family: IpFamily::Ipv4,
         shards: vec![KubernetesShardConfig {
             service: "brr-shard0".to_string(),
             port: None,
@@ -286,6 +293,8 @@ fn test_self_pin_promotes_self_to_online_in_failed_fallback() {
         namespace: "brr".to_string(),
         port: 6379,
         cluster_domain: TEST_CLUSTER_DOMAIN.to_string(),
+        preferred_endpoint_type: PreferredEndpointType::Hostname,
+        ip_family: IpFamily::Ipv4,
         shards: vec![KubernetesShardConfig {
             service: "brr-shard0".to_string(),
             port: None,
@@ -345,6 +354,8 @@ fn test_build_topology_basic() {
         namespace: "brr".to_string(),
         port: 6379,
         cluster_domain: "cluster.local".to_string(),
+        preferred_endpoint_type: PreferredEndpointType::Hostname,
+        ip_family: IpFamily::Ipv4,
         shards: vec![
             KubernetesShardConfig {
                 service: "brr-shard0".to_string(),
@@ -409,6 +420,8 @@ fn spec_first_ready_ordinal_is_primary() {
         namespace: "brr".to_string(),
         port: 6379,
         cluster_domain: "cluster.local".to_string(),
+        preferred_endpoint_type: PreferredEndpointType::Hostname,
+        ip_family: IpFamily::Ipv4,
         shards: vec![KubernetesShardConfig {
             service: "brr-shard0".to_string(),
             port: None,
@@ -454,6 +467,8 @@ fn test_build_topology_uses_config_port() {
         namespace: "brr".to_string(),
         port: 7379,
         cluster_domain: "cluster.local".to_string(),
+        preferred_endpoint_type: PreferredEndpointType::Hostname,
+        ip_family: IpFamily::Ipv4,
         shards: vec![KubernetesShardConfig {
             service: "brr-shard0".to_string(),
             port: None,
@@ -487,6 +502,8 @@ fn test_build_topology_shard_port_overrides_global() {
         namespace: "brr".to_string(),
         port: 6379,
         cluster_domain: "cluster.local".to_string(),
+        preferred_endpoint_type: PreferredEndpointType::Hostname,
+        ip_family: IpFamily::Ipv4,
         shards: vec![
             KubernetesShardConfig {
                 service: "brr-shard0".to_string(),
@@ -532,6 +549,8 @@ fn test_build_topology_preserves_failed_identity_when_endpoints_disappear() {
         namespace: "brr".to_string(),
         port: 6379,
         cluster_domain: "cluster.local".to_string(),
+        preferred_endpoint_type: PreferredEndpointType::Hostname,
+        ip_family: IpFamily::Ipv4,
         shards: vec![KubernetesShardConfig {
             service: "brr-shard0".to_string(),
             port: None,
@@ -548,12 +567,16 @@ fn test_build_topology_preserves_failed_identity_when_endpoints_disappear() {
                 host: "brr-shard0-0.brr-shard0.brr.svc.cluster.local".to_string(),
                 port: 6379,
                 health: NodeHealth::Online,
+                ip: None,
+                hostname: None,
             },
             replicas: vec![Node {
                 id: "brr-shard0-1.brr-shard0.brr.svc.cluster.local:6379".to_string(),
                 host: "brr-shard0-1.brr-shard0.brr.svc.cluster.local".to_string(),
                 port: 6379,
                 health: NodeHealth::Online,
+                ip: None,
+                hostname: None,
             }],
         }],
         DEFAULT_NUM_SLOT_GROUPS,
@@ -582,6 +605,8 @@ fn test_build_topology_all_pods_not_ready() {
         namespace: "brr".to_string(),
         port: 6379,
         cluster_domain: "cluster.local".to_string(),
+        preferred_endpoint_type: PreferredEndpointType::Hostname,
+        ip_family: IpFamily::Ipv4,
         shards: vec![KubernetesShardConfig {
             service: "brr-shard0".to_string(),
             port: None,
@@ -629,6 +654,8 @@ fn test_build_topology_rejects_invalid_snapshot_after_startup() {
         namespace: "brr".to_string(),
         port: 6379,
         cluster_domain: "cluster.local".to_string(),
+        preferred_endpoint_type: PreferredEndpointType::Hostname,
+        ip_family: IpFamily::Ipv4,
         shards: vec![KubernetesShardConfig {
             service: "brr-shard0".to_string(),
             port: None,
@@ -683,6 +710,8 @@ fn test_build_topology_rolling_update_reduces_then_recovers_replica_set() {
         namespace: "brr".to_string(),
         port: 6379,
         cluster_domain: "cluster.local".to_string(),
+        preferred_endpoint_type: PreferredEndpointType::Hostname,
+        ip_family: IpFamily::Ipv4,
         shards: vec![KubernetesShardConfig {
             service: "brr-shard0".to_string(),
             port: None,
@@ -763,6 +792,8 @@ fn test_build_topology_reuses_slot_map() {
         namespace: "brr".to_string(),
         port: 6379,
         cluster_domain: "cluster.local".to_string(),
+        preferred_endpoint_type: PreferredEndpointType::Hostname,
+        ip_family: IpFamily::Ipv4,
         shards: vec![
             KubernetesShardConfig {
                 service: "shard0".to_string(),
@@ -815,6 +846,8 @@ fn test_validate_and_build_slot_map_valid() {
         namespace: "brr".to_string(),
         port: 6379,
         cluster_domain: "cluster.local".to_string(),
+        preferred_endpoint_type: PreferredEndpointType::Hostname,
+        ip_family: IpFamily::Ipv4,
         shards: vec![
             KubernetesShardConfig {
                 service: "brr-shard0".to_string(),
@@ -838,6 +871,8 @@ fn test_validate_and_build_slot_map_empty_shards() {
         namespace: "brr".to_string(),
         port: 6379,
         cluster_domain: "cluster.local".to_string(),
+        preferred_endpoint_type: PreferredEndpointType::Hostname,
+        ip_family: IpFamily::Ipv4,
         shards: vec![],
     };
 
@@ -851,6 +886,8 @@ fn test_validate_and_build_slot_map_empty_service_name() {
         namespace: "brr".to_string(),
         port: 6379,
         cluster_domain: "cluster.local".to_string(),
+        preferred_endpoint_type: PreferredEndpointType::Hostname,
+        ip_family: IpFamily::Ipv4,
         shards: vec![KubernetesShardConfig {
             service: String::new(),
             port: None,
@@ -873,6 +910,8 @@ fn spec_duplicate_service_names_are_rejected_at_startup() {
         namespace: "brr".to_string(),
         port: 6379,
         cluster_domain: "cluster.local".to_string(),
+        preferred_endpoint_type: PreferredEndpointType::Hostname,
+        ip_family: IpFamily::Ipv4,
         shards: vec![
             KubernetesShardConfig {
                 service: "brr-shard0".to_string(),
@@ -1085,6 +1124,8 @@ async fn test_start_k8s_watcher_populates_topology() {
         namespace: "brr".to_string(),
         port: 6379,
         cluster_domain: "cluster.local".to_string(),
+        preferred_endpoint_type: PreferredEndpointType::Hostname,
+        ip_family: IpFamily::Ipv4,
         shards: vec![
             KubernetesShardConfig {
                 service: "brr-shard0".to_string(),
@@ -1191,6 +1232,8 @@ async fn test_start_k8s_watcher_bootstraps_with_placeholder_for_undiscovered_sha
         namespace: "brr".to_string(),
         port: 6379,
         cluster_domain: "cluster.local".to_string(),
+        preferred_endpoint_type: PreferredEndpointType::Hostname,
+        ip_family: IpFamily::Ipv4,
         shards: vec![
             KubernetesShardConfig {
                 service: "brr-shard0".to_string(),
@@ -1256,6 +1299,8 @@ fn test_build_topology_bootstraps_placeholders_for_missing_services() {
         namespace: "brr".to_string(),
         port: 6379,
         cluster_domain: "cluster.local".to_string(),
+        preferred_endpoint_type: PreferredEndpointType::Hostname,
+        ip_family: IpFamily::Ipv4,
         shards: vec![
             KubernetesShardConfig {
                 service: "brr-shard0".to_string(),
@@ -1318,6 +1363,8 @@ async fn spec_hostname_bearing_endpoints_required() {
         namespace: "brr".to_string(),
         port: 6379,
         cluster_domain: "cluster.local".to_string(),
+        preferred_endpoint_type: PreferredEndpointType::Hostname,
+        ip_family: IpFamily::Ipv4,
         shards: vec![KubernetesShardConfig {
             service: "brr-shard0".to_string(),
             port: None,
@@ -1376,6 +1423,8 @@ async fn test_watcher_handle_drop_stops_tasks() {
         namespace: "brr".to_string(),
         port: 6379,
         cluster_domain: "cluster.local".to_string(),
+        preferred_endpoint_type: PreferredEndpointType::Hostname,
+        ip_family: IpFamily::Ipv4,
         shards: vec![KubernetesShardConfig {
             service: "brr-shard0".to_string(),
             port: None,
@@ -1430,6 +1479,8 @@ fn test_build_topology_bootstraps_placeholder_when_no_endpoints_and_no_previous(
         namespace: "brr".to_string(),
         port: 6379,
         cluster_domain: "cluster.local".to_string(),
+        preferred_endpoint_type: PreferredEndpointType::Hostname,
+        ip_family: IpFamily::Ipv4,
         shards: vec![KubernetesShardConfig {
             service: "brr-shard0".to_string(),
             port: None,
@@ -1465,12 +1516,16 @@ fn test_log_topology_changes_runs_without_panic() {
                 host: "node0".to_string(),
                 port: 6379,
                 health: NodeHealth::Online,
+                ip: None,
+                hostname: None,
             },
             replicas: vec![Node {
                 id: "node1:6379".to_string(),
                 host: "node1".to_string(),
                 port: 6379,
                 health: NodeHealth::Online,
+                ip: None,
+                hostname: None,
             }],
         }],
         DEFAULT_NUM_SLOT_GROUPS,
@@ -1489,12 +1544,16 @@ fn test_log_topology_changes_runs_without_panic() {
                 host: "node1".to_string(),
                 port: 6379,
                 health: NodeHealth::Online,
+                ip: None,
+                hostname: None,
             },
             replicas: vec![Node {
                 id: "node0:6379".to_string(),
                 host: "node0".to_string(),
                 port: 6379,
                 health: NodeHealth::Failed,
+                ip: None,
+                hostname: None,
             }],
         }],
         DEFAULT_NUM_SLOT_GROUPS,
@@ -1510,6 +1569,8 @@ fn test_describe_shard_changes_covers_each_diff_kind() {
         host: id.split(':').next().unwrap().to_string(),
         port: 6379,
         health,
+        ip: None,
+        hostname: None,
     };
 
     // Primary moved.
@@ -1605,6 +1666,8 @@ async fn test_watch_list_phase_is_served_from_the_watch_cache() {
         namespace: "brr".to_string(),
         port: 6379,
         cluster_domain: TEST_CLUSTER_DOMAIN.to_string(),
+        preferred_endpoint_type: PreferredEndpointType::Hostname,
+        ip_family: IpFamily::Ipv4,
         shards: vec![KubernetesShardConfig {
             service: "brr-shard0".to_string(),
             port: None,
@@ -1656,6 +1719,8 @@ async fn test_startup_fails_when_the_initial_sync_fails() {
         namespace: "brr".to_string(),
         port: 6379,
         cluster_domain: TEST_CLUSTER_DOMAIN.to_string(),
+        preferred_endpoint_type: PreferredEndpointType::Hostname,
+        ip_family: IpFamily::Ipv4,
         shards: vec![KubernetesShardConfig {
             service: "brr-shard0".to_string(),
             port: None,
@@ -1681,6 +1746,8 @@ fn test_view(shards: Vec<&str>) -> KubernetesConfig {
         namespace: "brr".to_string(),
         port: 6379,
         cluster_domain: TEST_CLUSTER_DOMAIN.to_string(),
+        preferred_endpoint_type: PreferredEndpointType::Hostname,
+        ip_family: IpFamily::Ipv4,
         shards: shards
             .into_iter()
             .map(|service| KubernetesShardConfig {
@@ -2024,4 +2091,164 @@ async fn test_update_loop_survives_a_watch_error() {
         .await
         .expect("update loop should exit on shutdown")
         .unwrap();
+}
+
+fn one_shard_config(preferred: PreferredEndpointType, ip_family: IpFamily) -> KubernetesConfig {
+    KubernetesConfig {
+        namespace: "brr".to_string(),
+        port: 6379,
+        cluster_domain: TEST_CLUSTER_DOMAIN.to_string(),
+        preferred_endpoint_type: preferred,
+        ip_family,
+        shards: vec![KubernetesShardConfig {
+            service: "brr-shard0".to_string(),
+            port: None,
+        }],
+    }
+}
+
+fn endpoint_with_addresses(hostname: &str, addresses: &[&str]) -> DiscoveredEndpoint {
+    DiscoveredEndpoint {
+        addresses: addresses.iter().map(|a| a.parse().unwrap()).collect(),
+        ..discovered_endpoint(hostname, "brr-shard0", "brr", true)
+    }
+}
+
+fn build_one_shard(
+    config: KubernetesConfig,
+    endpoints: Vec<DiscoveredEndpoint>,
+    previous: Option<&Topology>,
+    pin: Option<&SelfPin>,
+) -> Topology {
+    let slot_map = validate_and_build_slot_map(&config).unwrap();
+    let config = test_k8s_topology_config(config);
+    let discovered = HashMap::from([("brr-shard0".to_string(), endpoints)]);
+    build_topology(&config, &discovered, previous, slot_map, pin).unwrap()
+}
+
+#[test]
+fn spec_extract_endpoints_merges_addresses_across_dual_stack_slices() {
+    let v4 = make_endpoint_slice(vec![make_endpoint(
+        Some("brr-shard0-0"),
+        Some(true),
+        vec!["10.0.0.1"],
+    )]);
+    let mut v6 = make_endpoint_slice(vec![make_endpoint(
+        Some("brr-shard0-0"),
+        Some(true),
+        vec!["fd00::1"],
+    )]);
+    v6.address_type = "IPv6".to_string();
+
+    let endpoints = extract_endpoints(&[v6, v4], "brr-shard0", "brr", TEST_CLUSTER_DOMAIN).unwrap();
+    assert_eq!(endpoints.len(), 1);
+    assert_eq!(
+        endpoints[0].addresses,
+        [
+            "fd00::1".parse::<IpAddr>().unwrap(),
+            "10.0.0.1".parse().unwrap()
+        ]
+    );
+}
+
+/// The default endpoint type advertises the pod's IPv4 address, keeps the
+/// DNS name as hostname metadata, and keeps the DNS-based node ID.
+#[test]
+fn spec_ip_mode_advertises_the_pod_ipv4_address() {
+    let topology = build_one_shard(
+        one_shard_config(PreferredEndpointType::default(), IpFamily::default()),
+        vec![endpoint_with_addresses(
+            "brr-shard0-0",
+            &["fd00::1", "10.0.0.1"],
+        )],
+        None,
+        None,
+    );
+    let primary = &topology.shards[0].primary;
+    let dns = "brr-shard0-0.brr-shard0.brr.svc.cluster.local";
+    assert_eq!(primary.host, "10.0.0.1");
+    assert_eq!(primary.ip, Some("10.0.0.1".parse().unwrap()));
+    assert_eq!(primary.hostname.as_deref(), Some(dns));
+    assert_eq!(primary.id, format!("{dns}:6379"));
+    assert_eq!(primary.address(), "10.0.0.1:6379");
+}
+
+#[test]
+fn spec_ip_mode_honors_ipv6_family() {
+    let topology = build_one_shard(
+        one_shard_config(PreferredEndpointType::Ip, IpFamily::Ipv6),
+        vec![endpoint_with_addresses(
+            "brr-shard0-0",
+            &["10.0.0.1", "fd00::1"],
+        )],
+        None,
+        None,
+    );
+    assert_eq!(topology.shards[0].primary.host, "fd00::1");
+}
+
+/// A pod with no address of the configured family is advertised by DNS name
+/// rather than dropped.
+#[test]
+fn spec_ip_mode_falls_back_to_dns_name_without_a_matching_address() {
+    let topology = build_one_shard(
+        one_shard_config(PreferredEndpointType::Ip, IpFamily::Ipv4),
+        vec![endpoint_with_addresses("brr-shard0-0", &["fd00::1"])],
+        None,
+        None,
+    );
+    let primary = &topology.shards[0].primary;
+    assert_eq!(
+        primary.host,
+        "brr-shard0-0.brr-shard0.brr.svc.cluster.local"
+    );
+    assert_eq!(primary.ip, None);
+}
+
+/// Hostname mode advertises the DNS name but still records the IP, which
+/// the CLUSTER replies report as `ip`.
+#[test]
+fn spec_hostname_mode_advertises_dns_name_and_keeps_the_ip() {
+    let topology = build_one_shard(
+        one_shard_config(PreferredEndpointType::Hostname, IpFamily::Ipv4),
+        vec![endpoint_with_addresses("brr-shard0-0", &["10.0.0.1"])],
+        None,
+        None,
+    );
+    let primary = &topology.shards[0].primary;
+    assert_eq!(
+        primary.host,
+        "brr-shard0-0.brr-shard0.brr.svc.cluster.local"
+    );
+    assert_eq!(primary.ip, Some("10.0.0.1".parse().unwrap()));
+}
+
+/// When self drops out of the EndpointSlice (e.g. while draining), the pin
+/// re-adds it with the IP it was last discovered with, not the startup
+/// pin's endpoint.
+#[test]
+fn spec_self_pin_keeps_the_last_discovered_ip() {
+    let config = || one_shard_config(PreferredEndpointType::Ip, IpFamily::Ipv4);
+    let pin = test_self_pin(0, "brr-shard0-0", "brr-shard0", 6379);
+    let discovered = build_one_shard(
+        config(),
+        vec![
+            endpoint_with_addresses("brr-shard0-0", &["10.0.0.1"]),
+            endpoint_with_addresses("brr-shard0-1", &["10.0.0.2"]),
+        ],
+        None,
+        Some(&pin),
+    );
+    let after_drop = build_one_shard(
+        config(),
+        vec![endpoint_with_addresses("brr-shard0-1", &["10.0.0.2"])],
+        Some(&discovered),
+        Some(&pin),
+    );
+    let self_node = after_drop.shards[0]
+        .nodes()
+        .find(|node| node.id == pin.node.id)
+        .expect("self pinned");
+    assert_eq!(self_node.host, "10.0.0.1");
+    assert_eq!(self_node.health, NodeHealth::Online);
 }

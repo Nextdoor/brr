@@ -218,3 +218,64 @@ namespace = "brr"
         .to_string()
         .contains("topology.type = \"static\" must not include [topology.kubernetes]"));
 }
+
+#[test]
+fn spec_kubernetes_endpoint_settings_default_to_ipv4_addresses() {
+    let toml = r#"
+type = "kubernetes"
+shard_count = 1
+
+[kubernetes]
+namespace = "brr"
+
+[kubernetes.shards]
+0 = { service = "brr-shard0" }
+"#;
+
+    let config: TopologyConfig = toml::from_str(toml).unwrap();
+    let k8s = config.kubernetes_config().unwrap();
+    assert_eq!(k8s.preferred_endpoint_type, PreferredEndpointType::Ip);
+    assert_eq!(k8s.ip_family, IpFamily::Ipv4);
+}
+
+#[test]
+fn test_deserialize_kubernetes_endpoint_settings() {
+    let toml = r#"
+type = "kubernetes"
+shard_count = 1
+
+[kubernetes]
+namespace = "brr"
+preferred_endpoint_type = "hostname"
+ip_family = "ipv6"
+
+[kubernetes.shards]
+0 = { service = "brr-shard0" }
+"#;
+
+    let config: TopologyConfig = toml::from_str(toml).unwrap();
+    let topology = config.kubernetes_topology().unwrap();
+    assert_eq!(
+        topology.preferred_endpoint_type,
+        PreferredEndpointType::Hostname
+    );
+    assert_eq!(topology.ip_family, IpFamily::Ipv6);
+}
+
+#[test]
+fn test_deserialize_kubernetes_rejects_unknown_endpoint_type() {
+    let toml = r#"
+type = "kubernetes"
+shard_count = 1
+
+[kubernetes]
+namespace = "brr"
+preferred_endpoint_type = "dns"
+
+[kubernetes.shards]
+0 = { service = "brr-shard0" }
+"#;
+
+    let err = toml::from_str::<TopologyConfig>(toml).unwrap_err();
+    assert!(err.to_string().contains("dns"), "{err}");
+}

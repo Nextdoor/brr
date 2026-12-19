@@ -9,6 +9,8 @@ fn node(id: &str, health: NodeHealth) -> Node {
         host: id.to_string(),
         port: 6379,
         health,
+        ip: None,
+        hostname: None,
     }
 }
 
