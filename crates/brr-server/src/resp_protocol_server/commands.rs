@@ -205,7 +205,8 @@ pub async fn execute_single<S: KeyspaceAccess>(
         }
 
         Command::Command => RespValue::array(vec![]),
-        Command::CommandDocs { commands: _ } => RespValue::array(vec![]),
+        // Valkey replies to COMMAND DOCS with a map; brr has no docs to give.
+        Command::CommandDocs { commands: _ } => RespValue::Map(vec![]),
 
         // HELLO is handled directly in the connection loop (it mutates
         // per-connection protocol state). This arm should not be reached.
