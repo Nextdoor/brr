@@ -13,7 +13,9 @@ requests correctly.
 
 - Accept and manage Valkey client connections
 - Parse RESP commands and return RESP responses (RESP2 by default, RESP3 when
-  negotiated via `HELLO 3`)
+  negotiated via `HELLO 3`). A RESP2 connection never receives a RESP3-only
+  frame: as in Valkey, a null is sent as `$-1` or `*-1` and a map as a flat
+  array of its keys and values, twice the entry count
 - Serve read-only data commands for local keys
 - Return cluster metadata and redirections for non-local keys
 - Enforce per-connection safety limits so one client cannot monopolize the
