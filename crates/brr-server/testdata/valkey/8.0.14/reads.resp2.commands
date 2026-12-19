@@ -1,0 +1,18 @@
+GET bench:key1
+GET bench:missing
+GET other:key1
+MGET bench:{same}:key1 bench:{same}:missing bench:{same}:key2
+MGET bench:key1
+GET bench:{same}:empty
+MGET bench:{same}:empty bench:{same}:missing
+EXISTS bench:{same}:empty
+EXISTS bench:key1 bench:key1 bench:missing
+EXISTS bench:missing
+PING
+PING hello
+ECHO hello
+READONLY
+READWRITE
+ASKING
+CLUSTER KEYSLOT bench:key1
+CLUSTER KEYSLOT bench:{same}:key1

@@ -1,0 +1,7 @@
+bench:key1 value1
+bench:key2 value2
+bench:key3 value3
+bench:{same}:key1 value1
+bench:{same}:key2 value2
+bench:{same}:key3 value3
+bench:{same}:empty 

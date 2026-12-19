@@ -1,0 +1,26 @@
+HELLO 3
+FOO
+foo bar
+GET
+GET a b
+GET nokeyspace
+MGET
+MGET bench:key1 bench:key2
+EXISTS bench:key1 bench:key2
+PING a b
+ECHO
+ECHO a b
+CLUSTER
+CLUSTER FOO
+CLUSTER KEYSLOT
+READONLY x
+SCAN
+SCAN abc
+SCAN 0 COUNT 0
+SCAN 0 COUNT abc
+SCAN 0 FOO
+COMMAND FOO
+HELLO abc
+HELLO 0
+SET scratch:x 1
+HELLO 3 4

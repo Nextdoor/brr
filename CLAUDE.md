@@ -31,6 +31,13 @@ prek run --all-files --hook-stage manual
 cargo fmt --all
 ```
 
+## Valkey Golden Replies
+
+Add every new or changed client-visible command to the golden test
+(`crates/brr-server/src/resp_protocol_server/tests/valkey_golden.rs`), which
+compares brr's replies with replies recorded from real Valkey. Re-record with
+`scripts/record-valkey-golden.sh`; see `docs/development/testing.md`.
+
 ## Warnings
 
 Rust warnings are elevated to errors in CI. If a warning surfaces, fix

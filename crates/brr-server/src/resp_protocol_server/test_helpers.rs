@@ -12,6 +12,22 @@ use super::{SchedulingConfig, ServerState};
 use crate::server_phase::{PhaseCell, ServerPhase};
 use crate::topology::TopologyManager;
 
+/// The keyspace [`make_state_with_data`] loads [`TEST_ENTRIES`] into.
+pub(super) const TEST_KEYSPACE: &str = "bench";
+
+/// The keys (within [`TEST_KEYSPACE`]) and values [`make_state_with_data`]
+/// serves. Clients see each key as `bench:<key>`.
+pub(super) const TEST_ENTRIES: &[(&[u8], &[u8])] = &[
+    (b"key1", b"value1"),
+    (b"key2", b"value2"),
+    (b"key3", b"value3"),
+    (b"{same}:key1", b"value1"),
+    (b"{same}:key2", b"value2"),
+    (b"{same}:key3", b"value3"),
+    // An empty value, which must stay distinct from a missing key.
+    (b"{same}:empty", b""),
+];
+
 /// Create a VersionedFileSet from key-value entries for testing.
 fn make_test_fileset(
     tmp: &TempDir,
@@ -128,16 +144,12 @@ pub(super) async fn make_state_with_data() -> (ServerState, TempDir) {
     let tmp = TempDir::new().unwrap();
     let coordinator = Arc::new(no_poll_coordinator(tmp.path()));
 
-    let entries = vec![
-        (b"key1".to_vec(), b"value1".to_vec()),
-        (b"key2".to_vec(), b"value2".to_vec()),
-        (b"key3".to_vec(), b"value3".to_vec()),
-        (b"{same}:key1".to_vec(), b"value1".to_vec()),
-        (b"{same}:key2".to_vec(), b"value2".to_vec()),
-        (b"{same}:key3".to_vec(), b"value3".to_vec()),
-    ];
-    let fileset = make_test_fileset(&tmp, "bench", entries);
-    let store = coordinator.create_ready_store("bench".to_string());
+    let entries = TEST_ENTRIES
+        .iter()
+        .map(|(key, value)| (key.to_vec(), value.to_vec()))
+        .collect();
+    let fileset = make_test_fileset(&tmp, TEST_KEYSPACE, entries);
+    let store = coordinator.create_ready_store(TEST_KEYSPACE.to_string());
     store
         .update(&fileset, brr_storage::keyspace_store::DownloadMode::Startup)
         .await

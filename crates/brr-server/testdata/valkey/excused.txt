@@ -1,0 +1,655 @@
+# Every difference DIVERGENCES excuses, one per line:
+# version, script, protocol, command, kind, path (tab-separated).
+# Written by BRR_VALKEY_GOLDEN_BLESS=1; review changes like code.
+8.0.14	cluster	resp2	CLUSTER INFO	Missing	cluster_current_epoch
+8.0.14	cluster	resp2	CLUSTER INFO	Missing	cluster_my_epoch
+8.0.14	cluster	resp2	CLUSTER INFO	Missing	cluster_stats_messages_received
+8.0.14	cluster	resp2	CLUSTER INFO	Missing	cluster_stats_messages_sent
+8.0.14	cluster	resp2	CLUSTER INFO	Missing	total_cluster_links_buffer_limit_exceeded
+8.0.14	cluster	resp2	CLUSTER NODES	Value	line0.column1
+8.0.14	cluster	resp2	CLUSTER NODES	Value	line0.column6
+8.0.14	cluster	resp2	CLUSTER SLOTS	Length	[0][2]
+8.0.14	cluster	resp3	CLUSTER INFO	Missing	cluster_current_epoch
+8.0.14	cluster	resp3	CLUSTER INFO	Missing	cluster_my_epoch
+8.0.14	cluster	resp3	CLUSTER INFO	Missing	cluster_stats_messages_received
+8.0.14	cluster	resp3	CLUSTER INFO	Missing	cluster_stats_messages_sent
+8.0.14	cluster	resp3	CLUSTER INFO	Missing	total_cluster_links_buffer_limit_exceeded
+8.0.14	cluster	resp3	CLUSTER NODES	Value	line0.column1
+8.0.14	cluster	resp3	CLUSTER NODES	Value	line0.column6
+8.0.14	cluster	resp3	CLUSTER SLOTS	Length	[0][2]
+8.0.14	cluster	resp3	HELLO 3	Keys	
+8.0.14	cluster	resp3	HELLO 3	Value	.server
+8.0.14	command	resp2	COMMAND DOCS get	Length	
+8.0.14	command	resp3	COMMAND DOCS get	Keys	
+8.0.14	command	resp3	HELLO 3	Keys	
+8.0.14	command	resp3	HELLO 3	Value	.server
+8.0.14	errors	resp2	CLUSTER	Value	
+8.0.14	errors	resp2	CLUSTER FOO	Value	
+8.0.14	errors	resp2	CLUSTER KEYSLOT	Value	
+8.0.14	errors	resp2	COMMAND FOO	Type	
+8.0.14	errors	resp2	ECHO	Value	
+8.0.14	errors	resp2	ECHO a b	Value	
+8.0.14	errors	resp2	FOO	Value	
+8.0.14	errors	resp2	GET	Value	
+8.0.14	errors	resp2	GET a b	Value	
+8.0.14	errors	resp2	GET nokeyspace	Type	
+8.0.14	errors	resp2	HELLO 3 4	Type	
+8.0.14	errors	resp2	MGET	Value	
+8.0.14	errors	resp2	PING a b	Type	
+8.0.14	errors	resp2	READONLY x	Type	
+8.0.14	errors	resp2	SCAN	Value	
+8.0.14	errors	resp2	SCAN 0 COUNT 0	Type	
+8.0.14	errors	resp2	SCAN 0 FOO	Value	
+8.0.14	errors	resp2	SET scratch:x 1	Type	
+8.0.14	errors	resp2	foo bar	Value	
+8.0.14	errors	resp3	CLUSTER	Value	
+8.0.14	errors	resp3	CLUSTER FOO	Value	
+8.0.14	errors	resp3	CLUSTER KEYSLOT	Value	
+8.0.14	errors	resp3	COMMAND FOO	Type	
+8.0.14	errors	resp3	ECHO	Value	
+8.0.14	errors	resp3	ECHO a b	Value	
+8.0.14	errors	resp3	FOO	Value	
+8.0.14	errors	resp3	GET	Value	
+8.0.14	errors	resp3	GET a b	Value	
+8.0.14	errors	resp3	GET nokeyspace	Type	
+8.0.14	errors	resp3	HELLO 3	Keys	
+8.0.14	errors	resp3	HELLO 3	Value	.server
+8.0.14	errors	resp3	HELLO 3 4	Type	
+8.0.14	errors	resp3	MGET	Value	
+8.0.14	errors	resp3	PING a b	Type	
+8.0.14	errors	resp3	READONLY x	Type	
+8.0.14	errors	resp3	SCAN	Value	
+8.0.14	errors	resp3	SCAN 0 COUNT 0	Type	
+8.0.14	errors	resp3	SCAN 0 FOO	Value	
+8.0.14	errors	resp3	SET scratch:x 1	Type	
+8.0.14	errors	resp3	foo bar	Value	
+8.0.14	hello	resp2	HELLO	Keys	
+8.0.14	hello	resp2	HELLO	Keys	
+8.0.14	hello	resp2	HELLO	Value	.server
+8.0.14	hello	resp2	HELLO	Value	.server
+8.0.14	hello	resp2	HELLO 2	Keys	
+8.0.14	hello	resp2	HELLO 2	Keys	
+8.0.14	hello	resp2	HELLO 2	Value	.server
+8.0.14	hello	resp2	HELLO 2	Value	.server
+8.0.14	hello	resp2	HELLO 3	Keys	
+8.0.14	hello	resp2	HELLO 3	Value	.server
+8.0.14	info	resp2	INFO	Keys	
+8.0.14	info	resp2	INFO	Keys	Keyspace[extra]
+8.0.14	info	resp2	INFO	Keys	Reconciliation[extra]
+8.0.14	info	resp2	INFO	Keys	Server[extra]
+8.0.14	info	resp2	INFO	Missing	Keyspace.db0
+8.0.14	info	resp2	INFO	Missing	Server.arch_bits
+8.0.14	info	resp2	INFO	Missing	Server.config_file
+8.0.14	info	resp2	INFO	Missing	Server.configured_hz
+8.0.14	info	resp2	INFO	Missing	Server.executable
+8.0.14	info	resp2	INFO	Missing	Server.gcc_version
+8.0.14	info	resp2	INFO	Missing	Server.hz
+8.0.14	info	resp2	INFO	Missing	Server.io_threads_active
+8.0.14	info	resp2	INFO	Missing	Server.listener0
+8.0.14	info	resp2	INFO	Missing	Server.lru_clock
+8.0.14	info	resp2	INFO	Missing	Server.monotonic_clock
+8.0.14	info	resp2	INFO	Missing	Server.multiplexing_api
+8.0.14	info	resp2	INFO	Missing	Server.os
+8.0.14	info	resp2	INFO	Missing	Server.process_supervised
+8.0.14	info	resp2	INFO	Missing	Server.redis_build_id
+8.0.14	info	resp2	INFO	Missing	Server.redis_git_dirty
+8.0.14	info	resp2	INFO	Missing	Server.redis_git_sha1
+8.0.14	info	resp2	INFO	Missing	Server.redis_version
+8.0.14	info	resp2	INFO	Missing	Server.run_id
+8.0.14	info	resp2	INFO	Missing	Server.server_mode
+8.0.14	info	resp2	INFO	Missing	Server.server_name
+8.0.14	info	resp2	INFO	Missing	Server.server_time_usec
+8.0.14	info	resp2	INFO	Missing	Server.tcp_port
+8.0.14	info	resp2	INFO	Missing	Server.uptime_in_days
+8.0.14	info	resp2	INFO	Missing	Server.valkey_version
+8.0.14	info	resp2	INFO SERVER	Keys	Server[extra]
+8.0.14	info	resp2	INFO SERVER	Missing	Server.arch_bits
+8.0.14	info	resp2	INFO SERVER	Missing	Server.config_file
+8.0.14	info	resp2	INFO SERVER	Missing	Server.configured_hz
+8.0.14	info	resp2	INFO SERVER	Missing	Server.executable
+8.0.14	info	resp2	INFO SERVER	Missing	Server.gcc_version
+8.0.14	info	resp2	INFO SERVER	Missing	Server.hz
+8.0.14	info	resp2	INFO SERVER	Missing	Server.io_threads_active
+8.0.14	info	resp2	INFO SERVER	Missing	Server.listener0
+8.0.14	info	resp2	INFO SERVER	Missing	Server.lru_clock
+8.0.14	info	resp2	INFO SERVER	Missing	Server.monotonic_clock
+8.0.14	info	resp2	INFO SERVER	Missing	Server.multiplexing_api
+8.0.14	info	resp2	INFO SERVER	Missing	Server.os
+8.0.14	info	resp2	INFO SERVER	Missing	Server.process_supervised
+8.0.14	info	resp2	INFO SERVER	Missing	Server.redis_build_id
+8.0.14	info	resp2	INFO SERVER	Missing	Server.redis_git_dirty
+8.0.14	info	resp2	INFO SERVER	Missing	Server.redis_git_sha1
+8.0.14	info	resp2	INFO SERVER	Missing	Server.redis_version
+8.0.14	info	resp2	INFO SERVER	Missing	Server.run_id
+8.0.14	info	resp2	INFO SERVER	Missing	Server.server_mode
+8.0.14	info	resp2	INFO SERVER	Missing	Server.server_name
+8.0.14	info	resp2	INFO SERVER	Missing	Server.server_time_usec
+8.0.14	info	resp2	INFO SERVER	Missing	Server.tcp_port
+8.0.14	info	resp2	INFO SERVER	Missing	Server.uptime_in_days
+8.0.14	info	resp2	INFO SERVER	Missing	Server.valkey_version
+8.0.14	info	resp2	INFO all	Keys	
+8.0.14	info	resp2	INFO default	Keys	
+8.0.14	info	resp2	INFO everything	Keys	
+8.0.14	info	resp2	INFO keyspace	Keys	Keyspace[extra]
+8.0.14	info	resp2	INFO keyspace	Missing	Keyspace.db0
+8.0.14	info	resp2	INFO server	Keys	Server[extra]
+8.0.14	info	resp2	INFO server	Missing	Server.arch_bits
+8.0.14	info	resp2	INFO server	Missing	Server.config_file
+8.0.14	info	resp2	INFO server	Missing	Server.configured_hz
+8.0.14	info	resp2	INFO server	Missing	Server.executable
+8.0.14	info	resp2	INFO server	Missing	Server.gcc_version
+8.0.14	info	resp2	INFO server	Missing	Server.hz
+8.0.14	info	resp2	INFO server	Missing	Server.io_threads_active
+8.0.14	info	resp2	INFO server	Missing	Server.listener0
+8.0.14	info	resp2	INFO server	Missing	Server.lru_clock
+8.0.14	info	resp2	INFO server	Missing	Server.monotonic_clock
+8.0.14	info	resp2	INFO server	Missing	Server.multiplexing_api
+8.0.14	info	resp2	INFO server	Missing	Server.os
+8.0.14	info	resp2	INFO server	Missing	Server.process_supervised
+8.0.14	info	resp2	INFO server	Missing	Server.redis_build_id
+8.0.14	info	resp2	INFO server	Missing	Server.redis_git_dirty
+8.0.14	info	resp2	INFO server	Missing	Server.redis_git_sha1
+8.0.14	info	resp2	INFO server	Missing	Server.redis_version
+8.0.14	info	resp2	INFO server	Missing	Server.run_id
+8.0.14	info	resp2	INFO server	Missing	Server.server_mode
+8.0.14	info	resp2	INFO server	Missing	Server.server_name
+8.0.14	info	resp2	INFO server	Missing	Server.server_time_usec
+8.0.14	info	resp2	INFO server	Missing	Server.tcp_port
+8.0.14	info	resp2	INFO server	Missing	Server.uptime_in_days
+8.0.14	info	resp2	INFO server	Missing	Server.valkey_version
+8.0.14	info	resp2	INFO server keyspace	Keys	
+8.0.14	info	resp2	INFO server keyspace	Keys	Server[extra]
+8.0.14	info	resp2	INFO server keyspace	Missing	Server.arch_bits
+8.0.14	info	resp2	INFO server keyspace	Missing	Server.config_file
+8.0.14	info	resp2	INFO server keyspace	Missing	Server.configured_hz
+8.0.14	info	resp2	INFO server keyspace	Missing	Server.executable
+8.0.14	info	resp2	INFO server keyspace	Missing	Server.gcc_version
+8.0.14	info	resp2	INFO server keyspace	Missing	Server.hz
+8.0.14	info	resp2	INFO server keyspace	Missing	Server.io_threads_active
+8.0.14	info	resp2	INFO server keyspace	Missing	Server.listener0
+8.0.14	info	resp2	INFO server keyspace	Missing	Server.lru_clock
+8.0.14	info	resp2	INFO server keyspace	Missing	Server.monotonic_clock
+8.0.14	info	resp2	INFO server keyspace	Missing	Server.multiplexing_api
+8.0.14	info	resp2	INFO server keyspace	Missing	Server.os
+8.0.14	info	resp2	INFO server keyspace	Missing	Server.process_supervised
+8.0.14	info	resp2	INFO server keyspace	Missing	Server.redis_build_id
+8.0.14	info	resp2	INFO server keyspace	Missing	Server.redis_git_dirty
+8.0.14	info	resp2	INFO server keyspace	Missing	Server.redis_git_sha1
+8.0.14	info	resp2	INFO server keyspace	Missing	Server.redis_version
+8.0.14	info	resp2	INFO server keyspace	Missing	Server.run_id
+8.0.14	info	resp2	INFO server keyspace	Missing	Server.server_mode
+8.0.14	info	resp2	INFO server keyspace	Missing	Server.server_name
+8.0.14	info	resp2	INFO server keyspace	Missing	Server.server_time_usec
+8.0.14	info	resp2	INFO server keyspace	Missing	Server.tcp_port
+8.0.14	info	resp2	INFO server keyspace	Missing	Server.uptime_in_days
+8.0.14	info	resp2	INFO server keyspace	Missing	Server.valkey_version
+8.0.14	info	resp3	HELLO 3	Keys	
+8.0.14	info	resp3	HELLO 3	Value	.server
+8.0.14	info	resp3	INFO	Keys	
+8.0.14	info	resp3	INFO	Keys	Keyspace[extra]
+8.0.14	info	resp3	INFO	Keys	Reconciliation[extra]
+8.0.14	info	resp3	INFO	Keys	Server[extra]
+8.0.14	info	resp3	INFO	Missing	Keyspace.db0
+8.0.14	info	resp3	INFO	Missing	Server.arch_bits
+8.0.14	info	resp3	INFO	Missing	Server.config_file
+8.0.14	info	resp3	INFO	Missing	Server.configured_hz
+8.0.14	info	resp3	INFO	Missing	Server.executable
+8.0.14	info	resp3	INFO	Missing	Server.gcc_version
+8.0.14	info	resp3	INFO	Missing	Server.hz
+8.0.14	info	resp3	INFO	Missing	Server.io_threads_active
+8.0.14	info	resp3	INFO	Missing	Server.listener0
+8.0.14	info	resp3	INFO	Missing	Server.lru_clock
+8.0.14	info	resp3	INFO	Missing	Server.monotonic_clock
+8.0.14	info	resp3	INFO	Missing	Server.multiplexing_api
+8.0.14	info	resp3	INFO	Missing	Server.os
+8.0.14	info	resp3	INFO	Missing	Server.process_supervised
+8.0.14	info	resp3	INFO	Missing	Server.redis_build_id
+8.0.14	info	resp3	INFO	Missing	Server.redis_git_dirty
+8.0.14	info	resp3	INFO	Missing	Server.redis_git_sha1
+8.0.14	info	resp3	INFO	Missing	Server.redis_version
+8.0.14	info	resp3	INFO	Missing	Server.run_id
+8.0.14	info	resp3	INFO	Missing	Server.server_mode
+8.0.14	info	resp3	INFO	Missing	Server.server_name
+8.0.14	info	resp3	INFO	Missing	Server.server_time_usec
+8.0.14	info	resp3	INFO	Missing	Server.tcp_port
+8.0.14	info	resp3	INFO	Missing	Server.uptime_in_days
+8.0.14	info	resp3	INFO	Missing	Server.valkey_version
+8.0.14	info	resp3	INFO SERVER	Keys	Server[extra]
+8.0.14	info	resp3	INFO SERVER	Missing	Server.arch_bits
+8.0.14	info	resp3	INFO SERVER	Missing	Server.config_file
+8.0.14	info	resp3	INFO SERVER	Missing	Server.configured_hz
+8.0.14	info	resp3	INFO SERVER	Missing	Server.executable
+8.0.14	info	resp3	INFO SERVER	Missing	Server.gcc_version
+8.0.14	info	resp3	INFO SERVER	Missing	Server.hz
+8.0.14	info	resp3	INFO SERVER	Missing	Server.io_threads_active
+8.0.14	info	resp3	INFO SERVER	Missing	Server.listener0
+8.0.14	info	resp3	INFO SERVER	Missing	Server.lru_clock
+8.0.14	info	resp3	INFO SERVER	Missing	Server.monotonic_clock
+8.0.14	info	resp3	INFO SERVER	Missing	Server.multiplexing_api
+8.0.14	info	resp3	INFO SERVER	Missing	Server.os
+8.0.14	info	resp3	INFO SERVER	Missing	Server.process_supervised
+8.0.14	info	resp3	INFO SERVER	Missing	Server.redis_build_id
+8.0.14	info	resp3	INFO SERVER	Missing	Server.redis_git_dirty
+8.0.14	info	resp3	INFO SERVER	Missing	Server.redis_git_sha1
+8.0.14	info	resp3	INFO SERVER	Missing	Server.redis_version
+8.0.14	info	resp3	INFO SERVER	Missing	Server.run_id
+8.0.14	info	resp3	INFO SERVER	Missing	Server.server_mode
+8.0.14	info	resp3	INFO SERVER	Missing	Server.server_name
+8.0.14	info	resp3	INFO SERVER	Missing	Server.server_time_usec
+8.0.14	info	resp3	INFO SERVER	Missing	Server.tcp_port
+8.0.14	info	resp3	INFO SERVER	Missing	Server.uptime_in_days
+8.0.14	info	resp3	INFO SERVER	Missing	Server.valkey_version
+8.0.14	info	resp3	INFO all	Keys	
+8.0.14	info	resp3	INFO default	Keys	
+8.0.14	info	resp3	INFO everything	Keys	
+8.0.14	info	resp3	INFO keyspace	Keys	Keyspace[extra]
+8.0.14	info	resp3	INFO keyspace	Missing	Keyspace.db0
+8.0.14	info	resp3	INFO server	Keys	Server[extra]
+8.0.14	info	resp3	INFO server	Missing	Server.arch_bits
+8.0.14	info	resp3	INFO server	Missing	Server.config_file
+8.0.14	info	resp3	INFO server	Missing	Server.configured_hz
+8.0.14	info	resp3	INFO server	Missing	Server.executable
+8.0.14	info	resp3	INFO server	Missing	Server.gcc_version
+8.0.14	info	resp3	INFO server	Missing	Server.hz
+8.0.14	info	resp3	INFO server	Missing	Server.io_threads_active
+8.0.14	info	resp3	INFO server	Missing	Server.listener0
+8.0.14	info	resp3	INFO server	Missing	Server.lru_clock
+8.0.14	info	resp3	INFO server	Missing	Server.monotonic_clock
+8.0.14	info	resp3	INFO server	Missing	Server.multiplexing_api
+8.0.14	info	resp3	INFO server	Missing	Server.os
+8.0.14	info	resp3	INFO server	Missing	Server.process_supervised
+8.0.14	info	resp3	INFO server	Missing	Server.redis_build_id
+8.0.14	info	resp3	INFO server	Missing	Server.redis_git_dirty
+8.0.14	info	resp3	INFO server	Missing	Server.redis_git_sha1
+8.0.14	info	resp3	INFO server	Missing	Server.redis_version
+8.0.14	info	resp3	INFO server	Missing	Server.run_id
+8.0.14	info	resp3	INFO server	Missing	Server.server_mode
+8.0.14	info	resp3	INFO server	Missing	Server.server_name
+8.0.14	info	resp3	INFO server	Missing	Server.server_time_usec
+8.0.14	info	resp3	INFO server	Missing	Server.tcp_port
+8.0.14	info	resp3	INFO server	Missing	Server.uptime_in_days
+8.0.14	info	resp3	INFO server	Missing	Server.valkey_version
+8.0.14	info	resp3	INFO server keyspace	Keys	
+8.0.14	info	resp3	INFO server keyspace	Keys	Server[extra]
+8.0.14	info	resp3	INFO server keyspace	Missing	Server.arch_bits
+8.0.14	info	resp3	INFO server keyspace	Missing	Server.config_file
+8.0.14	info	resp3	INFO server keyspace	Missing	Server.configured_hz
+8.0.14	info	resp3	INFO server keyspace	Missing	Server.executable
+8.0.14	info	resp3	INFO server keyspace	Missing	Server.gcc_version
+8.0.14	info	resp3	INFO server keyspace	Missing	Server.hz
+8.0.14	info	resp3	INFO server keyspace	Missing	Server.io_threads_active
+8.0.14	info	resp3	INFO server keyspace	Missing	Server.listener0
+8.0.14	info	resp3	INFO server keyspace	Missing	Server.lru_clock
+8.0.14	info	resp3	INFO server keyspace	Missing	Server.monotonic_clock
+8.0.14	info	resp3	INFO server keyspace	Missing	Server.multiplexing_api
+8.0.14	info	resp3	INFO server keyspace	Missing	Server.os
+8.0.14	info	resp3	INFO server keyspace	Missing	Server.process_supervised
+8.0.14	info	resp3	INFO server keyspace	Missing	Server.redis_build_id
+8.0.14	info	resp3	INFO server keyspace	Missing	Server.redis_git_dirty
+8.0.14	info	resp3	INFO server keyspace	Missing	Server.redis_git_sha1
+8.0.14	info	resp3	INFO server keyspace	Missing	Server.redis_version
+8.0.14	info	resp3	INFO server keyspace	Missing	Server.run_id
+8.0.14	info	resp3	INFO server keyspace	Missing	Server.server_mode
+8.0.14	info	resp3	INFO server keyspace	Missing	Server.server_name
+8.0.14	info	resp3	INFO server keyspace	Missing	Server.server_time_usec
+8.0.14	info	resp3	INFO server keyspace	Missing	Server.tcp_port
+8.0.14	info	resp3	INFO server keyspace	Missing	Server.uptime_in_days
+8.0.14	info	resp3	INFO server keyspace	Missing	Server.valkey_version
+8.0.14	reads	resp3	HELLO 3	Keys	
+8.0.14	reads	resp3	HELLO 3	Value	.server
+8.0.14	scan	resp3	HELLO 3	Keys	
+8.0.14	scan	resp3	HELLO 3	Value	.server
+9.2.2	cluster	resp2	CLUSTER INFO	Missing	cluster_config_last_save_time
+9.2.2	cluster	resp2	CLUSTER INFO	Missing	cluster_config_save_status
+9.2.2	cluster	resp2	CLUSTER INFO	Missing	cluster_current_epoch
+9.2.2	cluster	resp2	CLUSTER INFO	Missing	cluster_io_main_thread_fallbacks
+9.2.2	cluster	resp2	CLUSTER INFO	Missing	cluster_io_threaded_accepts_processed
+9.2.2	cluster	resp2	CLUSTER INFO	Missing	cluster_io_threaded_reads_processed
+9.2.2	cluster	resp2	CLUSTER INFO	Missing	cluster_io_threaded_writes_processed
+9.2.2	cluster	resp2	CLUSTER INFO	Missing	cluster_my_epoch
+9.2.2	cluster	resp2	CLUSTER INFO	Missing	cluster_nodes_fail
+9.2.2	cluster	resp2	CLUSTER INFO	Missing	cluster_nodes_pfail
+9.2.2	cluster	resp2	CLUSTER INFO	Missing	cluster_stats_bytes_received
+9.2.2	cluster	resp2	CLUSTER INFO	Missing	cluster_stats_bytes_sent
+9.2.2	cluster	resp2	CLUSTER INFO	Missing	cluster_stats_messages_received
+9.2.2	cluster	resp2	CLUSTER INFO	Missing	cluster_stats_messages_sent
+9.2.2	cluster	resp2	CLUSTER INFO	Missing	cluster_stats_module_bytes_received
+9.2.2	cluster	resp2	CLUSTER INFO	Missing	cluster_stats_module_bytes_sent
+9.2.2	cluster	resp2	CLUSTER INFO	Missing	cluster_stats_pubsub_bytes_received
+9.2.2	cluster	resp2	CLUSTER INFO	Missing	cluster_stats_pubsub_bytes_sent
+9.2.2	cluster	resp2	CLUSTER INFO	Missing	cluster_voting_nodes_fail
+9.2.2	cluster	resp2	CLUSTER INFO	Missing	cluster_voting_nodes_pfail
+9.2.2	cluster	resp2	CLUSTER INFO	Missing	total_cluster_links_buffer_limit_exceeded
+9.2.2	cluster	resp2	CLUSTER INFO	Missing	total_cluster_links_established_inbound
+9.2.2	cluster	resp2	CLUSTER INFO	Missing	total_cluster_links_established_outbound
+9.2.2	cluster	resp2	CLUSTER NODES	Value	line0.column1
+9.2.2	cluster	resp2	CLUSTER NODES	Value	line0.column6
+9.2.2	cluster	resp2	CLUSTER SHARDS	Keys	[0]
+9.2.2	cluster	resp2	CLUSTER SHARDS	Keys	[0].nodes[0]
+9.2.2	cluster	resp2	CLUSTER SLOTS	Length	[0][2]
+9.2.2	cluster	resp3	CLUSTER INFO	Missing	cluster_config_last_save_time
+9.2.2	cluster	resp3	CLUSTER INFO	Missing	cluster_config_save_status
+9.2.2	cluster	resp3	CLUSTER INFO	Missing	cluster_current_epoch
+9.2.2	cluster	resp3	CLUSTER INFO	Missing	cluster_io_main_thread_fallbacks
+9.2.2	cluster	resp3	CLUSTER INFO	Missing	cluster_io_threaded_accepts_processed
+9.2.2	cluster	resp3	CLUSTER INFO	Missing	cluster_io_threaded_reads_processed
+9.2.2	cluster	resp3	CLUSTER INFO	Missing	cluster_io_threaded_writes_processed
+9.2.2	cluster	resp3	CLUSTER INFO	Missing	cluster_my_epoch
+9.2.2	cluster	resp3	CLUSTER INFO	Missing	cluster_nodes_fail
+9.2.2	cluster	resp3	CLUSTER INFO	Missing	cluster_nodes_pfail
+9.2.2	cluster	resp3	CLUSTER INFO	Missing	cluster_stats_bytes_received
+9.2.2	cluster	resp3	CLUSTER INFO	Missing	cluster_stats_bytes_sent
+9.2.2	cluster	resp3	CLUSTER INFO	Missing	cluster_stats_messages_received
+9.2.2	cluster	resp3	CLUSTER INFO	Missing	cluster_stats_messages_sent
+9.2.2	cluster	resp3	CLUSTER INFO	Missing	cluster_stats_module_bytes_received
+9.2.2	cluster	resp3	CLUSTER INFO	Missing	cluster_stats_module_bytes_sent
+9.2.2	cluster	resp3	CLUSTER INFO	Missing	cluster_stats_pubsub_bytes_received
+9.2.2	cluster	resp3	CLUSTER INFO	Missing	cluster_stats_pubsub_bytes_sent
+9.2.2	cluster	resp3	CLUSTER INFO	Missing	cluster_voting_nodes_fail
+9.2.2	cluster	resp3	CLUSTER INFO	Missing	cluster_voting_nodes_pfail
+9.2.2	cluster	resp3	CLUSTER INFO	Missing	total_cluster_links_buffer_limit_exceeded
+9.2.2	cluster	resp3	CLUSTER INFO	Missing	total_cluster_links_established_inbound
+9.2.2	cluster	resp3	CLUSTER INFO	Missing	total_cluster_links_established_outbound
+9.2.2	cluster	resp3	CLUSTER NODES	Value	line0.column1
+9.2.2	cluster	resp3	CLUSTER NODES	Value	line0.column6
+9.2.2	cluster	resp3	CLUSTER SHARDS	Keys	[0]
+9.2.2	cluster	resp3	CLUSTER SHARDS	Keys	[0].nodes[0]
+9.2.2	cluster	resp3	CLUSTER SLOTS	Length	[0][2]
+9.2.2	cluster	resp3	HELLO 3	Length	.modules
+9.2.2	cluster	resp3	HELLO 3	Value	.server
+9.2.2	command	resp2	COMMAND DOCS get	Length	
+9.2.2	command	resp3	COMMAND DOCS get	Keys	
+9.2.2	command	resp3	HELLO 3	Length	.modules
+9.2.2	command	resp3	HELLO 3	Value	.server
+9.2.2	errors	resp2	CLUSTER	Value	
+9.2.2	errors	resp2	CLUSTER FOO	Value	
+9.2.2	errors	resp2	CLUSTER KEYSLOT	Value	
+9.2.2	errors	resp2	COMMAND FOO	Type	
+9.2.2	errors	resp2	ECHO	Value	
+9.2.2	errors	resp2	ECHO a b	Value	
+9.2.2	errors	resp2	FOO	Value	
+9.2.2	errors	resp2	GET	Value	
+9.2.2	errors	resp2	GET a b	Value	
+9.2.2	errors	resp2	GET nokeyspace	Type	
+9.2.2	errors	resp2	HELLO 3 4	Type	
+9.2.2	errors	resp2	MGET	Value	
+9.2.2	errors	resp2	PING a b	Type	
+9.2.2	errors	resp2	READONLY x	Type	
+9.2.2	errors	resp2	SCAN	Value	
+9.2.2	errors	resp2	SCAN 0 COUNT 0	Type	
+9.2.2	errors	resp2	SCAN 0 FOO	Value	
+9.2.2	errors	resp2	SET scratch:x 1	Type	
+9.2.2	errors	resp2	foo bar	Value	
+9.2.2	errors	resp3	CLUSTER	Value	
+9.2.2	errors	resp3	CLUSTER FOO	Value	
+9.2.2	errors	resp3	CLUSTER KEYSLOT	Value	
+9.2.2	errors	resp3	COMMAND FOO	Type	
+9.2.2	errors	resp3	ECHO	Value	
+9.2.2	errors	resp3	ECHO a b	Value	
+9.2.2	errors	resp3	FOO	Value	
+9.2.2	errors	resp3	GET	Value	
+9.2.2	errors	resp3	GET a b	Value	
+9.2.2	errors	resp3	GET nokeyspace	Type	
+9.2.2	errors	resp3	HELLO 3	Length	.modules
+9.2.2	errors	resp3	HELLO 3	Value	.server
+9.2.2	errors	resp3	HELLO 3 4	Type	
+9.2.2	errors	resp3	MGET	Value	
+9.2.2	errors	resp3	PING a b	Type	
+9.2.2	errors	resp3	READONLY x	Type	
+9.2.2	errors	resp3	SCAN	Value	
+9.2.2	errors	resp3	SCAN 0 COUNT 0	Type	
+9.2.2	errors	resp3	SCAN 0 FOO	Value	
+9.2.2	errors	resp3	SET scratch:x 1	Type	
+9.2.2	errors	resp3	foo bar	Value	
+9.2.2	hello	resp2	HELLO	Length	.modules
+9.2.2	hello	resp2	HELLO	Length	.modules
+9.2.2	hello	resp2	HELLO	Value	.server
+9.2.2	hello	resp2	HELLO	Value	.server
+9.2.2	hello	resp2	HELLO 2	Length	.modules
+9.2.2	hello	resp2	HELLO 2	Length	.modules
+9.2.2	hello	resp2	HELLO 2	Value	.server
+9.2.2	hello	resp2	HELLO 2	Value	.server
+9.2.2	hello	resp2	HELLO 3	Length	.modules
+9.2.2	hello	resp2	HELLO 3	Value	.server
+9.2.2	info	resp2	INFO	Keys	
+9.2.2	info	resp2	INFO	Keys	Keyspace[extra]
+9.2.2	info	resp2	INFO	Keys	Reconciliation[extra]
+9.2.2	info	resp2	INFO	Keys	Server[extra]
+9.2.2	info	resp2	INFO	Missing	Keyspace.db0
+9.2.2	info	resp2	INFO	Missing	Server.arch_bits
+9.2.2	info	resp2	INFO	Missing	Server.clients_hz
+9.2.2	info	resp2	INFO	Missing	Server.config_file
+9.2.2	info	resp2	INFO	Missing	Server.configured_hz
+9.2.2	info	resp2	INFO	Missing	Server.executable
+9.2.2	info	resp2	INFO	Missing	Server.gcc_version
+9.2.2	info	resp2	INFO	Missing	Server.hz
+9.2.2	info	resp2	INFO	Missing	Server.io_threads_active
+9.2.2	info	resp2	INFO	Missing	Server.listener0
+9.2.2	info	resp2	INFO	Missing	Server.lru_clock
+9.2.2	info	resp2	INFO	Missing	Server.monotonic_clock
+9.2.2	info	resp2	INFO	Missing	Server.multiplexing_api
+9.2.2	info	resp2	INFO	Missing	Server.os
+9.2.2	info	resp2	INFO	Missing	Server.process_supervised
+9.2.2	info	resp2	INFO	Missing	Server.redis_build_id
+9.2.2	info	resp2	INFO	Missing	Server.redis_git_dirty
+9.2.2	info	resp2	INFO	Missing	Server.redis_git_sha1
+9.2.2	info	resp2	INFO	Missing	Server.redis_version
+9.2.2	info	resp2	INFO	Missing	Server.run_id
+9.2.2	info	resp2	INFO	Missing	Server.server_mode
+9.2.2	info	resp2	INFO	Missing	Server.server_name
+9.2.2	info	resp2	INFO	Missing	Server.server_time_usec
+9.2.2	info	resp2	INFO	Missing	Server.tcp_port
+9.2.2	info	resp2	INFO	Missing	Server.uptime_in_days
+9.2.2	info	resp2	INFO	Missing	Server.valkey_release_stage
+9.2.2	info	resp2	INFO	Missing	Server.valkey_version
+9.2.2	info	resp2	INFO SERVER	Keys	Server[extra]
+9.2.2	info	resp2	INFO SERVER	Missing	Server.arch_bits
+9.2.2	info	resp2	INFO SERVER	Missing	Server.clients_hz
+9.2.2	info	resp2	INFO SERVER	Missing	Server.config_file
+9.2.2	info	resp2	INFO SERVER	Missing	Server.configured_hz
+9.2.2	info	resp2	INFO SERVER	Missing	Server.executable
+9.2.2	info	resp2	INFO SERVER	Missing	Server.gcc_version
+9.2.2	info	resp2	INFO SERVER	Missing	Server.hz
+9.2.2	info	resp2	INFO SERVER	Missing	Server.io_threads_active
+9.2.2	info	resp2	INFO SERVER	Missing	Server.listener0
+9.2.2	info	resp2	INFO SERVER	Missing	Server.lru_clock
+9.2.2	info	resp2	INFO SERVER	Missing	Server.monotonic_clock
+9.2.2	info	resp2	INFO SERVER	Missing	Server.multiplexing_api
+9.2.2	info	resp2	INFO SERVER	Missing	Server.os
+9.2.2	info	resp2	INFO SERVER	Missing	Server.process_supervised
+9.2.2	info	resp2	INFO SERVER	Missing	Server.redis_build_id
+9.2.2	info	resp2	INFO SERVER	Missing	Server.redis_git_dirty
+9.2.2	info	resp2	INFO SERVER	Missing	Server.redis_git_sha1
+9.2.2	info	resp2	INFO SERVER	Missing	Server.redis_version
+9.2.2	info	resp2	INFO SERVER	Missing	Server.run_id
+9.2.2	info	resp2	INFO SERVER	Missing	Server.server_mode
+9.2.2	info	resp2	INFO SERVER	Missing	Server.server_name
+9.2.2	info	resp2	INFO SERVER	Missing	Server.server_time_usec
+9.2.2	info	resp2	INFO SERVER	Missing	Server.tcp_port
+9.2.2	info	resp2	INFO SERVER	Missing	Server.uptime_in_days
+9.2.2	info	resp2	INFO SERVER	Missing	Server.valkey_release_stage
+9.2.2	info	resp2	INFO SERVER	Missing	Server.valkey_version
+9.2.2	info	resp2	INFO all	Keys	
+9.2.2	info	resp2	INFO default	Keys	
+9.2.2	info	resp2	INFO everything	Keys	
+9.2.2	info	resp2	INFO keyspace	Keys	Keyspace[extra]
+9.2.2	info	resp2	INFO keyspace	Missing	Keyspace.db0
+9.2.2	info	resp2	INFO server	Keys	Server[extra]
+9.2.2	info	resp2	INFO server	Missing	Server.arch_bits
+9.2.2	info	resp2	INFO server	Missing	Server.clients_hz
+9.2.2	info	resp2	INFO server	Missing	Server.config_file
+9.2.2	info	resp2	INFO server	Missing	Server.configured_hz
+9.2.2	info	resp2	INFO server	Missing	Server.executable
+9.2.2	info	resp2	INFO server	Missing	Server.gcc_version
+9.2.2	info	resp2	INFO server	Missing	Server.hz
+9.2.2	info	resp2	INFO server	Missing	Server.io_threads_active
+9.2.2	info	resp2	INFO server	Missing	Server.listener0
+9.2.2	info	resp2	INFO server	Missing	Server.lru_clock
+9.2.2	info	resp2	INFO server	Missing	Server.monotonic_clock
+9.2.2	info	resp2	INFO server	Missing	Server.multiplexing_api
+9.2.2	info	resp2	INFO server	Missing	Server.os
+9.2.2	info	resp2	INFO server	Missing	Server.process_supervised
+9.2.2	info	resp2	INFO server	Missing	Server.redis_build_id
+9.2.2	info	resp2	INFO server	Missing	Server.redis_git_dirty
+9.2.2	info	resp2	INFO server	Missing	Server.redis_git_sha1
+9.2.2	info	resp2	INFO server	Missing	Server.redis_version
+9.2.2	info	resp2	INFO server	Missing	Server.run_id
+9.2.2	info	resp2	INFO server	Missing	Server.server_mode
+9.2.2	info	resp2	INFO server	Missing	Server.server_name
+9.2.2	info	resp2	INFO server	Missing	Server.server_time_usec
+9.2.2	info	resp2	INFO server	Missing	Server.tcp_port
+9.2.2	info	resp2	INFO server	Missing	Server.uptime_in_days
+9.2.2	info	resp2	INFO server	Missing	Server.valkey_release_stage
+9.2.2	info	resp2	INFO server	Missing	Server.valkey_version
+9.2.2	info	resp2	INFO server keyspace	Keys	
+9.2.2	info	resp2	INFO server keyspace	Keys	Server[extra]
+9.2.2	info	resp2	INFO server keyspace	Missing	Server.arch_bits
+9.2.2	info	resp2	INFO server keyspace	Missing	Server.clients_hz
+9.2.2	info	resp2	INFO server keyspace	Missing	Server.config_file
+9.2.2	info	resp2	INFO server keyspace	Missing	Server.configured_hz
+9.2.2	info	resp2	INFO server keyspace	Missing	Server.executable
+9.2.2	info	resp2	INFO server keyspace	Missing	Server.gcc_version
+9.2.2	info	resp2	INFO server keyspace	Missing	Server.hz
+9.2.2	info	resp2	INFO server keyspace	Missing	Server.io_threads_active
+9.2.2	info	resp2	INFO server keyspace	Missing	Server.listener0
+9.2.2	info	resp2	INFO server keyspace	Missing	Server.lru_clock
+9.2.2	info	resp2	INFO server keyspace	Missing	Server.monotonic_clock
+9.2.2	info	resp2	INFO server keyspace	Missing	Server.multiplexing_api
+9.2.2	info	resp2	INFO server keyspace	Missing	Server.os
+9.2.2	info	resp2	INFO server keyspace	Missing	Server.process_supervised
+9.2.2	info	resp2	INFO server keyspace	Missing	Server.redis_build_id
+9.2.2	info	resp2	INFO server keyspace	Missing	Server.redis_git_dirty
+9.2.2	info	resp2	INFO server keyspace	Missing	Server.redis_git_sha1
+9.2.2	info	resp2	INFO server keyspace	Missing	Server.redis_version
+9.2.2	info	resp2	INFO server keyspace	Missing	Server.run_id
+9.2.2	info	resp2	INFO server keyspace	Missing	Server.server_mode
+9.2.2	info	resp2	INFO server keyspace	Missing	Server.server_name
+9.2.2	info	resp2	INFO server keyspace	Missing	Server.server_time_usec
+9.2.2	info	resp2	INFO server keyspace	Missing	Server.tcp_port
+9.2.2	info	resp2	INFO server keyspace	Missing	Server.uptime_in_days
+9.2.2	info	resp2	INFO server keyspace	Missing	Server.valkey_release_stage
+9.2.2	info	resp2	INFO server keyspace	Missing	Server.valkey_version
+9.2.2	info	resp3	HELLO 3	Length	.modules
+9.2.2	info	resp3	HELLO 3	Value	.server
+9.2.2	info	resp3	INFO	Keys	
+9.2.2	info	resp3	INFO	Keys	Keyspace[extra]
+9.2.2	info	resp3	INFO	Keys	Reconciliation[extra]
+9.2.2	info	resp3	INFO	Keys	Server[extra]
+9.2.2	info	resp3	INFO	Missing	Keyspace.db0
+9.2.2	info	resp3	INFO	Missing	Server.arch_bits
+9.2.2	info	resp3	INFO	Missing	Server.clients_hz
+9.2.2	info	resp3	INFO	Missing	Server.config_file
+9.2.2	info	resp3	INFO	Missing	Server.configured_hz
+9.2.2	info	resp3	INFO	Missing	Server.executable
+9.2.2	info	resp3	INFO	Missing	Server.gcc_version
+9.2.2	info	resp3	INFO	Missing	Server.hz
+9.2.2	info	resp3	INFO	Missing	Server.io_threads_active
+9.2.2	info	resp3	INFO	Missing	Server.listener0
+9.2.2	info	resp3	INFO	Missing	Server.lru_clock
+9.2.2	info	resp3	INFO	Missing	Server.monotonic_clock
+9.2.2	info	resp3	INFO	Missing	Server.multiplexing_api
+9.2.2	info	resp3	INFO	Missing	Server.os
+9.2.2	info	resp3	INFO	Missing	Server.process_supervised
+9.2.2	info	resp3	INFO	Missing	Server.redis_build_id
+9.2.2	info	resp3	INFO	Missing	Server.redis_git_dirty
+9.2.2	info	resp3	INFO	Missing	Server.redis_git_sha1
+9.2.2	info	resp3	INFO	Missing	Server.redis_version
+9.2.2	info	resp3	INFO	Missing	Server.run_id
+9.2.2	info	resp3	INFO	Missing	Server.server_mode
+9.2.2	info	resp3	INFO	Missing	Server.server_name
+9.2.2	info	resp3	INFO	Missing	Server.server_time_usec
+9.2.2	info	resp3	INFO	Missing	Server.tcp_port
+9.2.2	info	resp3	INFO	Missing	Server.uptime_in_days
+9.2.2	info	resp3	INFO	Missing	Server.valkey_release_stage
+9.2.2	info	resp3	INFO	Missing	Server.valkey_version
+9.2.2	info	resp3	INFO SERVER	Keys	Server[extra]
+9.2.2	info	resp3	INFO SERVER	Missing	Server.arch_bits
+9.2.2	info	resp3	INFO SERVER	Missing	Server.clients_hz
+9.2.2	info	resp3	INFO SERVER	Missing	Server.config_file
+9.2.2	info	resp3	INFO SERVER	Missing	Server.configured_hz
+9.2.2	info	resp3	INFO SERVER	Missing	Server.executable
+9.2.2	info	resp3	INFO SERVER	Missing	Server.gcc_version
+9.2.2	info	resp3	INFO SERVER	Missing	Server.hz
+9.2.2	info	resp3	INFO SERVER	Missing	Server.io_threads_active
+9.2.2	info	resp3	INFO SERVER	Missing	Server.listener0
+9.2.2	info	resp3	INFO SERVER	Missing	Server.lru_clock
+9.2.2	info	resp3	INFO SERVER	Missing	Server.monotonic_clock
+9.2.2	info	resp3	INFO SERVER	Missing	Server.multiplexing_api
+9.2.2	info	resp3	INFO SERVER	Missing	Server.os
+9.2.2	info	resp3	INFO SERVER	Missing	Server.process_supervised
+9.2.2	info	resp3	INFO SERVER	Missing	Server.redis_build_id
+9.2.2	info	resp3	INFO SERVER	Missing	Server.redis_git_dirty
+9.2.2	info	resp3	INFO SERVER	Missing	Server.redis_git_sha1
+9.2.2	info	resp3	INFO SERVER	Missing	Server.redis_version
+9.2.2	info	resp3	INFO SERVER	Missing	Server.run_id
+9.2.2	info	resp3	INFO SERVER	Missing	Server.server_mode
+9.2.2	info	resp3	INFO SERVER	Missing	Server.server_name
+9.2.2	info	resp3	INFO SERVER	Missing	Server.server_time_usec
+9.2.2	info	resp3	INFO SERVER	Missing	Server.tcp_port
+9.2.2	info	resp3	INFO SERVER	Missing	Server.uptime_in_days
+9.2.2	info	resp3	INFO SERVER	Missing	Server.valkey_release_stage
+9.2.2	info	resp3	INFO SERVER	Missing	Server.valkey_version
+9.2.2	info	resp3	INFO all	Keys	
+9.2.2	info	resp3	INFO default	Keys	
+9.2.2	info	resp3	INFO everything	Keys	
+9.2.2	info	resp3	INFO keyspace	Keys	Keyspace[extra]
+9.2.2	info	resp3	INFO keyspace	Missing	Keyspace.db0
+9.2.2	info	resp3	INFO server	Keys	Server[extra]
+9.2.2	info	resp3	INFO server	Missing	Server.arch_bits
+9.2.2	info	resp3	INFO server	Missing	Server.clients_hz
+9.2.2	info	resp3	INFO server	Missing	Server.config_file
+9.2.2	info	resp3	INFO server	Missing	Server.configured_hz
+9.2.2	info	resp3	INFO server	Missing	Server.executable
+9.2.2	info	resp3	INFO server	Missing	Server.gcc_version
+9.2.2	info	resp3	INFO server	Missing	Server.hz
+9.2.2	info	resp3	INFO server	Missing	Server.io_threads_active
+9.2.2	info	resp3	INFO server	Missing	Server.listener0
+9.2.2	info	resp3	INFO server	Missing	Server.lru_clock
+9.2.2	info	resp3	INFO server	Missing	Server.monotonic_clock
+9.2.2	info	resp3	INFO server	Missing	Server.multiplexing_api
+9.2.2	info	resp3	INFO server	Missing	Server.os
+9.2.2	info	resp3	INFO server	Missing	Server.process_supervised
+9.2.2	info	resp3	INFO server	Missing	Server.redis_build_id
+9.2.2	info	resp3	INFO server	Missing	Server.redis_git_dirty
+9.2.2	info	resp3	INFO server	Missing	Server.redis_git_sha1
+9.2.2	info	resp3	INFO server	Missing	Server.redis_version
+9.2.2	info	resp3	INFO server	Missing	Server.run_id
+9.2.2	info	resp3	INFO server	Missing	Server.server_mode
+9.2.2	info	resp3	INFO server	Missing	Server.server_name
+9.2.2	info	resp3	INFO server	Missing	Server.server_time_usec
+9.2.2	info	resp3	INFO server	Missing	Server.tcp_port
+9.2.2	info	resp3	INFO server	Missing	Server.uptime_in_days
+9.2.2	info	resp3	INFO server	Missing	Server.valkey_release_stage
+9.2.2	info	resp3	INFO server	Missing	Server.valkey_version
+9.2.2	info	resp3	INFO server keyspace	Keys	
+9.2.2	info	resp3	INFO server keyspace	Keys	Server[extra]
+9.2.2	info	resp3	INFO server keyspace	Missing	Server.arch_bits
+9.2.2	info	resp3	INFO server keyspace	Missing	Server.clients_hz
+9.2.2	info	resp3	INFO server keyspace	Missing	Server.config_file
+9.2.2	info	resp3	INFO server keyspace	Missing	Server.configured_hz
+9.2.2	info	resp3	INFO server keyspace	Missing	Server.executable
+9.2.2	info	resp3	INFO server keyspace	Missing	Server.gcc_version
+9.2.2	info	resp3	INFO server keyspace	Missing	Server.hz
+9.2.2	info	resp3	INFO server keyspace	Missing	Server.io_threads_active
+9.2.2	info	resp3	INFO server keyspace	Missing	Server.listener0
+9.2.2	info	resp3	INFO server keyspace	Missing	Server.lru_clock
+9.2.2	info	resp3	INFO server keyspace	Missing	Server.monotonic_clock
+9.2.2	info	resp3	INFO server keyspace	Missing	Server.multiplexing_api
+9.2.2	info	resp3	INFO server keyspace	Missing	Server.os
+9.2.2	info	resp3	INFO server keyspace	Missing	Server.process_supervised
+9.2.2	info	resp3	INFO server keyspace	Missing	Server.redis_build_id
+9.2.2	info	resp3	INFO server keyspace	Missing	Server.redis_git_dirty
+9.2.2	info	resp3	INFO server keyspace	Missing	Server.redis_git_sha1
+9.2.2	info	resp3	INFO server keyspace	Missing	Server.redis_version
+9.2.2	info	resp3	INFO server keyspace	Missing	Server.run_id
+9.2.2	info	resp3	INFO server keyspace	Missing	Server.server_mode
+9.2.2	info	resp3	INFO server keyspace	Missing	Server.server_name
+9.2.2	info	resp3	INFO server keyspace	Missing	Server.server_time_usec
+9.2.2	info	resp3	INFO server keyspace	Missing	Server.tcp_port
+9.2.2	info	resp3	INFO server keyspace	Missing	Server.uptime_in_days
+9.2.2	info	resp3	INFO server keyspace	Missing	Server.valkey_release_stage
+9.2.2	info	resp3	INFO server keyspace	Missing	Server.valkey_version
+9.2.2	reads	resp3	HELLO 3	Length	.modules
+9.2.2	reads	resp3	HELLO 3	Value	.server
+9.2.2	scan	resp3	HELLO 3	Length	.modules
+9.2.2	scan	resp3	HELLO 3	Value	.server
