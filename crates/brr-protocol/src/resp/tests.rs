@@ -473,43 +473,79 @@ fn test_vectored_empty_take() {
 
 // --- RESP3 tests ---
 
-#[test]
-fn test_serialize_resp3_null() {
+fn serialize_as(value: &RespValue, protocol: ProtocolVersion) -> Vec<u8> {
     let mut buf = VectoredBuf::new();
-    RespValue::Null.serialize(&mut buf);
-    assert_eq!(vectored_to_bytes(&mut buf), b"_\r\n");
+    buf.set_protocol(protocol);
+    value.serialize(&mut buf);
+    vectored_to_bytes(&mut buf)
 }
 
-#[test]
-fn test_serialize_resp3_map() {
-    let mut buf = VectoredBuf::new();
-    let map = RespValue::Map(vec![
+fn sample_map() -> RespValue {
+    RespValue::Map(vec![
         (
             RespValue::bulk(b"key".to_vec()),
             RespValue::bulk(b"value".to_vec()),
         ),
         (RespValue::bulk(b"count".to_vec()), RespValue::Integer(42)),
-    ]);
-    map.serialize(&mut buf);
+    ])
+}
+
+#[test]
+fn test_serialize_resp3_null() {
     assert_eq!(
-        vectored_to_bytes(&mut buf),
+        serialize_as(&RespValue::Null, ProtocolVersion::Resp3),
+        b"_\r\n"
+    );
+}
+
+#[test]
+fn test_serialize_null_downgrades_for_resp2() {
+    // Valkey's addReplyNull sends `$-1` to a RESP2 client.
+    assert_eq!(
+        serialize_as(&RespValue::Null, ProtocolVersion::Resp2),
+        b"$-1\r\n"
+    );
+}
+
+#[test]
+fn test_serialize_resp3_map() {
+    assert_eq!(
+        serialize_as(&sample_map(), ProtocolVersion::Resp3),
         b"%2\r\n$3\r\nkey\r\n$5\r\nvalue\r\n$5\r\ncount\r\n:42\r\n"
     );
 }
 
 #[test]
-fn test_serialize_resp3_empty_map() {
-    let mut buf = VectoredBuf::new();
-    RespValue::Map(vec![]).serialize(&mut buf);
-    assert_eq!(vectored_to_bytes(&mut buf), b"%0\r\n");
+fn test_serialize_map_downgrades_for_resp2() {
+    // Valkey's addReplyMapLen sends a RESP2 client a flat array of twice the
+    // entry count.
+    assert_eq!(
+        serialize_as(&sample_map(), ProtocolVersion::Resp2),
+        b"*4\r\n$3\r\nkey\r\n$5\r\nvalue\r\n$5\r\ncount\r\n:42\r\n"
+    );
 }
 
 #[test]
-fn test_vectored_resp3_null() {
-    let mut buf = VectoredBuf::new();
-    RespValue::Null.serialize(&mut buf);
-    let bytes = vectored_to_bytes(&mut buf);
-    assert_eq!(bytes, b"_\r\n");
+fn test_serialize_nested_map_downgrades_for_resp2() {
+    let nested = RespValue::array(vec![RespValue::Map(vec![(
+        RespValue::bulk(b"inner".to_vec()),
+        RespValue::Map(vec![(RespValue::bulk(b"v".to_vec()), RespValue::Null)]),
+    )])]);
+    assert_eq!(
+        serialize_as(&nested, ProtocolVersion::Resp2),
+        b"*1\r\n*2\r\n$5\r\ninner\r\n*2\r\n$1\r\nv\r\n$-1\r\n"
+    );
+    assert_eq!(
+        serialize_as(&nested, ProtocolVersion::Resp3),
+        b"*1\r\n%1\r\n$5\r\ninner\r\n%1\r\n$1\r\nv\r\n_\r\n"
+    );
+}
+
+#[test]
+fn test_serialize_empty_map() {
+    let empty = RespValue::Map(vec![]);
+    assert_eq!(serialize_as(&empty, ProtocolVersion::Resp3), b"%0\r\n");
+    assert_eq!(serialize_as(&empty, ProtocolVersion::Resp2), b"*0\r\n");
 }
 
 #[test]
