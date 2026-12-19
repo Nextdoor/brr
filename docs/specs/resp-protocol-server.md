@@ -75,7 +75,7 @@ requests correctly.
 | `PING [message]` | Returns `PONG` or echoes the message |
 | `ECHO message` | Echoes the message |
 | `CLUSTER SLOTS` | Returns a legacy routing view aggregated from shard-owned slot-group ranges; Kubernetes omits shards without an online primary, while static mode reflects the configured routes. From local `Propagating`, it must not advertise the withdrawing local node while another online node of its shard is known; if the local node is the shard's primary, the first other online node is advertised as primary instead. With no other online node, the local node stays advertised until `Draining` |
-| `CLUSTER SHARDS` | Returns shard membership with stable node identity and current role/health metadata. Follows the same withdrawal rule as `CLUSTER SLOTS`; the withdrawing local node is advertised as an unavailable replica |
+| `CLUSTER SHARDS` | Returns shard membership with stable node identity and current role/health metadata; a node's `health` is `online` or, as in Valkey, `fail`. Follows the same withdrawal rule as `CLUSTER SLOTS`; the withdrawing local node is advertised as an unavailable replica |
 | `CLUSTER NODES` | Returns cluster membership in Valkey-compatible text form, including failed-node flags and the `myself` flag on the answering node's line. Follows the same withdrawal rule as `CLUSTER SLOTS`; the withdrawing local node is flagged as a failed replica |
 | `CLUSTER INFO` | Returns cluster health and slot summary based on routing availability |
 | `CLUSTER KEYSLOT key` | Returns the Valkey cluster slot for the key |
