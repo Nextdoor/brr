@@ -50,7 +50,9 @@ fn cluster_nodes_link_state(node: AdvertisedNode<'_>) -> &'static str {
 }
 
 /// One CLUSTER SHARDS node entry: a map, as Valkey's
-/// `addNodeDetailsToShardReply` builds it (a flat array on RESP2).
+/// `addNodeDetailsToShardReply` builds it (a flat array on RESP2), with its
+/// keys in Valkey's order: `id`, `port`, `ip`, `endpoint`, `role`,
+/// `replication-offset`, `health`.
 fn cluster_shards_node_map(node: AdvertisedNode<'_>) -> RespValue {
     let health: &'static [u8] = if node.state == AdvertisedNodeState::Online {
         b"online"
@@ -63,16 +65,16 @@ fn cluster_shards_node_map(node: AdvertisedNode<'_>) -> RespValue {
             RespValue::bulk(node.node.id.as_bytes().to_vec()),
         ),
         (
-            label(b"endpoint"),
-            RespValue::bulk(node.node.host.as_bytes().to_vec()),
+            label(b"port"),
+            RespValue::Integer(i64::from(node.node.port)),
         ),
         (
             label(b"ip"),
             RespValue::bulk(node.node.host.as_bytes().to_vec()),
         ),
         (
-            label(b"port"),
-            RespValue::Integer(i64::from(node.node.port)),
+            label(b"endpoint"),
+            RespValue::bulk(node.node.host.as_bytes().to_vec()),
         ),
         (
             label(b"role"),

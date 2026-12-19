@@ -112,15 +112,16 @@ fn node_builders_field_layout() {
     assert_eq!(as_int(&slots_arr[1]), 6380);
     assert_eq!(bulk_string(&slots_arr[2]), "abc");
 
-    // cluster_shards_node_map: Valkey's keys, in Valkey's order
+    // cluster_shards_node_map: Valkey's keys, in the order Valkey 8.0 and 9.2
+    // send them (port before ip and endpoint)
     let shards_resp = cluster_shards_node_map(node);
     assert_eq!(
         map_keys(&shards_resp),
         [
             "id",
-            "endpoint",
-            "ip",
             "port",
+            "ip",
+            "endpoint",
             "role",
             "replication-offset",
             "health"
