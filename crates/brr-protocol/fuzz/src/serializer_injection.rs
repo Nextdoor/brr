@@ -43,23 +43,36 @@ impl<'a> Arbitrary<'a> for ArbRespValue {
     }
 }
 
+/// The selector byte that picks [`RespValue::Verbatim`]. Every other byte
+/// picks `byte % 8` (`byte % 6` past [`MAX_GEN_DEPTH`]), which is how the
+/// generator read its selector before `Verbatim` existed, so the committed
+/// regression seeds still decode to the values they were found as. The
+/// `fuzz_seed_replay` test `serializer_injection_seeds_decode_as_before`
+/// checks that no seed uses this byte.
+const VERBATIM_SELECTOR: u8 = 0xFD;
+
 /// Build one `RespValue`, tracking `depth` so nesting stays under the parser's
-/// ceiling. Leaf variants (indices 0..=6) carry the injection-relevant content;
-/// aggregates (7, 8) recurse. Past [`MAX_GEN_DEPTH`] only leaves are emitted.
+/// ceiling. Leaf variants (indices 0..=5, and `Verbatim`) carry the
+/// injection-relevant content; aggregates (6, 7) recurse. Past
+/// [`MAX_GEN_DEPTH`] only leaves are emitted.
 fn gen_value(u: &mut Unstructured, depth: usize) -> Result<RespValue> {
-    let variants: u32 = if depth >= MAX_GEN_DEPTH { 7 } else { 9 };
-    Ok(match u.int_in_range(0..=variants - 1)? {
+    // One byte, as `int_in_range(0..=7)` read it, so old seeds keep their shape.
+    let selector = u8::arbitrary(u)?;
+    if selector == VERBATIM_SELECTOR {
+        return Ok(RespValue::Verbatim {
+            format: <[u8; 3]>::arbitrary(u)?,
+            data: Bytes::from(Vec::<u8>::arbitrary(u)?),
+        });
+    }
+    let variants: u8 = if depth >= MAX_GEN_DEPTH { 6 } else { 8 };
+    Ok(match selector % variants {
         0 => RespValue::SimpleString(String::arbitrary(u)?),
         1 => RespValue::Error(String::arbitrary(u)?),
         2 => RespValue::Integer(i64::arbitrary(u)?),
         3 => RespValue::BulkString(None),
         4 => RespValue::BulkString(Some(Bytes::from(Vec::<u8>::arbitrary(u)?))),
         5 => RespValue::Null,
-        6 => RespValue::Verbatim {
-            format: <[u8; 3]>::arbitrary(u)?,
-            data: Bytes::from(Vec::<u8>::arbitrary(u)?),
-        },
-        7 => {
+        6 => {
             // Array: null a fraction of the time, else 0..=MAX_ELEMENTS items.
             if u.ratio(1u8, 4u8)? {
                 RespValue::Array(None)
@@ -133,6 +146,26 @@ pub fn run(input: ArbRespValue) {
     let value = input.0;
     assert_single_frame(&value, ProtocolVersion::Resp2);
     assert_single_frame(&value, ProtocolVersion::Resp3);
+}
+
+/// True when `value` is or contains a [`RespValue::Verbatim`].
+pub fn contains_verbatim(value: &RespValue) -> bool {
+    match value {
+        RespValue::Verbatim { .. } => true,
+        RespValue::Array(Some(items)) => items.iter().any(contains_verbatim),
+        RespValue::Map(entries) => entries
+            .iter()
+            .any(|(k, v)| contains_verbatim(k) || contains_verbatim(v)),
+        _ => false,
+    }
+}
+
+/// Decode raw bytes into the value the harness would serialize, as libFuzzer
+/// decodes them; `None` when the bytes do not decode.
+pub fn decode(data: &[u8]) -> Option<RespValue> {
+    <ArbRespValue as Arbitrary>::arbitrary_take_rest(Unstructured::new(data))
+        .ok()
+        .map(|input| input.0)
 }
 
 /// Decode raw bytes the way libFuzzer does and run the harness;

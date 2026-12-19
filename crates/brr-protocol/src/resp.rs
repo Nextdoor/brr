@@ -336,6 +336,9 @@ impl RespValue {
 }
 
 /// Write a non-null bulk string: `$<len>\r\n<data>\r\n`.
+///
+/// This is the GET-hit reply, so keep it inlined into `serialize`.
+#[inline]
 fn put_bulk(buf: &mut VectoredBuf, data: &Bytes) {
     // Coalesce '$' + length + CRLF into one put_framing call.
     let mut tmp = [0u8; 24]; // '$' + max 20 digits + '\r\n'
