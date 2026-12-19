@@ -2772,6 +2772,69 @@ fn test_uring_hello_default_version() {
 }
 
 #[test]
+fn test_uring_hello_unsupported_version_replies_noproto() {
+    brr_testutil::uring::start(async {
+        let (state, _tmp) = make_state_with_data().await;
+        let state = Arc::new(state);
+        let (mut client, server) = spawn_uring_handler(state).await;
+
+        // HELLO 4, then a GET miss: the connection stays usable and on RESP2,
+        // so the miss is `$-1` rather than RESP3's `_`.
+        let BufResult(result, _) = client
+            .write_all(
+                b"*2\r\n$5\r\nHELLO\r\n$1\r\n4\r\n*2\r\n$3\r\nGET\r\n$13\r\nbench:missing\r\n"
+                    .to_vec(),
+            )
+            .await;
+        result.unwrap();
+
+        // Valkey replies with NOPROTO as the error code, not an ERR prefix,
+        // so clients can match on it to fall back to RESP2.
+        let expected = "-NOPROTO unsupported protocol version\r\n$-1\r\n";
+        let data = uring_read_until(&mut client, expected.len(), Duration::from_secs(2)).await;
+        assert_eq!(std::str::from_utf8(&data).unwrap(), expected);
+
+        client.shutdown().await.unwrap();
+        server.await.unwrap();
+    });
+}
+
+#[test]
+fn test_uring_hello_unsupported_version_keeps_resp3() {
+    brr_testutil::uring::start(async {
+        let (state, _tmp) = make_state_with_data().await;
+        let state = Arc::new(state);
+        let (mut client, server) = spawn_uring_handler(state).await;
+
+        // HELLO 3, HELLO 4, then a GET miss: the rejected HELLO must leave the
+        // connection on RESP3, so the miss is `_` rather than RESP2's `$-1`.
+        let BufResult(result, _) = client
+            .write_all(
+                b"*2\r\n$5\r\nHELLO\r\n$1\r\n3\r\n\
+                  *2\r\n$5\r\nHELLO\r\n$1\r\n4\r\n\
+                  *2\r\n$3\r\nGET\r\n$13\r\nbench:missing\r\n"
+                    .to_vec(),
+            )
+            .await;
+        result.unwrap();
+
+        client.shutdown().await.unwrap();
+        let data = uring_read_to_eof(&mut client, Duration::from_secs(2)).await;
+        let response = std::str::from_utf8(&data).unwrap();
+        assert!(
+            response.starts_with('%'),
+            "HELLO 3 must reply with a map: {response}"
+        );
+        assert!(
+            response.ends_with("-NOPROTO unsupported protocol version\r\n_\r\n"),
+            "HELLO 4 must be rejected without leaving RESP3: {response}"
+        );
+
+        server.await.unwrap();
+    });
+}
+
+#[test]
 fn test_uring_invalid_command() {
     brr_testutil::uring::start(async {
         let (state, _tmp) = make_state_with_data().await;
