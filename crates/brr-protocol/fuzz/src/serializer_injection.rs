@@ -44,10 +44,10 @@ impl<'a> Arbitrary<'a> for ArbRespValue {
 }
 
 /// Build one `RespValue`, tracking `depth` so nesting stays under the parser's
-/// ceiling. Leaf variants (indices 0..=5) carry the injection-relevant content;
-/// aggregates (6, 7) recurse. Past [`MAX_GEN_DEPTH`] only leaves are emitted.
+/// ceiling. Leaf variants (indices 0..=6) carry the injection-relevant content;
+/// aggregates (7, 8) recurse. Past [`MAX_GEN_DEPTH`] only leaves are emitted.
 fn gen_value(u: &mut Unstructured, depth: usize) -> Result<RespValue> {
-    let variants: u32 = if depth >= MAX_GEN_DEPTH { 6 } else { 8 };
+    let variants: u32 = if depth >= MAX_GEN_DEPTH { 7 } else { 9 };
     Ok(match u.int_in_range(0..=variants - 1)? {
         0 => RespValue::SimpleString(String::arbitrary(u)?),
         1 => RespValue::Error(String::arbitrary(u)?),
@@ -55,7 +55,11 @@ fn gen_value(u: &mut Unstructured, depth: usize) -> Result<RespValue> {
         3 => RespValue::BulkString(None),
         4 => RespValue::BulkString(Some(Bytes::from(Vec::<u8>::arbitrary(u)?))),
         5 => RespValue::Null,
-        6 => {
+        6 => RespValue::Verbatim {
+            format: <[u8; 3]>::arbitrary(u)?,
+            data: Bytes::from(Vec::<u8>::arbitrary(u)?),
+        },
+        7 => {
             // Array: null a fraction of the time, else 0..=MAX_ELEMENTS items.
             if u.ratio(1u8, 4u8)? {
                 RespValue::Array(None)

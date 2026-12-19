@@ -19,7 +19,7 @@ Brr supports Valkey hash tags for co-locating related keys on the same shard. If
 ## Protocol Support
 
 - **RESP2 protocol (default):** Widely supported by all Valkey clients; used unless RESP3 is negotiated
-- **RESP3 protocol:** Negotiated via the `HELLO` command; null values use `_\r\n` and map-shaped replies such as `HELLO` use the map type. As in Valkey, RESP2 clients get `$-1` for those nulls and a flat key-value array for those maps
+- **RESP3 protocol:** Negotiated via the `HELLO` command; null values use `_\r\n`, map-shaped replies such as `HELLO` use the map type, and text replies such as `INFO` are `txt` verbatim strings. As in Valkey, RESP2 clients get `$-1` for those nulls, a flat key-value array for those maps, and bulk strings for that text
 
 ## Supported Commands
 
@@ -33,13 +33,13 @@ Brr supports Valkey hash tags for co-locating related keys on the same shard. If
 | `ECHO message` | Echo back | Bulk string | Testing |
 | `CLUSTER SLOTS` | Slot mapping | Nested array | Client routing |
 | `CLUSTER SHARDS` | Shard membership | Array of shard maps (flat arrays on RESP2) | Roles, health (`online` or `fail`), and slot ranges |
-| `CLUSTER NODES` | Cluster state | Bulk string (space-separated lines) | Admin/debugging |
-| `CLUSTER INFO` | Cluster stats | Bulk string | Health monitoring |
+| `CLUSTER NODES` | Cluster state | Verbatim string on RESP3, bulk string on RESP2 (space-separated lines) | Admin/debugging |
+| `CLUSTER INFO` | Cluster stats | Verbatim string on RESP3, bulk string on RESP2 | Health monitoring |
 | `CLUSTER KEYSLOT key` | Compute slot | Integer | Debugging |
 | `READONLY` | Enable replica reads | "OK" | Compatibility no-op; does not change server routing |
 | `READWRITE` | Disable replica reads | "OK" | Compatibility no-op; does not change server routing |
 | `ASKING` | Prepare for redirect | "OK" | Compatibility no-op; does not change server routing |
-| `INFO [section]` | Server info | Bulk string | Monitoring |
+| `INFO [section]` | Server info | Verbatim string on RESP3, bulk string on RESP2 | Monitoring |
 | `COMMAND` | Command metadata | Array | Client compatibility |
 | `COMMAND DOCS [cmd...]` | Command docs | Empty map (empty array on RESP2) | Client compatibility |
 | `HELLO [protover]` | Protocol negotiation | Map (RESP3) or array (RESP2) | Switches to RESP3 when `protover` is 3 and back with 2; without `protover`, keeps the current protocol |

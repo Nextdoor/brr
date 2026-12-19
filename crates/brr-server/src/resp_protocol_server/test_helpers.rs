@@ -75,6 +75,17 @@ pub(super) fn bulk_string(resp: &RespValue) -> String {
     }
 }
 
+/// The text of a `txt` verbatim string reply (INFO, CLUSTER INFO, CLUSTER NODES).
+pub(super) fn verbatim_text(resp: &RespValue) -> String {
+    match resp {
+        RespValue::Verbatim {
+            format: [b't', b'x', b't'],
+            data,
+        } => String::from_utf8(data.to_vec()).unwrap(),
+        other => panic!("expected txt Verbatim, got {other:?}"),
+    }
+}
+
 pub(super) fn as_array(resp: &RespValue) -> &[RespValue] {
     match resp {
         RespValue::Array(Some(items)) => items,

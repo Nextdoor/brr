@@ -84,7 +84,7 @@ async fn test_cluster_nodes_single_shard_default() {
     let state = make_state(manager, 0);
     let resp = run(&state, Command::ClusterNodes).await;
 
-    let output = bulk_string(&resp);
+    let output = verbatim_text(&resp);
     let lines: Vec<&str> = output.trim().lines().collect();
     assert_eq!(lines.len(), 1);
     assert!(lines[0].contains("master"));
@@ -98,7 +98,7 @@ async fn test_cluster_info_single_shard_default() {
     let state = make_state(manager, 0);
     let resp = run(&state, Command::ClusterInfo).await;
 
-    let info = bulk_string(&resp);
+    let info = verbatim_text(&resp);
     assert!(info.contains("cluster_slots_assigned:16384"));
     assert!(info.contains("cluster_known_nodes:1"));
     assert!(info.contains("cluster_size:1"));
@@ -324,7 +324,7 @@ async fn test_cluster_nodes_multi_shard() {
     let state = make_state(manager, 0);
     let resp = run(&state, Command::ClusterNodes).await;
 
-    let output = bulk_string(&resp);
+    let output = verbatim_text(&resp);
     let lines: Vec<&str> = output.trim().lines().collect();
     assert_eq!(lines.len(), 6);
 
@@ -360,7 +360,7 @@ async fn test_cluster_info_multi_shard() {
     let state = make_state(manager, 0);
     let resp = run(&state, Command::ClusterInfo).await;
 
-    let info = bulk_string(&resp);
+    let info = verbatim_text(&resp);
     assert!(info.contains("cluster_state:ok"));
     assert!(info.contains("cluster_slots_assigned:16384"));
     assert!(info.contains("cluster_slots_ok:16384"));
@@ -393,7 +393,7 @@ async fn test_cluster_nodes_report_failed_shards() {
     let state = make_state(manager, 0);
     let resp = run(&state, Command::ClusterNodes).await;
 
-    let output = bulk_string(&resp);
+    let output = verbatim_text(&resp);
     let lines: Vec<&str> = output.trim().lines().collect();
     assert_eq!(lines.len(), 6);
     let shard2_primary = lines
@@ -416,7 +416,7 @@ async fn test_cluster_info_reports_unavailable_shard() {
     let state = make_state(manager, 0);
     let resp = run(&state, Command::ClusterInfo).await;
 
-    let info = bulk_string(&resp);
+    let info = verbatim_text(&resp);
     assert!(info.contains("cluster_state:fail"));
     assert!(info.contains("cluster_slots_assigned:16384"));
     assert!(info.contains("cluster_slots_ok:11008"));
@@ -459,7 +459,7 @@ async fn test_cluster_info_stays_ok_when_ready_higher_ordinal_is_primary() {
     let state = make_state(manager, 0);
     let resp = run(&state, Command::ClusterInfo).await;
 
-    let info = bulk_string(&resp);
+    let info = verbatim_text(&resp);
     assert!(info.contains("cluster_state:ok"));
     assert!(info.contains("cluster_slots_ok:16384"));
     assert!(info.contains("cluster_slots_fail:0"));
@@ -472,7 +472,7 @@ async fn test_cluster_nodes_report_promoted_ready_primary_consistently() {
     let state = make_state(manager, 0);
     let resp = run(&state, Command::ClusterNodes).await;
 
-    let output = bulk_string(&resp);
+    let output = verbatim_text(&resp);
     let lines: Vec<&str> = output.trim().lines().collect();
     let shard2_primary = lines
         .iter()
@@ -502,7 +502,7 @@ async fn test_node_ids_consistent_across_commands() {
     let slots_primary_id = bulk_string(&as_array(&entry0[2])[2]);
 
     let nodes_resp = run(&state, Command::ClusterNodes).await;
-    let output = bulk_string(&nodes_resp);
+    let output = verbatim_text(&nodes_resp);
     let shard0_line = output
         .lines()
         .find(|l| l.contains("shard0-primary"))
@@ -1462,7 +1462,7 @@ async fn test_simple_commands() {
 
     // INFO (all sections)
     let resp = run(&state, Command::Info { section: None }).await;
-    let info = bulk_string(&resp);
+    let info = verbatim_text(&resp);
     assert_crlf_lines(&info);
     assert!(
         info.contains("brr_name:BRR"),
@@ -1497,7 +1497,7 @@ async fn test_simple_commands() {
         },
     )
     .await;
-    let info = bulk_string(&resp);
+    let info = verbatim_text(&resp);
     assert!(
         info.contains("# Server"),
         "expected Server section, got: {info}"
@@ -1515,7 +1515,7 @@ async fn test_simple_commands() {
         },
     )
     .await;
-    let info = bulk_string(&resp);
+    let info = verbatim_text(&resp);
     assert!(
         info.is_empty(),
         "expected empty for unknown section, got: {info}"
@@ -1552,7 +1552,7 @@ async fn test_info_section_filters_are_case_insensitive() {
         },
     )
     .await;
-    let info = bulk_string(&resp);
+    let info = verbatim_text(&resp);
     assert!(
         info.contains("# Server"),
         "expected Server section, got: {info}"
@@ -1575,7 +1575,7 @@ async fn test_info_availability_zone_present_only_when_configured() {
         },
     )
     .await;
-    let info = bulk_string(&resp);
+    let info = verbatim_text(&resp);
     assert!(
         !info.contains("availability_zone"),
         "did not expect availability_zone without TOPOLOGY_ZONE, got: {info}"
@@ -1589,7 +1589,7 @@ async fn test_info_availability_zone_present_only_when_configured() {
         },
     )
     .await;
-    let info = bulk_string(&resp);
+    let info = verbatim_text(&resp);
     assert!(
         info.contains("availability_zone:us-west-2a"),
         "expected availability_zone in Server section, got: {info}"
@@ -1607,7 +1607,7 @@ async fn test_info_keyspace_filter_emits_aggregate_summary_only() {
         },
     )
     .await;
-    let info = bulk_string(&resp);
+    let info = verbatim_text(&resp);
     assert!(
         info.contains("# Keyspace"),
         "expected Keyspace summary, got: {info}"
@@ -1642,7 +1642,7 @@ async fn test_info_specific_keyspace_section_is_unsupported() {
             },
         )
         .await;
-        let info = bulk_string(&resp);
+        let info = verbatim_text(&resp);
         assert!(
             info.is_empty(),
             "expected empty output for `{section}`, got: {info}"
@@ -1661,7 +1661,7 @@ async fn test_info_reconciliation_filter_emits_only_reconciliation() {
         },
     )
     .await;
-    let info = bulk_string(&resp);
+    let info = verbatim_text(&resp);
     assert!(
         info.contains("# Reconciliation"),
         "expected Reconciliation section, got: {info}"
@@ -2847,6 +2847,41 @@ fn test_uring_map_replies_follow_protocol() {
         let node = &as_array(map_get(shard, "nodes"))[0];
         assert_eq!(bulk_string(map_get(node, "health")), "online");
         assert_eq!(replies[4], RespValue::Map(vec![]));
+
+        server.await.unwrap();
+    });
+}
+
+#[test]
+fn test_uring_text_replies_follow_protocol() {
+    brr_testutil::uring::start(async {
+        let (state, _tmp) = make_state_with_data().await;
+        let state = Arc::new(state);
+        let (mut client, server) = spawn_uring_handler(state).await;
+
+        // CLUSTER NODES, CLUSTER INFO and INFO on RESP2, then after HELLO 3.
+        let three = "*2\r\n$7\r\nCLUSTER\r\n$5\r\nNODES\r\n\
+                     *2\r\n$7\r\nCLUSTER\r\n$4\r\nINFO\r\n\
+                     *2\r\n$4\r\nINFO\r\n$6\r\nserver\r\n";
+        let request = format!("{three}*2\r\n$5\r\nHELLO\r\n$1\r\n3\r\n{three}");
+        let BufResult(result, _) = client.write_all(request.into_bytes()).await;
+        result.unwrap();
+
+        client.shutdown().await.unwrap();
+        let data = uring_read_to_eof(&mut client, Duration::from_secs(2)).await;
+        let replies = parse_replies(&data);
+        assert_eq!(replies.len(), 7, "expected seven replies: {replies:?}");
+
+        // Valkey's addReplyVerbatim: a bulk string on RESP2, and a `txt`
+        // verbatim string with the same text on RESP3.
+        for (resp2, resp3) in replies[..3].iter().zip(&replies[4..]) {
+            assert!(matches!(resp2, RespValue::BulkString(Some(_))), "{resp2:?}");
+            let text = verbatim_text(resp3);
+            assert!(!text.is_empty());
+            if !text.contains("uptime_in_seconds") {
+                assert_eq!(bulk_string(resp2), text);
+            }
+        }
 
         server.await.unwrap();
     });
