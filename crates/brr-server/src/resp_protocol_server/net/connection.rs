@@ -10,7 +10,7 @@
 use std::future::Future;
 use std::pin::Pin;
 use std::rc::Rc;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicI64, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -45,10 +45,10 @@ enum InlineFrame {
 
 /// The next client ID to hand out. Like Valkey's `server.next_client_id`, IDs
 /// are unique for the life of the process, start at 1 and only increase.
-static NEXT_CLIENT_ID: AtomicU64 = AtomicU64::new(1);
+static NEXT_CLIENT_ID: AtomicI64 = AtomicI64::new(1);
 
 /// Assign the ID a new connection reports in its `HELLO` reply.
-fn next_client_id() -> u64 {
+fn next_client_id() -> i64 {
     NEXT_CLIENT_ID.fetch_add(1, Ordering::Relaxed)
 }
 
@@ -459,7 +459,7 @@ where
 /// array of key-value pairs.
 fn build_hello_response(
     protocol: ProtocolVersion,
-    client_id: u64,
+    client_id: i64,
     state: &ServerState,
 ) -> RespValue {
     let proto_num = match protocol {
@@ -480,12 +480,7 @@ fn build_hello_response(
             RespValue::bulk(&b"proto"[..]),
             RespValue::Integer(proto_num),
         ),
-        (
-            RespValue::bulk(&b"id"[..]),
-            // IDs come from a counter that starts at 1, so this never
-            // saturates in practice.
-            RespValue::Integer(i64::try_from(client_id).unwrap_or(i64::MAX)),
-        ),
+        (RespValue::bulk(&b"id"[..]), RespValue::Integer(client_id)),
         (
             RespValue::bulk(&b"mode"[..]),
             RespValue::bulk(&b"cluster"[..]),
