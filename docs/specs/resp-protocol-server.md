@@ -109,6 +109,11 @@ unknown-command errors.
   A version that is not an integer returns an `ERR` error.
 - The `AUTH` argument is accepted syntactically but ignored — brr does not
   require authentication.
+- The server info has Valkey's fields in Valkey's order: `server` (`brr`),
+  `version`, `proto`, `id`, `mode` (`cluster`), `role`, `modules` (always
+  empty), then `availability_zone` when this node has one, as Valkey 9.2
+  sends it. `id` is the connection's client ID: unique for the life of the
+  process, starting at 1, and the same on every `HELLO` on one connection.
 
 ## SCAN
 
