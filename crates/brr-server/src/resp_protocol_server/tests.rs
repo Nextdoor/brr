@@ -105,10 +105,15 @@ async fn test_cluster_info_single_shard_default() {
     assert_crlf_lines(&info);
 }
 
-/// Assert every line of an INFO-style text reply ends in `\r\n`, as Valkey's
-/// `CLUSTER INFO` and `INFO` lines do.
+/// Assert every line of an INFO-style text reply ends in `\r\n`, and that the
+/// reply does not end with a blank line, as Valkey's `CLUSTER INFO` and `INFO`
+/// replies do (INFO puts a blank line between sections, not after the last).
 fn assert_crlf_lines(text: &str) {
     assert!(text.ends_with("\r\n"), "reply must end in CRLF: {text:?}");
+    assert!(
+        !text.ends_with("\r\n\r\n"),
+        "reply must not end with a blank line: {text:?}"
+    );
     for (i, _) in text.match_indices('\n') {
         assert_eq!(
             text.as_bytes().get(i.wrapping_sub(1)),
@@ -1471,6 +1476,10 @@ async fn test_simple_commands() {
     let resp = run(&state, Command::Info { section: None }).await;
     let info = bulk_string(&resp);
     assert_crlf_lines(&info);
+    assert!(
+        info.contains("\r\n\r\n# Keyspace\r\n"),
+        "sections must be separated by one blank line, got: {info:?}"
+    );
     assert!(
         info.contains("brr_name:BRR"),
         "expected brr_name in INFO, got: {info}"
