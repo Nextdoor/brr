@@ -10,6 +10,7 @@
 use std::future::Future;
 use std::pin::Pin;
 use std::rc::Rc;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -42,6 +43,15 @@ enum InlineFrame {
     Error(String),
 }
 
+/// The next client ID to hand out. Like Valkey's `server.next_client_id`, IDs
+/// are unique for the life of the process, start at 1 and only increase.
+static NEXT_CLIENT_ID: AtomicU64 = AtomicU64::new(1);
+
+/// Assign the ID a new connection reports in its `HELLO` reply.
+fn next_client_id() -> u64 {
+    NEXT_CLIENT_ID.fetch_add(1, Ordering::Relaxed)
+}
+
 /// Handle a single client connection using compio IO.
 ///
 /// Uses compio's `read(buf) -> BufResult<usize, buf>` ownership API.
@@ -63,6 +73,7 @@ pub async fn handle_connection_uring(
     mut stream: TcpStream,
     thread_state: Rc<ThreadState>,
 ) -> anyhow::Result<()> {
+    let client_id = next_client_id();
     let mut parse_buf = BytesMut::with_capacity(4096);
     let mut response_buf = VectoredBuf::new();
 
@@ -290,7 +301,8 @@ pub async fn handle_connection_uring(
                             None => response_buf.protocol(),
                         };
                         response_buf.set_protocol(protocol);
-                        build_hello_response(protocol, &state).serialize(&mut response_buf);
+                        build_hello_response(protocol, client_id, &state)
+                            .serialize(&mut response_buf);
                     }
                     Some(_) => {
                         // Unreachable in practice — the command parser rejects
@@ -438,39 +450,59 @@ where
     }
 }
 
-/// Build the HELLO response for a connection now on `protocol`.
+/// Build the HELLO response for connection `client_id`, now on `protocol`.
 ///
-/// A map on both protocols: RESP3 clients get a `%` frame and RESP2 clients a
-/// flat array of key-value pairs, as Valkey sends.
-fn build_hello_response(protocol: ProtocolVersion, _state: &ServerState) -> RespValue {
+/// The fields and their order are Valkey's `helloCommand`: `server`,
+/// `version`, `proto`, `id`, `mode`, `role`, `modules`, then
+/// `availability_zone` when this node has one, as Valkey 9.2 sends it. A map
+/// on both protocols: RESP3 clients get a `%` frame and RESP2 clients a flat
+/// array of key-value pairs.
+fn build_hello_response(
+    protocol: ProtocolVersion,
+    client_id: u64,
+    state: &ServerState,
+) -> RespValue {
     let proto_num = match protocol {
         ProtocolVersion::Resp2 => 2,
         ProtocolVersion::Resp3 => 3,
     };
 
-    let entries = vec![
+    let mut entries = vec![
         (
-            RespValue::bulk(b"server".to_vec()),
-            RespValue::bulk(b"brr".to_vec()),
+            RespValue::bulk(&b"server"[..]),
+            RespValue::bulk(&b"brr"[..]),
         ),
         (
-            RespValue::bulk(b"version".to_vec()),
-            RespValue::bulk(env!("CARGO_PKG_VERSION").as_bytes().to_vec()),
+            RespValue::bulk(&b"version"[..]),
+            RespValue::bulk(env!("CARGO_PKG_VERSION")),
         ),
         (
-            RespValue::bulk(b"proto".to_vec()),
+            RespValue::bulk(&b"proto"[..]),
             RespValue::Integer(proto_num),
         ),
         (
-            RespValue::bulk(b"mode".to_vec()),
-            RespValue::bulk(b"cluster".to_vec()),
+            RespValue::bulk(&b"id"[..]),
+            // IDs come from a counter that starts at 1, so this never
+            // saturates in practice.
+            RespValue::Integer(i64::try_from(client_id).unwrap_or(i64::MAX)),
         ),
         (
-            RespValue::bulk(b"role".to_vec()),
-            RespValue::bulk(b"master".to_vec()),
+            RespValue::bulk(&b"mode"[..]),
+            RespValue::bulk(&b"cluster"[..]),
         ),
+        (
+            RespValue::bulk(&b"role"[..]),
+            RespValue::bulk(&b"master"[..]),
+        ),
+        // brr loads no modules.
+        (RespValue::bulk(&b"modules"[..]), RespValue::array(vec![])),
     ];
-
+    if let Some(zone) = &state.availability_zone {
+        entries.push((
+            RespValue::bulk(&b"availability_zone"[..]),
+            RespValue::bulk(zone.clone()),
+        ));
+    }
     RespValue::Map(entries)
 }
 
