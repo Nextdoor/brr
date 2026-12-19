@@ -430,3 +430,49 @@ fn test_large_array_count_parses_when_elements_present() {
     }
     assert_eq!(consumed, data.len());
 }
+
+#[test]
+fn test_parse_resp3_verbatim() {
+    let (value, consumed) = Parser::parse(b"=9\r\ntxt:hello\r\n").unwrap();
+    assert_eq!(value, RespValue::verbatim_txt(&b"hello"[..]));
+    assert_eq!(consumed, 15);
+}
+
+#[test]
+fn test_parse_resp3_verbatim_empty_and_binary() {
+    let (value, _) = Parser::parse(b"=4\r\nmkd:\r\n").unwrap();
+    assert_eq!(
+        value,
+        RespValue::Verbatim {
+            format: *b"mkd",
+            data: bytes::Bytes::new(),
+        }
+    );
+    // Length-prefixed, so an embedded CRLF is data.
+    let (value, consumed) = Parser::parse(b"=8\r\ntxt:a\r\nb\r\n").unwrap();
+    assert_eq!(value, RespValue::verbatim_txt(&b"a\r\nb"[..]));
+    assert_eq!(consumed, 14);
+}
+
+#[test]
+fn test_parse_resp3_verbatim_incomplete() {
+    for partial in [&b"=9\r\n"[..], b"=9\r\ntxt:hel", b"=9\r\ntxt:hello\r"] {
+        assert_eq!(Parser::parse(partial), Err(ParseError::Incomplete));
+    }
+}
+
+#[test]
+fn test_parse_resp3_verbatim_invalid() {
+    for bad in [
+        &b"=3\r\ntxt\r\n"[..],  // shorter than the format prefix
+        b"=9\r\ntxtxhello\r\n", // no colon after the format
+        b"=5\r\ntxt:hello\r\n", // length disagrees with the data
+        b"=-1\r\n",             // no null verbatim string
+        b"=x\r\ntxt:\r\n",      // length is not a number
+    ] {
+        assert!(
+            matches!(Parser::parse(bad), Err(ParseError::Invalid(_))),
+            "{bad:?} must be invalid"
+        );
+    }
+}

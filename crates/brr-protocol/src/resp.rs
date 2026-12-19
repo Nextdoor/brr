@@ -136,6 +136,10 @@ pub enum RespValue {
     /// RESP3 map: %<count>\r\n<key><value>... (a flat array of twice the
     /// count on a RESP2 connection)
     Map(Vec<(RespValue, RespValue)>),
+    /// RESP3 verbatim string: =<len>\r\n<format>:<data>\r\n, where `format`
+    /// is three bytes such as `txt` and `len` counts the format and colon (a
+    /// plain bulk string of `data` on a RESP2 connection)
+    Verbatim { format: [u8; 3], data: Bytes },
 }
 
 impl RespValue {
@@ -174,6 +178,15 @@ impl RespValue {
         RespValue::Array(Some(values))
     }
 
+    /// Creates a plain-text verbatim string, as Valkey's
+    /// `addReplyVerbatim(..., "txt")` sends `INFO` and `CLUSTER INFO`.
+    pub fn verbatim_txt(data: impl Into<Bytes>) -> Self {
+        RespValue::Verbatim {
+            format: *b"txt",
+            data: data.into(),
+        }
+    }
+
     /// Serializes to RESP wire format into a [`VectoredBuf`].
     ///
     /// RESP framing (headers, length prefixes, trailers) is accumulated into
@@ -181,11 +194,13 @@ impl RespValue {
     /// added as separate `Bytes` segments via O(1) refcount bump (or inlined
     /// for small values). The result is a `Vec<Bytes>` suitable for `writev`.
     ///
-    /// The buffer's protocol decides how nulls and maps are written, as Valkey's
-    /// `addReplyNull` and `addReplyMapLen` do: on RESP3, every null is `_\r\n`
-    /// and a map is a `%` frame; on RESP2, `Null` is `$-1\r\n` and a map is a
-    /// `*` array of its keys and values, twice the entry count. Handlers can
-    /// therefore build one reply for both protocols.
+    /// The buffer's protocol decides how nulls, maps and verbatim strings are
+    /// written, as Valkey's `addReplyNull`, `addReplyMapLen` and
+    /// `addReplyVerbatim` do: on RESP3, every null is `_\r\n`, a map is a `%`
+    /// frame and a verbatim string a `=` frame; on RESP2, `Null` is `$-1\r\n`,
+    /// a map is a `*` array of its keys and values, twice the entry count, and
+    /// a verbatim string is a bulk string of its data. Handlers can therefore
+    /// build one reply for both protocols.
     pub fn serialize(&self, buf: &mut VectoredBuf) {
         let resp3 = buf.protocol == ProtocolVersion::Resp3;
         match self {
@@ -234,20 +249,25 @@ impl RespValue {
                     buf.put_framing(b"$-1\r\n");
                 }
             }
-            RespValue::BulkString(Some(data)) => {
-                // Coalesce '$' + length + CRLF into one put_framing call.
-                let mut tmp = [0u8; 24]; // '$' + max 20 digits + '\r\n'
-                tmp[0] = b'$';
+            RespValue::BulkString(Some(data)) => put_bulk(buf, data),
+            RespValue::Verbatim { format, data } if resp3 => {
+                // '=' + length (format, colon and data) + CRLF, then the
+                // format prefix, all in one put_framing call.
+                let mut tmp = [0u8; 28]; // '=' + max 20 digits + '\r\n' + "txt:"
+                tmp[0] = b'=';
                 let mut itoa_buf = itoa::Buffer::new();
-                let digits = itoa_buf.format(data.len()).as_bytes();
+                let digits = itoa_buf.format(data.len() + 4).as_bytes();
                 tmp[1..1 + digits.len()].copy_from_slice(digits);
                 let end = 1 + digits.len();
                 tmp[end] = b'\r';
                 tmp[end + 1] = b'\n';
-                buf.put_framing(&tmp[..end + 2]);
+                tmp[end + 2..end + 5].copy_from_slice(format);
+                tmp[end + 5] = b':';
+                buf.put_framing(&tmp[..end + 6]);
                 buf.put_payload(data.clone());
                 buf.put_framing(b"\r\n");
             }
+            RespValue::Verbatim { data, .. } => put_bulk(buf, data),
             RespValue::Array(None) => {
                 if resp3 {
                     buf.put_framing(b"_\r\n");
@@ -313,6 +333,25 @@ impl RespValue {
             buf.put_slice(&segment);
         }
     }
+}
+
+/// Write a non-null bulk string: `$<len>\r\n<data>\r\n`.
+///
+/// This is the GET-hit reply, so keep it inlined into `serialize`.
+#[inline]
+fn put_bulk(buf: &mut VectoredBuf, data: &Bytes) {
+    // Coalesce '$' + length + CRLF into one put_framing call.
+    let mut tmp = [0u8; 24]; // '$' + max 20 digits + '\r\n'
+    tmp[0] = b'$';
+    let mut itoa_buf = itoa::Buffer::new();
+    let digits = itoa_buf.format(data.len()).as_bytes();
+    tmp[1..1 + digits.len()].copy_from_slice(digits);
+    let end = 1 + digits.len();
+    tmp[end] = b'\r';
+    tmp[end + 1] = b'\n';
+    buf.put_framing(&tmp[..end + 2]);
+    buf.put_payload(data.clone());
+    buf.put_framing(b"\r\n");
 }
 
 /// Write the body of a line-based reply (`+` simple string / `-` error),

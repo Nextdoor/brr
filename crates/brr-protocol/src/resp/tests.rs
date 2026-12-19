@@ -614,3 +614,36 @@ fn test_vectored_buf_set_protocol() {
     buf.set_protocol(ProtocolVersion::Resp3);
     assert_eq!(buf.protocol(), ProtocolVersion::Resp3);
 }
+
+#[test]
+fn test_serialize_verbatim_resp3() {
+    assert_eq!(
+        serialize_as(
+            &RespValue::verbatim_txt(&b"hello"[..]),
+            ProtocolVersion::Resp3
+        ),
+        b"=9\r\ntxt:hello\r\n"
+    );
+}
+
+#[test]
+fn test_serialize_verbatim_downgrades_for_resp2() {
+    // Valkey's addReplyVerbatim sends a RESP2 client a plain bulk string.
+    assert_eq!(
+        serialize_as(
+            &RespValue::verbatim_txt(&b"hello"[..]),
+            ProtocolVersion::Resp2
+        ),
+        b"$5\r\nhello\r\n"
+    );
+}
+
+#[test]
+fn test_serialize_large_verbatim_round_trips() {
+    // Above the inline threshold the data goes out as its own segment.
+    let data = Bytes::from(vec![b'x'; INLINE_PAYLOAD_THRESHOLD + 1]);
+    let value = RespValue::verbatim_txt(data);
+    assert_vectored_matches_serialize(&value);
+    let bytes = serialize_as(&value, ProtocolVersion::Resp3);
+    assert_eq!(crate::Parser::parse(&bytes).unwrap(), (value, bytes.len()));
+}

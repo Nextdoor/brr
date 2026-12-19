@@ -61,6 +61,7 @@ impl Parser {
             // RESP3 types
             b'_' => Self::parse_null(&buf[1..]).map(|(v, n)| (v, n + 1)),
             b'%' => Self::parse_map(&buf[1..], depth).map(|(m, n)| (m, n + 1)),
+            b'=' => Self::parse_verbatim(&buf[1..]).map(|(v, n)| (v, n + 1)),
             c => Err(ParseError::Invalid(format!("unknown type byte: {c}"))),
         }
     }
@@ -175,6 +176,46 @@ impl Parser {
         } else {
             Err(ParseError::Invalid("expected \\r\\n after _".to_string()))
         }
+    }
+
+    /// Parse RESP3 verbatim string: `=<len>\r\n<format>:<data>\r\n`, where
+    /// `format` is exactly three bytes and `len` counts `<format>:<data>`.
+    fn parse_verbatim(buf: &[u8]) -> Result<(RespValue, usize), ParseError> {
+        let (line, line_consumed) = Self::parse_line(buf)?;
+        let len: usize = std::str::from_utf8(line)
+            .ok()
+            .and_then(|s| s.parse().ok())
+            .ok_or_else(|| ParseError::Invalid("invalid verbatim string length".to_string()))?;
+        if len < 4 {
+            return Err(ParseError::Invalid(
+                "verbatim string shorter than its format prefix".to_string(),
+            ));
+        }
+
+        let remaining = &buf[line_consumed..];
+        if remaining.len() < len.saturating_add(2) {
+            return Err(ParseError::Incomplete);
+        }
+        if remaining[3] != b':' {
+            return Err(ParseError::Invalid(
+                "verbatim string format must be three bytes and a colon".to_string(),
+            ));
+        }
+        if &remaining[len..len + 2] != b"\r\n" {
+            return Err(ParseError::Invalid(
+                "expected \\r\\n after verbatim string".to_string(),
+            ));
+        }
+
+        let format = [remaining[0], remaining[1], remaining[2]];
+        let data = remaining[4..len].to_vec();
+        Ok((
+            RespValue::Verbatim {
+                format,
+                data: data.into(),
+            },
+            line_consumed + len + 2,
+        ))
     }
 
     /// Parse RESP3 map: `%<count>\r\n<key><value>...`.

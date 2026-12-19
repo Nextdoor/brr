@@ -8,10 +8,11 @@
 //! serialize→parse normalizes nulls, and serializing the normalized value must
 //! reproduce identical bytes and an equal value.
 //!
-//! Today the only RESP3-specific variants the codebase emits are `Null` (`_`)
-//! and `Map` (`%`), plus RESP3 framing for null bulk/array. As more RESP3 types
-//! land (Double, BigNumber, Verbatim, Push, Set), they flow through this target
-//! for free — the parser is protocol-agnostic and the oracle is structural.
+//! Today the RESP3-specific variants the codebase emits are `Null` (`_`),
+//! `Map` (`%`) and `Verbatim` (`=`), plus RESP3 framing for null bulk/array.
+//! As more RESP3 types land (Double, BigNumber, Push, Set), they flow through
+//! this target for free — the parser is protocol-agnostic and the oracle is
+//! structural.
 
 use brr_protocol::{Parser, ProtocolVersion, RespValue, VectoredBuf};
 
@@ -29,7 +30,7 @@ fn serialize_resp3(value: &RespValue) -> Vec<u8> {
 
 pub fn run(data: &[u8]) {
     // Step 1: parse arbitrary bytes. The parser is protocol-agnostic and
-    // already decodes the RESP3 `_` and `%` tokens.
+    // decodes the RESP3 `_`, `%` and `=` tokens.
     let (value, _consumed) = match Parser::parse(data) {
         Ok(v) => v,
         Err(_) => return, // invalid / incomplete — skip

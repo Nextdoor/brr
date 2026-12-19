@@ -10,11 +10,13 @@ use brr_protocol::{Parser, RespValue};
 use bytes::BytesMut;
 
 /// The value a RESP2 client reads back for `value`: the serializer writes
-/// RESP3 `Null` as a null bulk string and a `Map` as a flat array of its keys
-/// and values, as Valkey does. Every other value is unchanged.
+/// RESP3 `Null` as a null bulk string, a `Map` as a flat array of its keys
+/// and values, and a `Verbatim` string as a bulk string of its data, as Valkey
+/// does. Every other value is unchanged.
 fn to_resp2(value: RespValue) -> RespValue {
     match value {
         RespValue::Null => RespValue::BulkString(None),
+        RespValue::Verbatim { data, .. } => RespValue::BulkString(Some(data)),
         RespValue::Map(entries) => RespValue::Array(Some(
             entries
                 .into_iter()
