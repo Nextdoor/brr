@@ -66,7 +66,7 @@ async fn handle_connection(mut socket: TcpStream) -> anyhow::Result<()> {
         for resp_value in commands {
             let response = match Command::parse(&resp_value) {
                 Ok(cmd) => execute_command(&storage, cmd),
-                Err(e) => RespValue::error(format!("ERR {}", e.message)),
+                Err(e) => RespValue::error(e.reply_text()),
             };
 
             // Serialize response
