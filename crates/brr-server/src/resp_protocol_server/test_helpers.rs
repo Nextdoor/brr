@@ -82,6 +82,20 @@ pub(super) fn as_array(resp: &RespValue) -> &[RespValue] {
     }
 }
 
+/// The value stored under `key` in a RESP3 map reply.
+pub(super) fn map_get<'a>(resp: &'a RespValue, key: &str) -> &'a RespValue {
+    let RespValue::Map(entries) = resp else {
+        panic!("expected Map, got {resp:?}");
+    };
+    entries
+        .iter()
+        .find_map(|(k, v)| {
+            (matches!(k, RespValue::BulkString(Some(b)) if b.as_ref() == key.as_bytes()))
+                .then_some(v)
+        })
+        .unwrap_or_else(|| panic!("no {key:?} in {resp:?}"))
+}
+
 pub(super) fn as_int(resp: &RespValue) -> i64 {
     match resp {
         RespValue::Integer(n) => *n,
