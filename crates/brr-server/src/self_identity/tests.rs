@@ -1,5 +1,5 @@
 use super::*;
-use crate::topology::{KubernetesConfig, KubernetesShardConfig};
+use crate::topology::{IpFamily, KubernetesConfig, KubernetesShardConfig, PreferredEndpointType};
 
 fn kubernetes_topology() -> TopologyConfig {
     TopologyConfig {
@@ -10,6 +10,8 @@ fn kubernetes_topology() -> TopologyConfig {
             namespace: "brr".to_string(),
             port: 6379,
             cluster_domain: "cluster.local".to_string(),
+            preferred_endpoint_type: PreferredEndpointType::Hostname,
+            ip_family: IpFamily::Ipv4,
             shards: vec![KubernetesShardConfig {
                 service: "brr-shard0".to_string(),
                 port: None,

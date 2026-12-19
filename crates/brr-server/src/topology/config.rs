@@ -99,6 +99,44 @@ fn default_k8s_cluster_domain() -> String {
     DEFAULT_K8S_CLUSTER_DOMAIN.to_string()
 }
 
+/// What brr advertises as a node's endpoint in `MOVED` redirects and the
+/// `CLUSTER SLOTS`/`SHARDS` replies. Mirrors Valkey's
+/// `cluster-preferred-endpoint-type`.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum PreferredEndpointType {
+    /// The pod's IP address, taken from its EndpointSlice entry. The pod's
+    /// DNS name is still reported as `hostname` metadata. This matches the
+    /// Valkey default and spares clients a DNS lookup on every
+    /// reconnect.
+    #[default]
+    Ip,
+    /// The pod's DNS name (`<pod>.<svc>.<ns>.svc.<cluster_domain>`). Needed
+    /// when something between client and server matches on names, such as
+    /// TLS SAN checks or Istio sidecar egress allowlists.
+    Hostname,
+}
+
+/// Which address family to advertise when the preferred endpoint type is
+/// [`PreferredEndpointType::Ip`].
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum IpFamily {
+    #[default]
+    Ipv4,
+    Ipv6,
+}
+
+impl IpFamily {
+    /// Returns true when `ip` belongs to this family.
+    pub fn matches(self, ip: std::net::IpAddr) -> bool {
+        match self {
+            Self::Ipv4 => ip.is_ipv4(),
+            Self::Ipv6 => ip.is_ipv6(),
+        }
+    }
+}
+
 /// Kubernetes topology discovery configuration.
 #[derive(Debug, Clone, Serialize)]
 pub struct KubernetesConfig {
@@ -112,6 +150,10 @@ pub struct KubernetesConfig {
     /// Override when the cluster's kubelet is configured with a non-default
     /// `clusterDomain`.
     pub cluster_domain: String,
+    /// What to advertise as each node's endpoint. Defaults to the pod IP.
+    pub preferred_endpoint_type: PreferredEndpointType,
+    /// Address family to advertise in IP mode. Defaults to IPv4.
+    pub ip_family: IpFamily,
     /// Per-shard configuration in shard-id order.
     pub shards: Vec<KubernetesShardConfig>,
 }
@@ -133,6 +175,10 @@ pub struct KubernetesTopologyConfig {
     pub port: u16,
     /// Cluster DNS suffix used to build FQDNs for advertised pod hostnames.
     pub cluster_domain: String,
+    /// What to advertise as each node's endpoint.
+    pub preferred_endpoint_type: PreferredEndpointType,
+    /// Address family to advertise in IP mode.
+    pub ip_family: IpFamily,
     /// Per-shard discovery configuration in shard-id order.
     pub shards: Vec<KubernetesShardConfig>,
 }
@@ -149,6 +195,8 @@ impl KubernetesTopologyConfig {
             namespace: kubernetes.namespace,
             port: kubernetes.port,
             cluster_domain: kubernetes.cluster_domain,
+            preferred_endpoint_type: kubernetes.preferred_endpoint_type,
+            ip_family: kubernetes.ip_family,
             shards: kubernetes.shards,
         }
     }
@@ -189,6 +237,10 @@ struct KubernetesToml {
     default_port: u16,
     #[serde(default = "default_k8s_cluster_domain")]
     cluster_domain: String,
+    #[serde(default)]
+    preferred_endpoint_type: PreferredEndpointType,
+    #[serde(default)]
+    ip_family: IpFamily,
     shards: BTreeMap<String, KubernetesShardConfig>,
 }
 
@@ -239,6 +291,8 @@ impl TryFrom<TopologyToml> for TopologyConfig {
                     namespace: cfg.namespace,
                     port: cfg.default_port,
                     cluster_domain,
+                    preferred_endpoint_type: cfg.preferred_endpoint_type,
+                    ip_family: cfg.ip_family,
                     shards: ordered_shards(
                         &cfg.shards,
                         t.shard_count,

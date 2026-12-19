@@ -84,6 +84,13 @@ spec:
               valueFrom:
                 fieldRef:
                   fieldPath: metadata.name
+            # The pod's own IPs (comma-separated, one per family on dual-stack),
+            # advertised in CLUSTER replies and MOVED until the topology watcher
+            # has discovered this pod. The node's IPs under hostNetwork.
+            - name: BRR_POD_IPS
+              valueFrom:
+                fieldRef:
+                  fieldPath: status.podIPs
             - name: AWS_REGION
               value: {{ required "aws.region is required" $.Values.aws.region | quote }}
             - name: AWS_DEFAULT_REGION

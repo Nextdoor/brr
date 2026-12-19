@@ -43,7 +43,22 @@ config:
   # server default applies.
   # numSlotGroups: 64
 
-  # -- Cluster DNS suffix appended to the FQDN that brr advertises in
+  # -- What brr advertises as each node's endpoint in MOVED redirects and
+  # CLUSTER SLOTS / SHARDS, matching Valkey's `cluster-preferred-endpoint-type`.
+  # `ip` (the server default) advertises the pod IP — the node IP under
+  # `hostNetwork` — and reports the pod's DNS name as `hostname` metadata.
+  # `hostname` advertises the pod's DNS name instead; set it when anything
+  # between clients and brr matches on names (TLS SAN checks, Istio sidecar
+  # egress allowlists), since a bare IP will not match there. CLUSTER NODES
+  # always reports the IP, with the DNS name after it, as Valkey does.
+  # preferredEndpointType: "ip"
+
+  # -- Address family advertised when preferredEndpointType is `ip`: `ipv4`
+  # (the server default) or `ipv6`. A pod with no address of this family is
+  # advertised by DNS name instead.
+  # ipFamily: "ipv4"
+
+  # -- Cluster DNS suffix appended to the FQDN that brr reports in
   # CLUSTER SLOTS / SHARDS / NODES (e.g. `brr-shard-0-0.brr-shard-0.<ns>.svc.<clusterDomain>`).
   # Defaults to "cluster.local" — uncomment and override only when the
   # cluster's kubelet is configured with a non-default `clusterDomain`. The

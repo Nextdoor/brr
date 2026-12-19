@@ -85,6 +85,23 @@ requests correctly.
 | `COMMAND`, `COMMAND DOCS [cmd...]` | Return empty arrays for compatibility |
 | `BRR STATUS` | Returns the same JSON status payload as the HTTP `/status` endpoint |
 
+Node addresses in the CLUSTER replies follow Valkey 7+. `host` below is the
+node's advertised endpoint (see the topology manager's
+`preferred_endpoint_type`), `ip` its IP, and `hostname` its DNS name:
+
+- `CLUSTER SLOTS` lists each node as `[host, port, id, metadata]`. The
+  metadata is always present, possibly empty, and holds whichever of `ip` and
+  `hostname` is known and is not `host`, as a flat key/value array.
+- `CLUSTER SHARDS` lists each node's fields in Valkey's order: `id`, `port`,
+  `ip`, `endpoint` (= `host`), `hostname` (only when known), `role`,
+  `replication-offset`, `health`.
+- `CLUSTER NODES` writes the address field as `ip:port@cport[,hostname]`,
+  always with the IP whatever endpoint is advertised. brr runs no cluster bus,
+  so `cport` is `0`.
+- `MOVED` redirects name `host:port`.
+- When a node's IP is not known (a static node configured by name), `host`
+  stands in for it.
+
 Unsupported commands, including writes such as `SET`, return Valkey-style
 unknown-command errors.
 

@@ -1,4 +1,5 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::net::IpAddr;
 use std::sync::Arc;
 
 use anyhow::{bail, Context, Result};
@@ -15,7 +16,7 @@ use tracing::{debug, info, warn};
 
 #[cfg(test)]
 use super::config::KubernetesConfig;
-use super::config::KubernetesTopologyConfig;
+use super::config::{IpFamily, KubernetesTopologyConfig, PreferredEndpointType};
 use super::types::{compute_slot_ranges, Node, NodeHealth, Shard, SlotMap, Topology};
 
 #[derive(Debug, Default)]
@@ -44,14 +45,21 @@ pub struct SelfPin {
 }
 
 /// Ensure `self_node` is present and `Online` in `shard`.
-fn ensure_self_in_shard(shard: &mut Shard, self_node: &Node) {
+///
+/// When self is missing, `previous_shard` supplies the entry from the last
+/// topology if it had one, so self keeps advertising the endpoint (e.g. the
+/// pod IP) it was last discovered with rather than the startup pin's.
+fn ensure_self_in_shard(shard: &mut Shard, self_node: &Node, previous_shard: Option<&Shard>) {
     for node in shard.nodes_mut() {
         if node.id == self_node.id {
             node.health = NodeHealth::Online;
             return;
         }
     }
-    let mut pinned = self_node.clone();
+    let mut pinned = previous_shard
+        .and_then(|previous| previous.nodes().find(|node| node.id == self_node.id))
+        .unwrap_or(self_node)
+        .clone();
     pinned.health = NodeHealth::Online;
     shard.replicas.push(pinned);
 }
@@ -60,6 +68,9 @@ fn ensure_self_in_shard(shard: &mut Shard, self_node: &Node) {
 struct DiscoveredEndpoint {
     hostname: String,
     dns_name: String,
+    /// IP addresses published for the pod, across every slice that lists it
+    /// (dual-stack Services publish one slice per address family).
+    addresses: Vec<IpAddr>,
     ready: bool,
 }
 
@@ -69,6 +80,8 @@ trait KubernetesTopologyView: Send + Sync {
     fn namespace(&self) -> &str;
     fn default_port(&self) -> u16;
     fn cluster_domain(&self) -> &str;
+    fn preferred_endpoint_type(&self) -> PreferredEndpointType;
+    fn ip_family(&self) -> IpFamily;
     fn shards(&self) -> &[super::config::KubernetesShardConfig];
 }
 
@@ -92,6 +105,14 @@ impl KubernetesTopologyView for KubernetesConfig {
 
     fn cluster_domain(&self) -> &str {
         &self.cluster_domain
+    }
+
+    fn preferred_endpoint_type(&self) -> PreferredEndpointType {
+        self.preferred_endpoint_type
+    }
+
+    fn ip_family(&self) -> IpFamily {
+        self.ip_family
     }
 
     fn shards(&self) -> &[super::config::KubernetesShardConfig] {
@@ -118,6 +139,14 @@ impl KubernetesTopologyView for KubernetesTopologyConfig {
 
     fn cluster_domain(&self) -> &str {
         &self.cluster_domain
+    }
+
+    fn preferred_endpoint_type(&self) -> PreferredEndpointType {
+        self.preferred_endpoint_type
+    }
+
+    fn ip_family(&self) -> IpFamily {
+        self.ip_family
     }
 
     fn shards(&self) -> &[super::config::KubernetesShardConfig] {
@@ -211,19 +240,7 @@ fn build_topology(
         } else {
             let mut nodes: Vec<Node> = discovered
                 .iter()
-                .map(|endpoint| {
-                    let id = format!("{}:{}", endpoint.dns_name, port);
-                    Node {
-                        id: id.clone(),
-                        host: endpoint.dns_name.clone(),
-                        port,
-                        health: if endpoint.ready {
-                            NodeHealth::Online
-                        } else {
-                            NodeHealth::Failed
-                        },
-                    }
-                })
+                .map(|endpoint| discovered_node(config, endpoint, port))
                 .collect();
 
             let primary_idx = nodes.iter().position(Node::is_online).unwrap_or(0);
@@ -241,13 +258,88 @@ fn build_topology(
         let mut shard = shard;
         if let Some(pin) = self_pin {
             if pin.shard_id as usize == idx {
-                ensure_self_in_shard(&mut shard, &pin.node);
+                let previous_shard = previous.and_then(|topology| topology.shards.get(idx));
+                ensure_self_in_shard(&mut shard, &pin.node, previous_shard);
             }
         }
         shards.push(shard);
     }
 
     Topology::try_with_slot_map(shards, slot_map)
+}
+
+/// Build the topology [`Node`] for a discovered endpoint.
+///
+/// The node ID is always the pod's DNS name and port: pod IPs change when a
+/// pod is rescheduled, and the ID must stay stable for self lookup and for
+/// clients that key on it. Only the advertised endpoint follows
+/// `preferred_endpoint_type`.
+fn discovered_node(
+    config: &dyn KubernetesTopologyView,
+    endpoint: &DiscoveredEndpoint,
+    port: u16,
+) -> Node {
+    let ip = endpoint
+        .addresses
+        .iter()
+        .copied()
+        .find(|ip| config.ip_family().matches(*ip));
+    Node {
+        id: format!("{}:{}", endpoint.dns_name, port),
+        host: advertised_host(
+            config.preferred_endpoint_type(),
+            config.ip_family(),
+            &endpoint.dns_name,
+            ip,
+        ),
+        port,
+        health: if endpoint.ready {
+            NodeHealth::Online
+        } else {
+            NodeHealth::Failed
+        },
+        ip,
+        hostname: Some(endpoint.dns_name.clone()),
+    }
+}
+
+/// Choose the endpoint to advertise for a pod.
+///
+/// In IP mode this is `ip`, the pod's address of the configured family. When
+/// the pod has none, it falls back to the DNS name, which still routes, and
+/// logs why.
+pub(crate) fn advertised_host(
+    preferred: PreferredEndpointType,
+    ip_family: IpFamily,
+    dns_name: &str,
+    ip: Option<IpAddr>,
+) -> String {
+    match (preferred, ip) {
+        (PreferredEndpointType::Ip, Some(ip)) => ip.to_string(),
+        (PreferredEndpointType::Ip, None) => {
+            // This runs for every pod on every topology rebuild, and a family
+            // mismatch is usually cluster-wide, so only the first is a warning.
+            static WARNED: std::sync::Once = std::sync::Once::new();
+            let mut first = false;
+            WARNED.call_once(|| first = true);
+            if first {
+                warn!(
+                    pod = dns_name,
+                    ?ip_family,
+                    "pod has no address of the configured IP family; advertising its DNS \
+                     name instead (further occurrences are logged at debug level)"
+                );
+            } else {
+                debug!(
+                    pod = dns_name,
+                    ?ip_family,
+                    "pod has no address of the configured IP family; advertising its DNS name"
+                );
+            }
+            dns_name.to_string()
+        }
+        (PreferredEndpointType::Hostname, _) => dns_name.to_string(),
+    }
 }
 
 /// Extract sorted hostname-based endpoint identities from EndpointSlices.
@@ -286,9 +378,16 @@ fn extract_endpoints<'a>(
             })?;
 
             let dns_name = format!("{hostname}.{service}.{namespace}.svc.{cluster_domain}");
+            // FQDN-typed slices carry names, not IPs; parsing skips them.
+            let addresses = endpoint
+                .addresses
+                .iter()
+                .filter_map(|address| address.parse::<IpAddr>().ok())
+                .collect();
             endpoints.push(DiscoveredEndpoint {
                 hostname: hostname.clone(),
                 dns_name,
+                addresses,
                 ready,
             });
         }
@@ -297,15 +396,22 @@ fn extract_endpoints<'a>(
     // Deduplicate by hostname. Kubernetes can split a service's endpoints
     // across multiple EndpointSlices, and the same pod may transiently
     // appear in more than one slice during controller reconciliation.
-    // When duplicates exist, prefer the ready copy.
+    // When duplicates exist, prefer the ready copy. Addresses are merged
+    // across copies: dual-stack Services list each pod once per family.
     {
         let mut seen: HashMap<String, usize> = HashMap::new();
         let mut deduped: Vec<DiscoveredEndpoint> = Vec::with_capacity(endpoints.len());
-        for ep in endpoints {
+        for mut ep in endpoints {
             if let Some(&idx) = seen.get(&ep.hostname) {
+                let kept = &mut deduped[idx];
+                for address in std::mem::take(&mut ep.addresses) {
+                    if !kept.addresses.contains(&address) {
+                        kept.addresses.push(address);
+                    }
+                }
                 // Keep the ready version if available.
-                if ep.ready && !deduped[idx].ready {
-                    deduped[idx] = ep;
+                if ep.ready && !kept.ready {
+                    kept.ready = true;
                 }
             } else {
                 seen.insert(ep.hostname.clone(), deduped.len());
@@ -366,9 +472,11 @@ fn placeholder_shard(
         slots: slot_ranges,
         primary: Node {
             id,
-            host,
+            host: host.clone(),
             port,
             health: NodeHealth::Failed,
+            ip: None,
+            hostname: Some(host),
         },
         replicas: Vec::new(),
     }

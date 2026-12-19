@@ -472,12 +472,20 @@ impl Cluster {
     }
 
     /// Resolve an advertised `host:port` to the node serving it.
+    ///
+    /// In k8s, an address not registered up front is taken to be a pod IP
+    /// (brr's default advertised endpoint) and resolved to that pod's shard.
     pub fn shard_for_address(&self, addr: &str) -> Option<&Shard> {
-        let &(shard_id, replica) = self.node_map.get(addr)?;
-        Some(match replica {
-            None => &self.shards[shard_id],
-            Some(i) => &self.replicas[shard_id][i],
-        })
+        if let Some(&(shard_id, replica)) = self.node_map.get(addr) {
+            return Some(match replica {
+                None => &self.shards[shard_id],
+                Some(i) => &self.replicas[shard_id][i],
+            });
+        }
+        let env = self.k8s.as_ref()?;
+        let (ip, _port) = addr.rsplit_once(':')?;
+        let shard_id = k8s::shard_for_pod_ip(env, ip)?;
+        self.shards.get(shard_id)
     }
 
     /// Run a single-key command against the cluster, following MOVED.
