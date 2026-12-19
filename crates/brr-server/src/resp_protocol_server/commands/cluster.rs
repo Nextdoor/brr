@@ -53,7 +53,7 @@ fn cluster_shards_node_array(node: AdvertisedNode<'_>) -> RespValue {
     let health: &'static [u8] = if node.state == AdvertisedNodeState::Online {
         b"online"
     } else {
-        b"failed"
+        b"fail"
     };
     RespValue::array(vec![
         label(b"id"),

@@ -431,7 +431,7 @@ async fn test_cluster_shards_reports_failed_node_health() {
     assert_eq!(bulk_string(&primary[8]), "role");
     assert_eq!(bulk_string(&primary[9]), "master");
     assert_eq!(bulk_string(&primary[12]), "health");
-    assert_eq!(bulk_string(&primary[13]), "failed");
+    assert_eq!(bulk_string(&primary[13]), "fail");
 }
 
 #[tokio::test]
