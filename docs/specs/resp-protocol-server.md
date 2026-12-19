@@ -202,7 +202,8 @@ required; trivial-tail patterns (literal prefix followed only by `*`) batch by
 | `SCAN 0 MATCH users:* COUNT 100001` | Returns `ERR SCAN COUNT exceeds maximum 100000` |
 | `SCAN` with an invalid cursor | Returns `ERR invalid cursor` |
 | `READONLY`, `READWRITE`, or `ASKING` | Returns `OK` without changing routing behavior |
-| `COMMAND` or `COMMAND DOCS` | Returns an empty array |
+| `COMMAND` | Returns an empty array |
+| `COMMAND DOCS` | Returns an empty map on RESP3 (`%0`) and an empty array on RESP2 (`*0`) |
 | `BRR STATUS` | Returns the shard status JSON payload |
 | A Kubernetes-discovered shard has no online nodes | `CLUSTER SLOTS` omits that shard, `CLUSTER SHARDS` and `CLUSTER NODES` retain the failed node identities, and data commands return a cluster-down error |
 | A statically configured shard process is down | `CLUSTER SLOTS`, `CLUSTER NODES`, and `CLUSTER INFO` still reflect the configured topology, and clients only discover the outage when they follow the configured route |
