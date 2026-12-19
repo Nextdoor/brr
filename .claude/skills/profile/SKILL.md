@@ -42,8 +42,7 @@ BRR_PROFILE_TEST_TIME=20 \
 ```
 
 By default this profiles the buffered mmap fast path with checksum verification
-skipped (`BRR_DIRECT_IO=0 BRR_ENABLE_MMAP=1 BRR_BLOCK_CACHE=0
-BRR_SKIP_CHECKSUMS=1`). Override any toggle to measure a different read path.
+skipped (`BRR_DIRECT_IO=0 BRR_ENABLE_MMAP=1 BRR_SKIP_CHECKSUMS=1`). Override any toggle to measure a different read path.
 
 The script prints the hunt summary (ops/sec, p99, top CPU functions) and writes
 everything under `$HOME/brr-profile/run-<timestamp>/`. Report ops/sec, p99, and
@@ -119,7 +118,6 @@ toggle to measure a different path; the summary/log records the values used.
 |---------|---------|--------|
 | `BRR_DIRECT_IO` | `0` | `1` = io_uring + `O_DIRECT`, no page cache (forces mmap off). |
 | `BRR_ENABLE_MMAP` | `1` | `1` = mmap fast path for page-cache-resident blocks, io_uring fallback for misses; `0` = pure io_uring through the page cache. |
-| `BRR_BLOCK_CACHE` | `0` | `1` (+ `BRR_BLOCK_CACHE_SIZE=<bytes>`) = in-process Moka block cache; hits short-circuit the read path. Keep `0` when comparing mmap vs io_uring. |
 | `BRR_SKIP_CHECKSUMS` | `1` | `1` = skip SST checksum verification; set `0` to measure checksum cost. |
 
 ## Common scenarios
@@ -130,7 +128,7 @@ toggle to measure a different path; the summary/log records the values used.
 - **mmap vs io_uring (in-memory)**: dataset must fit RAM (`BRR_PROFILE_KEYS=3000000`
   ≈ 3 GB). Set `BRR_PROFILE_WARMUP` high enough to warm the page cache, then
   compare the default (mmap) against `BRR_ENABLE_MMAP=0` (pure io_uring); keep
-  `BRR_DIRECT_IO=0` and `BRR_BLOCK_CACHE=0` in both. In the io_uring run look for
+  `BRR_DIRECT_IO=0` in both. In the io_uring run look for
   `io_uring_enter`/SQE/CQE and syscall overhead; under mmap those shrink and
   memcpy/`mincore` appear.
 - **Checksum cost**: compare the default (skipped) against `BRR_SKIP_CHECKSUMS=0`

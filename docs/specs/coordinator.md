@@ -58,8 +58,7 @@ runtime-local read handles, or execute data reads. The split is:
   still being read; when many manifests go missing at once, they wait a much
   longer bulk grace (see [Removal Grace](#removal-grace)).
 - Download range and verification limits are shared across keyspaces. File reuse
-  is scoped to each keyspace's content store; the experimental block cache, when
-  enabled, shares a memory budget across stores.
+  is scoped to each keyspace's content store.
 - Page-cache warming after an update is best-effort and never authoritative.
   It requires measured residency released by GC and uses the budget described
   below. The atomic path launches a cancellable pass without awaiting it;

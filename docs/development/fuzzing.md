@@ -26,7 +26,7 @@ Five crates carry `cargo-fuzz` harnesses, nineteen targets total:
 | `brr-server` | `connection` | full `handle_connection_uring` over a compio loopback socket |
 | `brr-server` | `connection_data` | same handler against a populated coordinator: GET/MGET/EXISTS/SCAN execute for real (glob matching, cursor composition) |
 | `brr-sstdb` | `scan_cursor` | positioned SCAN over real snapshot stores; cursor livelock (mid-scan cursor colliding with `START`), key-set completeness, legacy delta-bit restart contract, tombstone rejection at open, hostile cursors |
-| `brr-sstdb` | `get_path` | Real SST point lookups, multi-get/exists agreement, cold/warm block-cache transparency, and metadata-budget rejection |
+| `brr-sstdb` | `get_path` | Real SST point lookups against an exact value oracle, multi-get/exists agreement, and range-scan phantom checks |
 | `brr-storage` | `manifest_parse` | keyspace-manifest JSON parse + validation (the S3 trust boundary): postconditions, slot-routing agreement, shard-ownership tiling, serialize/parse roundtrip |
 
 CI (`.github/workflows/component-fuzz.yml`, called from `build-pr.yml` and

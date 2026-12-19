@@ -157,9 +157,6 @@ struct BenchEnv {
     stores: BenchKeyspaceAccess,
     topology: Arc<Topology>,
     runtime: compio::runtime::Runtime,
-    /// Hosts the block-cache background core for cache-enabled envs; cache
-    /// inserts are silently dropped once this runtime is gone.
-    _bg_runtime: Option<tokio::runtime::Runtime>,
     _tmpdir: TempDir,
 }
 
@@ -189,32 +186,6 @@ fn create_bench_env_mmap() -> BenchEnv {
     create_bench_env_with(true)
 }
 
-/// Like `create_bench_env` but with the experimental block cache enabled and
-/// its background insert core running, so warm GETs become cache hits without
-/// depending on page-cache residency probing (unavailable in some sandboxes
-/// and unreliable under valgrind). Mmap stays off: a resident-mmap read skips
-/// the cache insert, so warm-up would never produce cache hits.
-fn create_bench_env_cache() -> BenchEnv {
-    let tmpdir = TempDir::new().unwrap();
-    let coordinator = Arc::new(brr_storage::Coordinator::new(brr_storage::StorageConfig {
-        experimental_block_cache: true,
-        block_cache_size: Some(64 * 1024 * 1024),
-        enable_mmap: false,
-        ..brr_storage::test_support::no_poll_storage_config(tmpdir.path())
-    }));
-    // Cache inserts drain on a background core; without one they queue
-    // forever and warm reads never become cache hits.
-    let bg_runtime = tokio::runtime::Builder::new_multi_thread()
-        .worker_threads(1)
-        .enable_all()
-        .build()
-        .unwrap();
-    coordinator.spawn_cache_background(bg_runtime.handle());
-    let mut env = finish_bench_env(tmpdir, &coordinator);
-    env._bg_runtime = Some(bg_runtime);
-    env
-}
-
 fn create_bench_env_with(enable_mmap: bool) -> BenchEnv {
     let tmpdir = TempDir::new().unwrap();
 
@@ -223,10 +194,7 @@ fn create_bench_env_with(enable_mmap: bool) -> BenchEnv {
     } else {
         no_poll_coordinator_uring(tmpdir.path())
     });
-    finish_bench_env(tmpdir, &coordinator)
-}
 
-fn finish_bench_env(tmpdir: TempDir, coordinator: &Arc<brr_storage::Coordinator>) -> BenchEnv {
     let entries: Vec<(Vec<u8>, Vec<u8>)> = (0..100)
         .map(|i| {
             (
@@ -252,7 +220,7 @@ fn finish_bench_env(tmpdir: TempDir, coordinator: &Arc<brr_storage::Coordinator>
     let topology = topology_manager.current().clone();
 
     let state = ServerState {
-        coordinator: Arc::clone(coordinator),
+        coordinator: Arc::clone(&coordinator),
         topology_manager,
         metrics: brr_metrics::get(),
         shard_id: 0,
@@ -319,7 +287,6 @@ fn finish_bench_env(tmpdir: TempDir, coordinator: &Arc<brr_storage::Coordinator>
         stores,
         topology,
         runtime,
-        _bg_runtime: None,
         _tmpdir: tmpdir,
     }
 }
@@ -562,9 +529,9 @@ library_benchmark_group!(
 //     commands complete inline with one boxed slice per chunk as the only
 //     allocation, and suspended commands resume in place.
 //
-// Three scenarios bound the strategies from both sides: `pipeline_10_warm`
-// (every GET is a block-cache hit — the inline best case),
-// `pipeline_10_declined` (mmap off, no cache: every GET needs a uring read,
+// Three scenarios bound the strategies from both sides: `pipeline_10_inline`
+// (every GET completes without I/O — the inline best case),
+// `pipeline_10_declined` (mmap off: every GET needs a uring read,
 // completions land together), and `pipeline_10_staggered` (every completion
 // on its own reactor tick — the worst case for `join_all`'s sweep re-polls).
 
@@ -579,75 +546,57 @@ fn parse_batch(data: &[u8]) -> Vec<Command<'_>> {
     cmds
 }
 
-fn pipeline_data(keys: &[u32]) -> Vec<u8> {
+fn pipeline_data(key_prefix: &str, keys: &[u32]) -> Vec<u8> {
     let mut data = Vec::new();
     for i in keys {
-        data.extend_from_slice(format!("*2\r\n$3\r\nGET\r\n$13\r\nbench:key{i:04}\r\n").as_bytes());
+        let key = format!("bench:{key_prefix}{i:04}");
+        data.extend_from_slice(
+            format!("*2\r\n$3\r\nGET\r\n${}\r\n{key}\r\n", key.len()).as_bytes(),
+        );
     }
     data
 }
 
 fn pipeline_10_data() -> Vec<u8> {
-    pipeline_data(&[0, 10, 20, 30, 40, 50, 60, 70, 80, 90])
+    pipeline_data("key", &[0, 10, 20, 30, 40, 50, 60, 70, 80, 90])
 }
 
-/// Depth-1 warm scenario: the non-pipelined client shape, one command per
+/// Depth-1 inline scenario: the non-pipelined client shape, one command per
 /// batch. The connection loop awaits it directly with no join machinery;
 /// the delta against `batch_via_spawn` is the full per-command machinery
 /// cost for the most common production batch size.
-fn setup_warm_single() -> (BenchEnv, Vec<u8>) {
-    setup_warm_with(&[0])
+fn setup_inline_single() -> (BenchEnv, Vec<u8>) {
+    setup_inline_with(&[0])
 }
 
-fn setup_warm_pipeline() -> (BenchEnv, Vec<u8>) {
-    setup_warm_with(&[0, 10, 20, 30, 40, 50, 60, 70, 80, 90])
+fn setup_inline_pipeline() -> (BenchEnv, Vec<u8>) {
+    setup_inline_with(&[0, 10, 20, 30, 40, 50, 60, 70, 80, 90])
 }
 
-fn setup_warm_with(keys: &[u32]) -> (BenchEnv, Vec<u8>) {
-    let mut env = create_bench_env_cache();
-    let data = pipeline_data(keys);
+/// Every GET completes on its first poll with no I/O: the `zz` keys sort past
+/// the SST's last index separator, so the lookup resolves to NotFound in the
+/// in-memory index without a bloom probe, residency probe, or uring read.
+/// That keeps the measured batch deterministic under callgrind, where a
+/// uring completion-poll count is wall-clock-dependent.
+fn setup_inline_with(keys: &[u32]) -> (BenchEnv, Vec<u8>) {
+    let mut env = create_bench_env();
+    let data = pipeline_data("zz", keys);
     let cmds = parse_batch(&data);
-    let cache = env
-        .state
-        .coordinator
-        .sst_cache()
-        .expect("cache env must have a block cache")
-        .clone();
-    // Cache inserts drain asynchronously on the background core. Re-read the
-    // batch (re-sending any insert the bounded channel dropped) until a full
-    // round is served entirely from the cache, so the measured iteration is
-    // deterministic cache hits — a cold uring read's completion-poll count is
-    // wall-clock-dependent and swings instruction counts under callgrind.
-    let mut rounds = 0;
-    loop {
-        let (hits_before, _) = cache.stats();
-        for cmd in &cmds {
-            let warm = run_single(&mut env, cmd);
-            assert!(
-                matches!(&warm, RespValue::BulkString(Some(_))),
-                "warm GET must find its value; got {warm:?}"
-            );
-        }
-        let (hits_after, _) = cache.stats();
-        if hits_after - hits_before >= cmds.len() as u64 {
-            break;
-        }
-        rounds += 1;
-        assert!(rounds < 1000, "warm keys never became cache hits");
-        std::thread::sleep(Duration::from_millis(1));
+    for cmd in &cmds {
+        let result = run_single(&mut env, cmd);
+        assert!(
+            matches!(&result, RespValue::BulkString(None)),
+            "inline GET must miss; got {result:?}"
+        );
     }
     assert_strategies_agree(&mut env, &cmds);
     (env, data)
 }
 
 /// The decline scenario: every key is present but every read needs real I/O
-/// (mmap off, no block cache), with all uring completions landing together.
+/// (mmap off), with all uring completions landing together.
 fn setup_declined_pipeline() -> (BenchEnv, Vec<u8>) {
     let mut env = create_bench_env();
-    assert!(
-        env.state.coordinator.sst_cache().is_none(),
-        "declined scenario must run without a block cache"
-    );
     let data = pipeline_10_data();
     let cmds = parse_batch(&data);
     for cmd in &cmds {
@@ -727,8 +676,8 @@ fn run_batch_join_all(env: &mut BenchEnv, cmds: &[Command<'_>]) -> Vec<RespValue
 }
 
 #[library_benchmark]
-#[bench::single_warm(setup = setup_warm_single)]
-#[bench::pipeline_10_warm(setup = setup_warm_pipeline)]
+#[bench::single_inline(setup = setup_inline_single)]
+#[bench::pipeline_10_inline(setup = setup_inline_pipeline)]
 #[bench::pipeline_10_declined(setup = setup_declined_pipeline)]
 #[bench::pipeline_10_staggered(setup = setup_staggered_pipeline)]
 fn batch_via_spawn((env, data): (BenchEnv, Vec<u8>)) -> Vec<RespValue> {
@@ -738,8 +687,8 @@ fn batch_via_spawn((env, data): (BenchEnv, Vec<u8>)) -> Vec<RespValue> {
 }
 
 #[library_benchmark]
-#[bench::single_warm(setup = setup_warm_single)]
-#[bench::pipeline_10_warm(setup = setup_warm_pipeline)]
+#[bench::single_inline(setup = setup_inline_single)]
+#[bench::pipeline_10_inline(setup = setup_inline_pipeline)]
 #[bench::pipeline_10_declined(setup = setup_declined_pipeline)]
 #[bench::pipeline_10_staggered(setup = setup_staggered_pipeline)]
 fn batch_join_all((env, data): (BenchEnv, Vec<u8>)) -> Vec<RespValue> {

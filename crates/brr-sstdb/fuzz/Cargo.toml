@@ -15,10 +15,7 @@ libfuzzer-sys = "0.4"
 # same SstFileWriter the tests and production tooling use.
 rocksdb = "0.24"
 tempfile = "3"
-# "time" is needed by the get_path target: opening a store with a live block
-# cache spawns the cache's background core, whose maintenance loop uses
-# `tokio::time::sleep`, which panics without the time driver.
-tokio = { version = "1", features = ["rt", "time"] }
+tokio = { version = "1", features = ["rt"] }
 
 [dependencies.brr-sstdb]
 path = ".."
@@ -42,8 +39,7 @@ doc = false
 bench = false
 
 # Target: point lookups (get / multi_get / exists / scan) over a real snapshot
-# store opened *with* a block cache — exercises the cache miss/insert/hit cycle
-# and the store's overhead reservation against a precise value oracle.
+# store, checked against a precise value oracle.
 [[bin]]
 name = "get_path"
 path = "fuzz_targets/get_path.rs"

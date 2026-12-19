@@ -49,7 +49,6 @@
 # ── brr server toggles (defaults shown; exported to the brr process) ─────────
 #   BRR_DIRECT_IO=0          O_DIRECT SST reads when 1 (forces mmap off)
 #   BRR_ENABLE_MMAP=1        mmap fast path for page-cache-resident blocks
-#   BRR_BLOCK_CACHE=0        in-process Moka block cache (+ BRR_BLOCK_CACHE_SIZE)
 #   BRR_SKIP_CHECKSUMS=1     skip SST checksum verification
 #
 # The defaults profile the buffered mmap fast path with checksums skipped.
@@ -112,7 +111,6 @@ STATUS_BASE_URL="http://127.0.0.1:8080"
 # (and the per-ref runs in profile-ab.sh) inherit them.
 export BRR_DIRECT_IO="${BRR_DIRECT_IO:-0}"
 export BRR_ENABLE_MMAP="${BRR_ENABLE_MMAP:-1}"
-export BRR_BLOCK_CACHE="${BRR_BLOCK_CACHE:-0}"
 export BRR_SKIP_CHECKSUMS="${BRR_SKIP_CHECKSUMS:-1}"
 
 TS="$(date +%Y%m%d-%H%M%S)"
@@ -334,7 +332,7 @@ trap cleanup EXIT
 enable_kernel_profiling
 
 # ── Start brr ──────────────────────────────────────────────────────────────────
-log "Starting brr on 127.0.0.1:$PORT (DIRECT_IO=$BRR_DIRECT_IO MMAP=$BRR_ENABLE_MMAP BLOCK_CACHE=$BRR_BLOCK_CACHE SKIP_CHECKSUMS=$BRR_SKIP_CHECKSUMS)"
+log "Starting brr on 127.0.0.1:$PORT (DIRECT_IO=$BRR_DIRECT_IO MMAP=$BRR_ENABLE_MMAP SKIP_CHECKSUMS=$BRR_SKIP_CHECKSUMS)"
 "${brr_taskset[@]}" "$BRR_BIN" serve-in-place "$MANIFEST" \
     --bind "127.0.0.1:$PORT" >"$OUTPUT_DIR/brr.log" 2>&1 &
 BRR_PID=$!

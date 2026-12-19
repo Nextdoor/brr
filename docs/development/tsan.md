@@ -150,9 +150,8 @@ with suppressions disabled and in none with the two entries.
 
 The entries are deliberately anchored on these internal frees and not on
 `Global::collect`. Deferred destructors of user values also run inside
-`Global::collect`, and brr has some: moka, which backs the block cache in
-`brr-sstdb/src/sst_cache.rs`, retires cached blocks through crossbeam-epoch,
-and their buffers can be brr's unsafe `AlignedBuf`. Those destructors run as
+`Global::collect`, and a dependency that retires brr-owned buffers through
+crossbeam-epoch would run brr code there. Those destructors run as
 siblings of the anchored frames rather than beneath them, so races in them
 are still reported. In a negative control, a race planted in a deferred
 destructor was reported in 5 of 5 runs with these entries; a

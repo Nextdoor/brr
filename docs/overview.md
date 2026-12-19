@@ -42,7 +42,7 @@ brr vs Valkey 9.2 on identical hardware (i8g.2xlarge nodes, each server pinned t
 
 ![GET latency by percentile for Valkey, brr with page cache, and brr with O_DIRECT](/benchmarks/2026-11/get-latency-percentiles.svg)
 
-When the working set fits in memory, brr's latency tracks Valkey's within 0.06 ms through p99.9. When every read goes to disk (`O_DIRECT`, no block cache), brr saturates the node's NVMe throughput at 311K ops/s with sub-2 ms p99.9 — and the dataset no longer has to fit in RAM. See [Benchmarking](/development/benchmarking#latest-results-november-2026) for the full methodology.
+When the working set fits in memory, brr's latency tracks Valkey's within 0.06 ms through p99.9. When every read goes to disk (`O_DIRECT`), brr saturates the node's NVMe throughput at 311K ops/s with sub-2 ms p99.9 — and the dataset no longer has to fit in RAM. See [Benchmarking](/development/benchmarking#latest-results-november-2026) for the full methodology.
 
 The figures above are illustrative workload measurements and cost estimates,
 not implementation guarantees or current pricing. See [Benchmarking](/development/benchmarking)

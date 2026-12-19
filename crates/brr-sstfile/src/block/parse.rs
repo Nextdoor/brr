@@ -113,12 +113,6 @@ impl Block {
         Ok(Self { data, meta })
     }
 
-    /// Approximate total heap memory used by this block: the raw data buffer
-    /// (the parsed meta is plain old data). Used by the block cache weigher.
-    pub fn heap_size(&self) -> usize {
-        self.data.len()
-    }
-
     /// The data region (excluding restart array, hash index, and footer).
     pub(crate) fn entries_data(&self) -> &[u8] {
         &self.data[..self.meta.entries_end]

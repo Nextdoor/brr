@@ -340,7 +340,6 @@ fn main() {
                             true,
                             false,
                             true,
-                            None,
                             EntrySizeLimits::default(),
                         )
                         .await

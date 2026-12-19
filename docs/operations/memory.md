@@ -26,7 +26,7 @@ Brr's SST engine pins index and bloom filter data in memory at open time, so poi
 └──────────────────────────────────────────────────┘
 ```
 
-By default, brr uses buffered io_uring reads and the kernel's page cache for data blocks, with an mmap fast path for page-cache-resident blocks. An experimental compressed userspace block cache is a separate opt-in. Allow headroom for runtime allocations and overlapping snapshots; the cgroup limit is not a guarantee against memory pressure or OOM.
+By default, brr uses buffered io_uring reads and the kernel's page cache for data blocks, with an mmap fast path for page-cache-resident blocks. Allow headroom for runtime allocations and overlapping snapshots; the cgroup limit is not a guarantee against memory pressure or OOM.
 
 ## What is pinned in memory
 

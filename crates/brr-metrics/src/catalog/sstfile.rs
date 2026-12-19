@@ -144,7 +144,8 @@ pub(crate) fn describe() {
     );
     describe_family(
         "sst.block.fetch_seconds",
-        "io_uring fetch latency for SST block cache misses (result=miss).",
+        "io_uring fetch latency for SST block reads served outside the mmap fast \
+         path (result=miss); buffered reads may still hit the kernel page cache.",
     );
     describe_family(
         "sst.block.size_bytes",

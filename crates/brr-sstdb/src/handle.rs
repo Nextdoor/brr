@@ -9,7 +9,6 @@ use brr_sstfile::{
 };
 use bytes::Bytes;
 
-use crate::sst_cache::{CachedBlock, InsertSender};
 use crate::store::{ReadOnlySstStore, SstFileMeta};
 
 // ---------------------------------------------------------------------------
@@ -236,9 +235,6 @@ struct StoreHandleInner<R> {
     decompress_ctx: Mutex<DecompressContext>,
     store: Arc<ReadOnlySstStore>,
     readers: Vec<R>,
-    /// Per-thread channel for sending cache misses to the background core.
-    /// `None` when the block cache is disabled.
-    insert_sender: Option<InsertSender>,
 }
 
 impl StoreHandle {
@@ -246,10 +242,6 @@ impl StoreHandle {
     pub async fn open(store: Arc<ReadOnlySstStore>) -> brr_sstfile::Result<Self> {
         let direct_io = store.direct_io;
         let enable_mmap = store.enable_mmap;
-        let insert_sender = store
-            .sst_cache
-            .as_ref()
-            .map(crate::sst_cache::SstCache::create_insert_channel);
         let readers = open_uring_readers_for_metas(
             &store.metas,
             direct_io,
@@ -258,7 +250,7 @@ impl StoreHandle {
         )
         .await?;
         Ok(Self {
-            inner: StoreHandleInner::new(store, readers, insert_sender)?,
+            inner: StoreHandleInner::new(store, readers)?,
         })
     }
 
@@ -311,13 +303,9 @@ impl StoreHandle {
 impl TokioStoreHandle {
     /// Open Tokio-backed readers for every SST in the shared store.
     pub async fn open(store: Arc<ReadOnlySstStore>) -> brr_sstfile::Result<Self> {
-        let insert_sender = store
-            .sst_cache
-            .as_ref()
-            .map(crate::sst_cache::SstCache::create_insert_channel);
         let readers = open_tokio_readers_for_metas(&store.metas).await?;
         Ok(Self {
-            inner: StoreHandleInner::new(store, readers, insert_sender)?,
+            inner: StoreHandleInner::new(store, readers)?,
         })
     }
 
@@ -362,16 +350,11 @@ impl TokioStoreHandle {
 }
 
 impl<R: BlockReader> StoreHandleInner<R> {
-    fn new(
-        store: Arc<ReadOnlySstStore>,
-        readers: Vec<R>,
-        insert_sender: Option<InsertSender>,
-    ) -> brr_sstfile::Result<Self> {
+    fn new(store: Arc<ReadOnlySstStore>, readers: Vec<R>) -> brr_sstfile::Result<Self> {
         Ok(Self {
             decompress_ctx: Mutex::new(DecompressContext::new()?),
             store,
             readers,
-            insert_sender,
         })
     }
 
@@ -437,7 +420,7 @@ impl<R: BlockReader> StoreHandleInner<R> {
                 )
             };
             let entries = self
-                .use_cached_or_read(
+                .read_and_use_data_block(
                     &self.readers[resolved.reader_idx],
                     meta,
                     resolved.handle,
@@ -483,11 +466,10 @@ impl<R: BlockReader> StoreHandleInner<R> {
             .as_ref()
             .filter(|_| self.store.use_bloom_filters);
 
-        // Bloom-first ordering: probe before the in-memory sources. A
+        // Bloom-first ordering: probe before the resident mmap check. A
         // negative is definitive (no false negatives over a complete
-        // snapshot), so it skips the block-cache lookup and the
-        // residency-probe syscall outright, at the cost of one probe on
-        // every hit.
+        // snapshot), so it skips the residency-probe syscall outright, at
+        // the cost of one probe on every hit.
         if self.store.bloom_filters_first {
             if let Some(bloom) = bloom {
                 if !bloom.may_contain(key) {
@@ -497,19 +479,21 @@ impl<R: BlockReader> StoreHandleInner<R> {
         }
 
         // The block search. Captures only `Copy` data, so the closure is `Copy`
-        // and can be reused across the in-memory and disk paths.
+        // and can be reused across the resident and disk paths.
         let do_get = |data: &[u8], block_meta: &BlockMeta| {
             get_in_block(data, block_meta, key, &self.store.size_limits)
         };
 
-        // In-memory sources (cache, then resident mmap) — they search the
-        // actual bytes, so neither needs the bloom for correctness.
-        if let Some(result) = self.try_in_memory(reader, meta, resolved.handle, do_get)? {
+        // Resident mmap: searches the actual bytes, so it needs no bloom for
+        // correctness.
+        if let Some(result) =
+            self.try_use_resident_data_block(reader, meta, resolved.handle, do_get)?
+        {
             return Ok(result);
         }
 
         // Default ordering: the bloom guards only the disk read, so probe it
-        // once the in-memory sources miss.
+        // once the resident check misses.
         if !self.store.bloom_filters_first {
             if let Some(bloom) = bloom {
                 if !bloom.may_contain(key) {
@@ -542,8 +526,8 @@ impl<R: BlockReader> StoreHandleInner<R> {
                 .filter(|_| self.store.use_bloom_filters);
 
             // Bloom-first ordering: reject definitively-absent keys before
-            // any in-memory search (their results stay NotFound). The default
-            // ordering keeps every key live until the in-memory sources miss,
+            // the resident search (their results stay NotFound). The default
+            // ordering keeps every key live until the resident check misses,
             // and defers building its filtered Vec to that miss so the warm
             // path stays allocation-free.
             let pre_filtered: Option<Vec<&(usize, &[u8])>> = match bloom {
@@ -559,25 +543,33 @@ impl<R: BlockReader> StoreHandleInner<R> {
                 continue;
             }
 
-            // In-memory sources (cache, then resident mmap): search the live
-            // keys against the borrowed bytes.
-            let found = self.try_in_memory(reader, meta, *handle, |data, block_meta| {
-                match &pre_filtered {
-                    Some(live) => {
-                        for &&(key_idx, user_key) in live {
-                            results[key_idx] =
-                                get_in_block(data, block_meta, user_key, &self.store.size_limits)?;
+            // Resident mmap: search the live keys against the borrowed bytes.
+            let found =
+                self.try_use_resident_data_block(reader, meta, *handle, |data, block_meta| {
+                    match &pre_filtered {
+                        Some(live) => {
+                            for &&(key_idx, user_key) in live {
+                                results[key_idx] = get_in_block(
+                                    data,
+                                    block_meta,
+                                    user_key,
+                                    &self.store.size_limits,
+                                )?;
+                            }
+                        }
+                        None => {
+                            for &(key_idx, user_key) in key_entries {
+                                results[key_idx] = get_in_block(
+                                    data,
+                                    block_meta,
+                                    user_key,
+                                    &self.store.size_limits,
+                                )?;
+                            }
                         }
                     }
-                    None => {
-                        for &(key_idx, user_key) in key_entries {
-                            results[key_idx] =
-                                get_in_block(data, block_meta, user_key, &self.store.size_limits)?;
-                        }
-                    }
-                }
-                Ok(())
-            })?;
+                    Ok(())
+                })?;
             if found.is_some() {
                 continue;
             }
@@ -756,7 +748,7 @@ impl<R: BlockReader> StoreHandleInner<R> {
         let scan_all = |data: &[u8], block_meta: &BlockMeta| {
             scan_in_block(data, block_meta, b"", None, &self.store.size_limits)
         };
-        self.use_cached_or_read(
+        self.read_and_use_data_block(
             &self.readers[resolved.reader_idx],
             meta,
             resolved.handle,
@@ -765,73 +757,9 @@ impl<R: BlockReader> StoreHandleInner<R> {
         .await
     }
 
-    /// Look up this block in the experimental block cache, if one is configured.
-    fn cached_block(&self, meta: &SstFileMeta, handle: BlockHandle) -> Option<Arc<CachedBlock>> {
-        self.store
-            .sst_cache
-            .as_ref()
-            .and_then(|c| c.get(meta.file_id, handle.offset))
-    }
-
-    /// Try the in-memory block sources — the block cache, then a page-cache
-    /// resident mmap borrow — running `f` over the borrowed bytes. `None` means
-    /// neither hit, so the caller falls through to the io_uring read. Neither
-    /// source consults the bloom: both search the actual block bytes. Used by
-    /// the point-lookup paths (GET, multi-GET).
-    fn try_in_memory<T>(
-        &self,
-        reader: &impl BlockReader,
-        meta: &SstFileMeta,
-        handle: BlockHandle,
-        f: impl FnOnce(&[u8], &BlockMeta) -> brr_sstfile::Result<T>,
-    ) -> brr_sstfile::Result<Option<T>> {
-        if let Some(cached) = self.cached_block(meta, handle) {
-            return Ok(Some(self.use_cached_data_block(&cached, meta, f)?));
-        }
-        self.try_use_resident_data_block(reader, meta, handle, f)
-    }
-
-    /// Run `f` over this block from the cache if present, else from an io_uring
-    /// read. The scan counterpart to [`Self::try_in_memory`]: no resident tier
-    /// (scan sweeps are cold, so a residency probe per block rarely pays off)
-    /// and no bloom (a range scan has no single key to test).
-    async fn use_cached_or_read<T>(
-        &self,
-        reader: &impl BlockReader,
-        meta: &SstFileMeta,
-        handle: BlockHandle,
-        f: impl FnOnce(&[u8], &BlockMeta) -> brr_sstfile::Result<T>,
-    ) -> brr_sstfile::Result<T> {
-        if let Some(cached) = self.cached_block(meta, handle) {
-            self.use_cached_data_block(&cached, meta, f)
-        } else {
-            self.read_and_use_data_block(reader, meta, handle, f).await
-        }
-    }
-
-    /// Decompress a cached block into the scratch and run `f` over the borrowed
-    /// bytes. Cache-hit counterpart to [`Self::read_and_use_data_block`]; reuses
-    /// the cached `BlockMeta` (no re-parse). Uncompressed blocks pass through
-    /// `decompress_into_buf` with no copy.
-    fn use_cached_data_block<T>(
-        &self,
-        cached: &CachedBlock,
-        meta: &SstFileMeta,
-        f: impl FnOnce(&[u8], &BlockMeta) -> brr_sstfile::Result<T>,
-    ) -> brr_sstfile::Result<T> {
-        let mut guard = self.decompress_ctx.lock().unwrap();
-        let data = guard.decompress_into_buf(
-            &cached.raw.data,
-            cached.raw.compression,
-            meta.prepared_dict.as_ref(),
-        )?;
-        f(data, &cached.meta)
-    }
-
     /// Decompress `body` into the scratch, parse its `BlockMeta`, and run `f`
-    /// over the borrowed bytes under one lock hold with no `.await`; returns
-    /// `f`'s result plus the parsed meta (a caching caller reuses it). Shared
-    /// core of the resident fast path and the io_uring miss read.
+    /// over the borrowed bytes under one lock hold with no `.await`. Shared
+    /// core of the resident fast path and the io_uring read.
     ///
     /// The lock is uncontended on the uring hot path (the handle is `!Send` and
     /// per-thread); it is a `Mutex` only because `TokioStoreHandle` shares this
@@ -842,18 +770,19 @@ impl<R: BlockReader> StoreHandleInner<R> {
         compression: CompressionType,
         meta: &SstFileMeta,
         f: impl FnOnce(&[u8], &BlockMeta) -> brr_sstfile::Result<T>,
-    ) -> brr_sstfile::Result<(T, BlockMeta)> {
+    ) -> brr_sstfile::Result<T> {
         let mut guard = self.decompress_ctx.lock().unwrap();
         let data = guard.decompress_into_buf(body, compression, meta.prepared_dict.as_ref())?;
         let block_meta = BlockMeta::parse(data, false, false)?;
-        let result = f(data, &block_meta)?;
-        Ok((result, block_meta))
+        f(data, &block_meta)
     }
 
     /// Resident fast path: if the block's pages are page-cache resident, borrow
     /// them zero-copy, decode via [`Self::decompress_parse_and_use`], and run
-    /// `f`. `None` means not resident — the caller falls through to I/O. A
-    /// resident hit is not re-cached.
+    /// `f`. `None` means not resident — the caller falls through to I/O. Used
+    /// by the point-lookup paths (GET, multi-GET); scans skip it because their
+    /// sweeps are cold, so a residency probe per block rarely pays off. The
+    /// bloom is not consulted here: the search runs over the actual bytes.
     ///
     /// `body` borrows the live mmap, and the residency probe + reads are a
     /// TOCTOU on residency — but benign: a lost race just refaults an evicted
@@ -874,15 +803,13 @@ impl<R: BlockReader> StoreHandleInner<R> {
             return Ok(None);
         };
         let (body, compression) = resident?;
-        let (result, _meta) = self.decompress_parse_and_use(body, compression, meta, f)?;
-        Ok(Some(result))
+        self.decompress_parse_and_use(body, compression, meta, f)
+            .map(Some)
     }
 
-    /// Read a data block via io_uring, decode it through
-    /// [`Self::decompress_parse_and_use`], and forward the compressed block to
-    /// the cache (reusing the parsed `BlockMeta`). The miss-path read for GET,
-    /// multi-GET, and scan; callers must check the cache first. Recorded as a
-    /// `sst.block.read` miss inside `read_raw_block`.
+    /// Read a data block via io_uring and decode it through
+    /// [`Self::decompress_parse_and_use`]. The disk read for GET, multi-GET,
+    /// and scan. Recorded as a `sst.block.read` miss inside `read_raw_block`.
     async fn read_and_use_data_block<T>(
         &self,
         reader: &impl BlockReader,
@@ -891,25 +818,7 @@ impl<R: BlockReader> StoreHandleInner<R> {
         f: impl FnOnce(&[u8], &BlockMeta) -> brr_sstfile::Result<T>,
     ) -> brr_sstfile::Result<T> {
         let raw = read_raw_block(reader, &meta.footer, handle, self.store.verify_checksums).await?;
-
-        // No `.await` past the read: decode under one lock hold via the shared
-        // core (same as the resident fast path), then cache the compressed block.
-        let (result, block_meta) =
-            self.decompress_parse_and_use(&raw.data, raw.compression, meta, f)?;
-
-        // Send to background core for caching (non-blocking, lossy).
-        if let Some(sender) = self.insert_sender.as_ref() {
-            sender.try_send(
-                reader.file_id(),
-                handle.offset,
-                CachedBlock {
-                    raw,
-                    meta: block_meta,
-                },
-            );
-        }
-
-        Ok(result)
+        self.decompress_parse_and_use(&raw.data, raw.compression, meta, f)
     }
 }
 

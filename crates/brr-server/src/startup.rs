@@ -36,45 +36,6 @@ fn init_metrics(init: &brr_metrics::MetricsInit) -> brr_metrics::MetricsHandles 
 
 type HttpStatusTask = tokio::task::JoinHandle<Result<()>>;
 
-struct AbortOnDrop(Option<tokio::task::JoinHandle<()>>);
-
-impl AbortOnDrop {
-    async fn abort_and_wait(mut self) {
-        if let Some(handle) = self.0.take() {
-            handle.abort();
-            let _ = handle.await;
-        }
-    }
-}
-
-impl Drop for AbortOnDrop {
-    fn drop(&mut self) {
-        if let Some(handle) = self.0.take() {
-            handle.abort();
-        }
-    }
-}
-
-/// Apply `BRR_BLOCK_CACHE=1` / `BRR_BLOCK_CACHE_SIZE` environment overrides.
-///
-/// This is intentionally env-var-only while the block cache is experimental
-/// and not yet exposed in the TOML config.
-fn apply_block_cache_env(config: &mut Config) {
-    if std::env::var("BRR_BLOCK_CACHE").is_ok_and(|v| v == "1") {
-        let storage = config.storage_mut();
-        storage.experimental_block_cache = true;
-        if let Ok(size) = std::env::var("BRR_BLOCK_CACHE_SIZE") {
-            if let Ok(bytes) = size.parse::<u64>() {
-                storage.block_cache_size = Some(bytes);
-            }
-        }
-        info!(
-            block_cache_size = ?config.storage().block_cache_size,
-            "Block cache enabled via BRR_BLOCK_CACHE=1"
-        );
-    }
-}
-
 /// Apply the `BRR_ENABLE_MMAP` environment override (`1` on, `0` off).
 ///
 /// `enable_mmap` is normally set via `[storage].enable_mmap` in the TOML
@@ -403,9 +364,6 @@ pub struct ServerSetup {
     _k8s_watcher: Option<crate::topology::k8s::K8sWatcherHandle>,
     /// Keeps the data-directory PID lock alive; dropping releases the flock.
     _pid_lock: PidLockFile,
-    /// In-place block-cache maintenance task, when in-place mode enables the
-    /// experimental block cache without `Coordinator::start_on`.
-    _cache_background_task: Option<AbortOnDrop>,
 }
 
 /// Normal mode: load config, build topology, and start the coordinator.
@@ -443,7 +401,6 @@ pub async fn setup_normal_with_config(
     threading: ThreadingLayout,
     control_handle: &Handle,
 ) -> Result<ServerSetup> {
-    apply_block_cache_env(&mut config);
     apply_enable_mmap_env(&mut config);
     apply_direct_io_env(&mut config);
     apply_skip_checksums_env(&mut config);
@@ -539,22 +496,18 @@ pub async fn setup_normal_with_config(
         local_node_id,
         _k8s_watcher: k8s_watcher,
         _pid_lock: pid_lock,
-        _cache_background_task: None,
     })
 }
 
 /// In-place mode: load SST files directly from a manifest path.
 pub async fn setup_in_place(args: &[String]) -> Result<ServerSetup> {
-    let threading = ThreadingLayout::from_env();
-    let handle = Handle::current();
-    setup_in_place_on_runtime(args, threading, &handle).await
+    setup_in_place_with_threading(args, ThreadingLayout::from_env()).await
 }
 
-/// In-place mode using the already-built process control-plane runtime.
-pub async fn setup_in_place_on_runtime(
+/// In-place mode with a threading layout already resolved by the caller.
+pub async fn setup_in_place_with_threading(
     args: &[String],
     threading: ThreadingLayout,
-    control_handle: &Handle,
 ) -> Result<ServerSetup> {
     let in_place_args = crate::in_place::parse_args(args).context("failed to parse arguments")?;
 
@@ -572,7 +525,6 @@ pub async fn setup_in_place_on_runtime(
 
     let mut config = Config::for_in_place(in_place_args.bind, data_dir);
 
-    apply_block_cache_env(&mut config);
     apply_enable_mmap_env(&mut config);
     apply_direct_io_env(&mut config);
     apply_skip_checksums_env(&mut config);
@@ -595,17 +547,6 @@ pub async fn setup_in_place_on_runtime(
     // Create coordinator (no background polling — stores are registered
     // directly in in-place mode).
     let coordinator = Arc::new(Coordinator::new(config.storage().clone()));
-
-    // Spawn the block cache background core on the control-plane runtime so it
-    // does not compete with data-plane threads. The normal path does this
-    // inside start_on(); in-place mode must do it explicitly.
-    let cache_background_task = if config.storage().experimental_block_cache {
-        coordinator
-            .spawn_cache_background(control_handle)
-            .map(|handle| AbortOnDrop(Some(handle)))
-    } else {
-        None
-    };
 
     crate::in_place::init(&coordinator, &in_place_args.manifest).await?;
     let server_phase = Arc::new(PhaseCell::new(ServerPhase::Starting));
@@ -634,7 +575,6 @@ pub async fn setup_in_place_on_runtime(
         local_node_id,
         _k8s_watcher: None,
         _pid_lock: pid_lock,
-        _cache_background_task: cache_background_task,
     })
 }
 
@@ -667,7 +607,6 @@ pub async fn serve(setup: ServerSetup) -> Result<()> {
         local_node_id,
         _k8s_watcher,
         _pid_lock,
-        _cache_background_task: cache_background_task,
     } = setup;
 
     let prom_handle = metrics_handles.prometheus.clone();
@@ -787,9 +726,6 @@ pub async fn serve(setup: ServerSetup) -> Result<()> {
     server_phase.set(ServerPhase::Done);
     if !http_handle.is_finished() {
         abort_http_status_task(http_handle).await;
-    }
-    if let Some(cache_task) = cache_background_task {
-        cache_task.abort_and_wait().await;
     }
     info!("Shutdown complete");
 

@@ -343,17 +343,10 @@ async fn run_snapshot_differential(scenario: SnapshotScenario) {
             .unwrap();
     }
 
-    let store = ReadOnlySstStore::open(
-        &paths,
-        false,
-        true,
-        false,
-        true,
-        None,
-        EntrySizeLimits::default(),
-    )
-    .await
-    .unwrap();
+    let store =
+        ReadOnlySstStore::open(&paths, false, true, false, true, EntrySizeLimits::default())
+            .await
+            .unwrap();
     let handle = TokioStoreHandle::open(Arc::new(store)).await.unwrap();
 
     let mut keys: Vec<Vec<u8>> = scenario

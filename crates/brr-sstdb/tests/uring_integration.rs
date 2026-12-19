@@ -313,7 +313,6 @@ fn uring_read_with_mmap_enabled() {
             true,
             true,
             true,
-            None,
             EntrySizeLimits::default(),
         )
         .await
@@ -362,7 +361,6 @@ fn uring_warm_reread_takes_borrowed_resident_path() {
             true,
             true,
             true,
-            None,
             EntrySizeLimits::default(),
         )
         .await

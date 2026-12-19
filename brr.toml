@@ -115,7 +115,7 @@ bind = "0.0.0.0:8080"
 
 ################################## [storage] ###################################
 #
-# Storage layer: manifest discovery, RocksDB data paths, block cache,
+# Storage layer: manifest discovery, data paths, read-path tuning,
 # and background concurrency.
 #
 ################################################################################
@@ -227,13 +227,12 @@ manifest_path = "CHANGE_ME"
 # data-block read.
 # use_bloom_filters = true
 
-# Probe the bloom filter before the in-memory block sources (block cache,
-# resident mmap) instead of only before the disk read. A bloom negative
-# then skips the block-cache lookup and the residency-probe syscall, at the
-# cost of one probe on every lookup; pays off when a meaningful share of
-# lookups are for absent keys (break-even around a 15-20% miss rate). No
-# effect when use_bloom_filters is false. BRR_BLOOM_FIRST=1 overrides at
-# startup.
+# Probe the bloom filter before the resident mmap check instead of only
+# before the disk read. A bloom negative then skips the residency-probe
+# syscall, at the cost of one probe on every lookup; pays off when a
+# meaningful share of lookups are for absent keys (break-even around a
+# 15-20% miss rate). No effect when use_bloom_filters is false.
+# BRR_BLOOM_FIRST=1 overrides at startup.
 # bloom_filters_first = false
 
 # Storage budget for data_dir, as a Kubernetes-style quantity string

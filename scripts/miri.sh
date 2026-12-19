@@ -85,24 +85,16 @@ suite_brr-protocol() {
 # from disk, hence isolation off. zstd inputs take the decompression-error
 # path under Miri (the C library is stubbed out).
 suite_brr-sstfile() {
-    run_miri brr-sstfile 196 "" -p brr-sstfile --lib --test block_lookup_alloc
+    run_miri brr-sstfile 195 "" -p brr-sstfile --lib --test block_lookup_alloc
     run_miri brr-sstfile-fuzz-seeds 6 "-Zmiri-disable-isolation" \
         -p brr-sstfile --test fuzz_seed_replay
 }
 
 # The multi-file store: the flat SharedIndex (Eytzinger lower_bound, prefix
-# stripping, multi-get dedup), scan-cursor encoding, and the block cache's
-# budget accounting. Tests that build RocksDB fixtures are ignored under Miri.
-#
-# sst_cache runs separately because dropping moka's cache unpins a
-# crossbeam-epoch handle whose intrusive list (crossbeam-epoch 0.9.18,
-# `Local::element_of`) violates Stacked Borrows but passes Tree Borrows; its
-# global collector also outlives the test, which Miri reports as a leak. Both
-# are in the dependency, not brr; drop the split if moka is replaced.
+# stripping, multi-get dedup) and scan-cursor encoding. Tests that build
+# RocksDB fixtures are ignored under Miri.
 suite_brr-sstdb() {
-    run_miri brr-sstdb 65 "" -p brr-sstdb --lib -- --skip sst_cache::
-    run_miri brr-sstdb-sst-cache 8 "-Zmiri-tree-borrows -Zmiri-ignore-leaks" \
-        -p brr-sstdb --lib sst_cache::
+    run_miri brr-sstdb 65 "" -p brr-sstdb --lib
 }
 
 # Isolation is off because state, content-store, and update tests use real

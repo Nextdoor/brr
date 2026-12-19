@@ -81,16 +81,12 @@ then `config.redis`. The chart always emits `[server]`.
 | `direct_io` | bool | false | Open SST files with `O_DIRECT`, bypassing the page cache. All reads go through io_uring with aligned buffers. Forces `enable_mmap` off. |
 | `verify_checksums` | bool | true | Verify per-block SST checksums on every read. Computing checksums contributes a significant fraction of CPU and can reduce throughput in CPU-bound scenarios by ~10%, but is the safest option and generally performant enough to not be noticed. |
 | `use_bloom_filters` | bool | true | Load SST bloom filters at open and probe them on point lookups. When false, stores open without filter blocks (zero bloom memory overhead) and the read path never consults a bloom, so a cold absent key pays a data-block read. Worth disabling only for workloads that query almost exclusively present keys. |
-| `bloom_filters_first` | bool | false | Probe the bloom filter before the in-memory block sources (block cache, resident mmap) instead of only before the disk read. A bloom negative then skips the block-cache lookup and the residency-probe syscall entirely: benchmarked warm absent-key GETs drop ~5–9x, while warm present-key GETs pay ~14–17% for the probe. A win for keyspaces where a meaningful share of lookups are for absent keys (break-even near a 15–20% absent-key rate). No effect when `use_bloom_filters` is false. |
+| `bloom_filters_first` | bool | false | Probe the bloom filter before the resident mmap check instead of only before the disk read. A bloom negative then skips the residency-probe syscall entirely: benchmarked warm absent-key GETs drop ~5–9x, while warm present-key GETs pay ~14–17% for the probe. A win for keyspaces where a meaningful share of lookups are for absent keys (break-even near a 15–20% absent-key rate). No effect when `use_bloom_filters` is false. |
 | `max_user_key_size` | integer or quantity string | 1048576 | Maximum user key size in bytes (the SST internal key minus its 8-byte sequence/type trailer), enforced on entries walked during reads |
 | `max_value_size` | integer or quantity string | 1048576 | Maximum stored value size in bytes, enforced during reads; align this with producer limits |
 | `warm_after_gc` | bool | true | Enable best-effort, paced page-cache warming after update GC |
 | `warm_rate_bytes_per_sec` | positive integer or quantity string | `"200Mi"` | Global byte-rate ceiling for post-GC warming |
 | `storage_capacity` | string | unset | Storage budget for `data_dir`, as a Kubernetes-style quantity string (e.g. `"100Gi"`, `"2T"`). When set, changes are admitted in a fixed order (updates to served keyspaces, then new keyspaces, each by name) while the calculated peak fits; a change that does not fit is held back until space frees up, and the rest still apply. The peak is an estimate, not a disk quota. See [capacity accounting limits](https://github.com/Nextdoor/brr/blob/main/docs/specs/storage-capacity-check.md). |
-
-The experimental block cache is configured only through `BRR_BLOCK_CACHE=1`
-and optional `BRR_BLOCK_CACHE_SIZE` (integer bytes), not TOML. See the
-[block-cache spec](https://github.com/Nextdoor/brr/blob/main/docs/specs/block-cache.md).
 
 When progressive activation is enabled, a change to slot-group count or local
 assignment is rejected before publication. The keyspace keeps its old version

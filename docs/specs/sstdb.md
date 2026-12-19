@@ -1,7 +1,6 @@
 # brr-sstdb
 
-This is the server's SST serving engine. The optional userspace block cache
-remains experimental and is disabled by default.
+This is the server's SST serving engine.
 
 A read-only, io_uring-native alternative to the RocksDB read path that serves point lookups and range scans over externally-produced SST files.
 
@@ -14,7 +13,6 @@ The SST storage engine breaks this coupling by using io_uring for fully asynchro
 ## Responsibilities
 
 - Serve point lookups and range scans across one complete snapshot of SST files
-- Reserve fixed metadata against a shared memory budget when an `SstCache` is supplied
 - Support atomic version swaps without interrupting in-flight queries
 - Validate snapshot integrity (non-overlapping file ranges, no tombstones) at build time
 
@@ -22,13 +20,9 @@ The SST storage engine breaks this coupling by using io_uring for fully asynchro
 
 ## Tradeoffs and Constraints
 
-- **Memory reservations are conditional on `SstCache`.** When supplied, index
-  metadata, bloom filters, and dictionaries reserve against its shared budget;
-  opening can fail if that budget is exceeded. The storage coordinator creates
-  it only when `experimental_block_cache` is enabled. The optional block cache is
-  experimental; when enabled, it participates in the logical budget but
-  currently has a resize limitation documented in
-  [Block Cache](./block-cache.md#dynamic-capacity).
+- **No userspace block cache.** Data blocks are served from the kernel page
+  cache (resident mmap borrow) or read via io_uring; brr keeps no second copy
+  of block data in process memory.
 - **All index data is pinned at open.** Point lookups never do I/O for index resolution, but every open store pays a fixed memory cost for its indices and bloom filters. This favors lookup latency over memory flexibility.
 - **io_uring thread pool is fixed-size.** The pool does not grow under load. This bounds resource usage but means throughput is capped by pool size × per-thread concurrency.
 - **Single layer only.** The engine serves exactly one complete snapshot. Incremental overlays and deeper LSM hierarchies are not supported.
@@ -41,11 +35,10 @@ The single-file reader ([brr-sstfile spec](./sstfile.md)) defines the supported 
 
 ## Architecture
 
-The engine has three layers:
+The engine has two layers:
 
-1. **SstCache** — an optional process-global memory coordinator (shared across all keyspaces when enabled). Tracks fixed overhead for all open stores and, when enabled, owns the experimental block cache. See [block-cache spec](./block-cache.md) for the cache design and limitations.
-2. **ReadOnlySstStore** — per-slot-group, immutable after construction. Holds the flat index and metadata for one complete snapshot of SST files. Thread-safe (`Send + Sync`).
-3. **StoreHandle** — per-thread, holds io_uring file descriptors bound to a specific uring thread. Not thread-safe (`!Send`).
+1. **ReadOnlySstStore** — per-slot-group, immutable after construction. Holds the flat index and metadata for one complete snapshot of SST files. Thread-safe (`Send + Sync`).
+2. **StoreHandle** — per-thread, holds io_uring file descriptors bound to a specific uring thread. Not thread-safe (`!Send`).
 
 ---
 
@@ -88,29 +81,28 @@ The bloom filter and the `SharedIndex` serve different purposes in the lookup pa
 
 RocksDB uses the same two-stage approach: the index finds the block, the bloom filter avoids reading it. The bloom check runs *after* index resolution because the bloom filter is per-file (or per-partition), not per-block.
 
-By default the bloom gates **only the disk read**. The in-memory tiers — block cache, then resident-mmap borrow — already hold the actual block bytes, so they search directly and skip the bloom entirely. This keeps the warm present-key hot path from paying a bloom check it cannot benefit from; the cost is that an absent key whose block is neither cached nor resident pays a cache lookup and a residency probe before the bloom rejects it (e.g. `EXISTS` on a missing cold key). The default sequence is:
+By default the bloom gates **only the disk read**. The resident-mmap borrow already holds the actual block bytes, so it searches directly and skips the bloom entirely. This keeps the warm present-key hot path from paying a bloom check it cannot benefit from; the cost is that an absent key whose block is not resident pays a residency probe before the bloom rejects it (e.g. `EXISTS` on a missing cold key). The default sequence is:
 
 ```
 1. SharedIndex resolves key -> (reader_idx, block_handle)
-2. Block cache lookup: on hit, search the cached block bytes
-3. Resident-mmap probe: if the block's pages are resident, search them borrowed (no I/O, no allocation)
-4. Bloom filter for reader_idx: if definitely absent, skip the read
-5. Read data block (uring read -> verify checksum -> decompress -> parse -> insert into cache)
-6. Search block for user key
-7. If found -> return value
+2. Resident-mmap probe: if the block's pages are resident, search them borrowed (no I/O, no allocation)
+3. Bloom filter for reader_idx: if definitely absent, skip the read
+4. Read data block (uring read -> verify checksum -> decompress -> parse)
+5. Search block for user key
+6. If found -> return value
 ```
 
-GET and multi-GET share this ordering (`try_in_memory`, then bloom, then `read_and_use_data_block`). Range scans use cache -> read with no residency probe and no bloom — their cold, sequential sweeps would mostly waste a per-block probe, and a range has no single key to test.
+GET and multi-GET share this ordering (`try_use_resident_data_block`, then bloom, then `read_and_use_data_block`). Range scans read every block with no residency probe and no bloom — their cold, sequential sweeps would mostly waste a per-block probe, and a range has no single key to test.
 
 ### Bloom-First Ordering
 
 `[storage].bloom_filters_first = true` (default `false`) moves the bloom probe
-ahead of the in-memory tiers: step 4 runs before steps 2–3. A bloom negative is
+ahead of the resident-mmap probe: step 3 runs before step 2. A bloom negative is
 definitive — there are no false negatives over a complete snapshot — so an
-absent key then returns without the block-cache lookup or the residency-probe
-syscall. Multi-GET applies the same reordering per block group: bloom-rejected
-keys drop out before the group's in-memory search, and a group whose keys are
-all rejected is skipped entirely.
+absent key then returns without the residency-probe syscall. Multi-GET applies
+the same reordering per block group: bloom-rejected keys drop out before the
+group's resident search, and a group whose keys are all rejected is skipped
+entirely.
 
 The trade, measured by `benches/bloom_vs_read.rs` (1M keys, partitioned bloom
 at 10 bits/key, page-cache-resident fixture): an isolated probe costs ~80ns
@@ -137,12 +129,11 @@ Bloom filter use is an operator opt-out: `[storage].use_bloom_filters = false`
 and the read path behaves exactly as if the SST files carried no filters:
 
 - **Open:** filter blocks are never read or pinned. The store's bloom overhead
-  is zero, shrinking its fixed-overhead reservation and leaving more of the
-  memory budget for the block cache (or the kernel page cache).
-- **Point lookups:** the bloom step (step 4 of the sequence) disappears. A key
-  whose block is neither cached nor resident always pays the disk read, even
-  when the key is absent from the snapshot.
-- **Multi-get:** every block group that misses the in-memory tiers is read,
+  is zero, leaving more memory for the kernel page cache.
+- **Point lookups:** the bloom step (step 3 of the sequence) disappears. A key
+  whose block is not resident always pays the disk read, even when the key is
+  absent from the snapshot.
+- **Multi-get:** every block group that misses the resident probe is read,
   even when all of its keys turn out to be absent.
 - **Range scans:** unaffected — blooms are never used for scans.
 - **Property-driven format acceptance is unchanged.** Files whose properties
@@ -158,7 +149,7 @@ and the read path behaves exactly as if the SST files carried no filters:
 
 The tradeoff is per-lookup CPU and pinned memory versus absent-key I/O. Every
 probe hashes the key on the point-lookup hot path, and pinned filters cost
-~10 bits per key per file against the shared memory budget. Because a
+~10 bits per key per file. Because a
 snapshot's files are non-overlapping, the index resolves a key to exactly one
 candidate block — so a bloom rejection saves at most one read, and only for
 keys absent from the snapshot. Workloads that query almost exclusively
@@ -186,7 +177,7 @@ Batch lookups resolve all keys through the flat index, then group them by `(read
 Range scans return key-value pairs in a half-open interval `[start_key, end_key)`, up to a caller-specified `limit`.
 
 1. **Index resolution:** `SharedIndex::resolve_range(start, end)` uses two `partition_point` calls to find all data blocks whose separator key spans overlap the range. This is O(log N) where N is the total number of data blocks in the store.
-2. **Block scan:** Each resolved block is read (block cache check → io_uring read on miss → decompress into scratch), then `scan_in_block(start, Some(end))` iterates entries in [start, end) over the borrowed bytes, deduplicating by user key (first entry wins — highest sequence number).
+2. **Block scan:** Each resolved block is read (io_uring read → decompress into scratch), then `scan_in_block(start, Some(end))` iterates entries in [start, end) over the borrowed bytes, deduplicating by user key (first entry wins — highest sequence number).
 3. **Concatenation:** Because files are non-overlapping and blocks within a file are sorted, the per-block results are already in global sorted order. They are concatenated without re-sorting.
 4. **Limit enforcement:** The scan stops once `limit` entries are collected. The caller controls output size to bound memory and latency for large ranges.
 
@@ -217,108 +208,30 @@ Bloom filters are **not used** during range scans. A bloom filter answers "is th
 
 | Scenario | Index I/O | Data I/O |
 |---|---|---|
-| All blocks cached | 0 | 0 |
-| No blocks cached | 0 | 1 read per block in range |
+| Any | 0 | 1 read per block in range (served from the page cache when resident, unless `direct_io`) |
 
 The number of data blocks read is proportional to the range size, not the total store size.
 
 ---
 
-## Memory Budget
-
-When an `SstCache` is supplied, the SST engine reserves fixed store overhead
-against its shared memory budget. The server supplies it only when the
-experimental block cache is enabled. With the cache disabled, metadata still
-consumes memory but no `SstCache` reservation limit is enforced.
-
-### SstCache
-
-The single memory coordinator for the SST read path, created when the experimental block cache is enabled and shared across all keyspaces and version swaps.
-
-- **Fixed-overhead reservations:** When a store opens, it reserves its fixed overhead (index + bloom + dict bytes). When the store is dropped, the reservation is released. Reservation fails if the budget would be exceeded.
-- **Experimental block cache:** When enabled, a shared `moka::sync::Cache` stores compressed blocks (`RawBlock`). Data-plane threads read lock-free; inserts and maintenance run on the background core. See the [block-cache spec](./block-cache.md) for the full design and known dynamic-capacity limitation.
-- **Observability:** Total budget, committed overhead, effective capacity, current cache weight, and cumulative hit/miss counts.
+## Memory
 
 ### Components
 
 | Component | Sizing |
 |---|---|
-| **Block cache** | Optional and experimental; logical residual after overhead; W-TinyLFU eviction via moka ([spec](./block-cache.md)) |
 | **Flat index entries** | 24-byte entries plus 8-byte key prefixes per data block on 64-bit targets, plus a sampled search index |
 | **Flat index key data** | Sum of all separator key bytes |
 | **Bloom filters** | ~10 bits per key per file, pinned at open; zero when `use_bloom_filters = false` |
 | **Compression dictionaries** | One per file (if present), pinned at open |
 
-### Budget Constraint
-
-With the experimental block cache enabled, the logical budget is:
-
-```
-total_budget = block_cache_capacity + sum(all stores' overhead)
-```
-
-Where each store's overhead is `index_bytes + bloom_bytes + dict_bytes`. The logical block cache capacity is the residual:
-
-```
-block_cache_capacity = total_budget - committed_overhead
-```
-
-All keyspaces share one block cache. A cold keyspace's blocks are naturally evicted to make room for a hot keyspace — no explicit rebalancing needed.
-
-### Reserve/Release Protocol
-
-When a store opens, it reserves its fixed overhead from the `SstCache`. When a store is dropped, the `Reservation` handle releases the overhead back.
-
-**Opening a store:**
-
-1. Open all SST files, build `SharedIndex`, extract metadata.
-2. Compute fixed overhead: `index_bytes + bloom_bytes + dict_bytes`.
-3. Call `sst_cache.try_reserve(overhead)`:
-   - Acquires mutex, checks `committed + overhead <= total_budget`.
-   - If insufficient, returns error with a breakdown of what's committed.
-   - Updates committed total, releases mutex.
-   - If the experimental block cache is enabled, the logical residual capacity becomes `total_budget - new_committed`. The underlying moka cache is not resized yet; see [Block Cache: Dynamic Capacity](./block-cache.md#dynamic-capacity).
-   - Returns `Reservation` handle.
-4. Store holds the `Reservation`; dropping the store drops the reservation.
-
-**Version swap across keyspaces:**
-
-```
-                        committed_overhead    logical cache capacity
-initial:                0                     1000
-keyspace A opens:       200                   800
-keyspace B opens:       200 + 150 = 350       650
-keyspace A swaps v2:    350 + 220 = 570       430   (old A still alive)
-keyspace A v1 drops:    570 - 200 = 370       630   (reservation released)
-```
-
-Multiple stores from different keyspaces can be alive simultaneously. During a version swap within one keyspace, both the old and new store for that keyspace are briefly alive, further reducing the cache. This is expected and bounded.
-
-### Block Cache Capacity Limitation
-
-The residual cache capacity is currently logical only. Moka 0.12 does not
-expose a public resize API, so reserving fixed overhead does not immediately
-evict blocks from the underlying cache. This limitation applies only when the
-experimental block cache is enabled and is documented in
-[Block Cache: Dynamic Capacity](./block-cache.md#dynamic-capacity).
+Data blocks are not held in process memory; they live in the kernel page
+cache (or are read per request under `direct_io`).
 
 ### Observability
 
-Metrics are split across two levels:
-
-**Global (from `SstCache`):** aggregate cache state, no per-store attribution.
-
-| Method | Returns |
-|---|---|
-| `total_budget()` | Total memory budget at creation |
-| `committed_overhead()` | Sum of all live stores' reserved overhead |
-| `effective_capacity()` | Logical block cache capacity (budget - overhead) |
-| `weighted_size()` | Current weight of cached blocks when the experimental cache is enabled |
-| `stats()` | Cumulative `(hits, misses)` |
-
-The block cache is a shared pool — there is no per-store or per-keyspace breakdown of cache usage. Hot keyspaces naturally dominate via eviction.
-
-**Per-store:** Fixed overhead breakdown (flat index, bloom filters, compression dicts) plus logical block cache capacity and usage. This allows operators to see which stores are consuming overhead budget and how much headroom remains for block caching.
+Each store reports its fixed overhead breakdown (flat index, bloom filters,
+compression dicts), so operators can see which stores consume pinned memory.
 
 `ReadOnlySstStore::memory_usage()` returns this breakdown as a
 `MemoryUsage { index_bytes, bloom_filter_bytes, compression_dict_bytes }`.
@@ -332,8 +245,8 @@ per keyspace at load time as `keyspace.memory_bytes{keyspace, component}` (see
 
 Opening is a two-phase process:
 
-1. **Build the store:** Open all SST files, build the flat index, validate snapshot integrity (non-overlapping ranges, no tombstones), extract metadata, compute fixed overhead, and reserve it against the memory budget. If an `SstCache` is supplied and its budget would be exceeded, the open fails. The resulting store is thread-safe and immutable. A `verify_checksums` flag controls whether data-block reads verify checksums on the hot path; metadata checksums are always verified at open time regardless. Computing checksums on each block contributes a significant fraction of CPU and can reduce throughput in CPU-bound scenarios by ~10%, but is the safest option and generally performant enough to not be noticed. Operators can disable data-block checksums for throughput-critical deployments via `[storage].verify_checksums = false` in the TOML config (or `BRR_SKIP_CHECKSUMS=1` for `serve-in-place` benchmarks). When `use_bloom_filters = false`, file opens additionally skip all filter block reads (see [Disabling Bloom Filters](#disabling-bloom-filters)).
-2. **Create per-thread handles:** Each uring worker thread opens its own file descriptors, reusing the file IDs from step 1 so all threads share block cache entries.
+1. **Build the store:** Open all SST files, build the flat index, validate snapshot integrity (non-overlapping ranges, no tombstones), and extract metadata. The resulting store is thread-safe and immutable. A `verify_checksums` flag controls whether data-block reads verify checksums on the hot path; metadata checksums are always verified at open time regardless. Computing checksums on each block contributes a significant fraction of CPU and can reduce throughput in CPU-bound scenarios by ~10%, but is the safest option and generally performant enough to not be noticed. Operators can disable data-block checksums for throughput-critical deployments via `[storage].verify_checksums = false` in the TOML config (or `BRR_SKIP_CHECKSUMS=1` for `serve-in-place` benchmarks). When `use_bloom_filters = false`, file opens additionally skip all filter block reads (see [Disabling Bloom Filters](#disabling-bloom-filters)).
+2. **Create per-thread handles:** Each uring worker thread opens its own file descriptors, reusing the file IDs from step 1.
 
 With buffered mmap enabled, metadata opening also acquires a shared serial
 `brr-mmap-reclaim` thread on the control plane. Each worker still maps every SST
@@ -404,7 +317,6 @@ for the first consumer.
 
 | Component | Send | Sync | Reason |
 |---|---|---|---|
-| Memory coordinator (SstCache) | Yes | Yes | Shared across all keyspaces |
 | Store (ReadOnlySstStore) | Yes | Yes | Immutable after construction |
 | Per-thread handle (StoreHandle) | No | No | io_uring file descriptors are thread-bound |
 | Tokio compatibility handle (TokioStoreHandle) | No | No | Reuses local decompression state and Tokio file readers |
@@ -417,14 +329,14 @@ for the first consumer.
 
 | Scenario | Index I/O | Data I/O | Total |
 |---|---|---|---|
-| Cache hit | 0 (in memory) | 0 (cached) | 0 reads |
 | Resident-mmap hit | 0 (in memory) | 0 (page cache, borrowed) | 0 reads |
-| Bloom filter rejects | 0 | 0 (probe-only: cache lookup + residency check) | 0 reads |
-| Cache miss | 0 (in memory) | 1 block read | 1 read |
+| Bloom filter rejects | 0 | 0 (probe-only: residency check) | 0 reads |
+| Not resident | 0 (in memory) | 1 block read | 1 read |
 
 All index blocks are pinned in memory at open time, so index lookups never
-cause I/O. The in-memory tiers run before the bloom check, so a bloom
-rejection still pays the cache lookup and residency probe it follows.
+cause I/O. The resident probe runs before the bloom check, so a bloom
+rejection still pays the residency probe it follows (unless
+`bloom_filters_first` is set).
 
 With bloom filters disabled (`use_bloom_filters = false`), the "bloom filter
 rejects" row disappears: a cold absent key costs one block read, the same as
@@ -434,8 +346,8 @@ a cold hit.
 
 | Scenario | Work |
 |---|---|
-| Hit, in memory | 1 `partition_point` + cache/residency hit + 0 reads (no bloom) |
-| Hit, from disk | 1 `partition_point` + in-memory probes + bloom check + 1 block read |
+| Hit, resident | 1 `partition_point` + residency hit + 0 reads (no bloom) |
+| Hit, from disk | 1 `partition_point` + residency probe + bloom check + 1 block read |
 | Miss | Index/bloom rejection can avoid I/O; a bloom false positive or absent filter can require one block read |
 
 With bloom filters disabled, the bloom check drops out of the from-disk rows
@@ -452,13 +364,13 @@ The SST engine integrates with brr's manifest-driven reconciliation system. Vers
 Stores are immutable once opened. Version transitions build a replacement store and swap it in atomically:
 
 1. Download new SST files to the content-addressable store
-2. Build the new store, reusing file IDs for unchanged store paths (preserves block cache warmth)
-3. Reserve memory for the new store's overhead — both old and new stores are briefly alive
-4. Publish the replacement worker-local serving view **before** releasing the old view
-5. Old readers drain in-flight requests. Their compio descriptors close locally;
+2. Build the new store — both old and new stores are briefly alive, so their
+   pinned metadata overlaps during the swap
+3. Publish the replacement worker-local serving view **before** releasing the old view
+4. Old readers drain in-flight requests. Their compio descriptors close locally;
    their private mappings transfer to the serial background reclaimer
-6. Asynchronously await completion of those unmaps, then acknowledge retirement
-7. GC orphaned store files after every worker acknowledges
+5. Asynchronously await completion of those unmaps, then acknowledge retirement
+6. GC orphaned store files after every worker acknowledges
 
 **Critical invariant:** Queries in flight against the old store continue to completion. The swap only affects new queries. There is no query interruption.
 
@@ -480,19 +392,6 @@ creation failure fails snapshot opening. Descriptor and metadata destruction
 remain local, and kernel address-space/TLB effects can still affect other threads;
 this change moves mapping destruction, not every possible source of a pause.
 
-### Block Cache Across Versions
-
-The block cache inside `SstCache` is keyed by `(file_id, block_offset)`. The `file_id` is a process-global monotonic counter assigned when `UringBlockReader::open()` is called. All keyspaces share the same block cache, so a hot keyspace naturally gets more cache space than a cold one.
-
-#### File ID Reuse
-
-During version swaps, many SST files are unchanged (an update that touches a few slot groups carries the rest forward byte-identical). To keep block cache entries hot for these files, the new store reuses file IDs from the old store via a path-based mapping. This works because files are stored in a content-addressable store — same content = same path. No checksum comparison is needed.
-
-- **Unchanged files** (same store path): Reused file ID, cache entries carry over and remain hot. This is the critical optimization for updates that leave most files unchanged.
-- **Changed files** (different store path): New file ID, old cache entries become dead weight and are evicted as new entries fill in.
-
-**Memory during swap:** While old and new stores overlap briefly, both stores' overhead is reserved, reducing the logical block cache capacity. No double-caching occurs for files with reused IDs. For replaced files, old entries become eligible for natural eviction.
-
 ---
 
 ## Invariants
@@ -503,13 +402,11 @@ These properties must hold for correctness:
 
 2. **Non-overlapping files.** Files are validated to have non-overlapping key ranges at build time. Overlapping files (e.g., from a compaction bug) are rejected with a clear error.
 
-3. **File identity stability.** All thread-local handles for a given store must use the same file ID for each SST file, so they share block cache entries.
+3. **File identity stability.** All thread-local handles for a given store use the file ID assigned at open for each SST file, so diagnostics identify the same file across threads.
 
 4. **Index completeness.** Every data block in every SST file must be reachable through the flat index. After construction, the per-file partition index blocks are dropped — if the flat index missed any entries, those blocks are permanently unreachable.
 
 5. **Atomic version swap.** Each store handle sees one immutable slot-group snapshot. The storage layer can compose groups from different manifest versions during progressive activation.
-
-6. **Fixed overhead budget respected.** When an `SstCache` is supplied, index, bloom, and dictionary reservations for open stores must not exceed its configured budget. When the experimental block cache is enabled, its logical capacity is the residual after fixed overhead is accounted for; current physical resize limitations are documented in [Block Cache](./block-cache.md#dynamic-capacity).
 
 ---
 
@@ -521,12 +418,10 @@ These properties must hold for correctness:
 | Key absent from the snapshot | Bloom or block search miss; caller sees `None` |
 | An SST file contains a tombstone | Rejected at build time with a clear error |
 | Files have overlapping key ranges | Rejected at build time with a clear error |
-| An `SstCache` is supplied and its memory budget would be exceeded by a new store | `open` fails with an error describing committed vs. available budget |
 | Version swap while queries are in flight | In-flight queries complete against old store; new queries use new store |
-| Unchanged files across version swap | Block cache entries carry over via file ID reuse; no re-read from disk |
 | Worker fails to acknowledge refresh | Coordinator halts reconciliation and preserves files; the release build uses `panic = "abort"`, so a panic terminates the process |
 | Range scan spans multiple data blocks | Blocks are read in order; results are concatenated without re-sorting |
-| Bloom filter returns "definitely absent" | Disk read is skipped (zero I/O for that file); checked only after the block cache and residency probes miss |
+| Bloom filter returns "definitely absent" | Disk read is skipped (zero I/O for that file); checked only after the residency probe misses (before it with `bloom_filters_first`) |
 | Bloom filters disabled via `use_bloom_filters = false` | Store opens with zero bloom overhead; a cold absent key pays one block read and returns `None` |
 | Bloom filters disabled and an SST's properties declare an unsupported filter (Ribbon policy name, prefix-only) | Still rejected at open — property-driven acceptance does not depend on the flag |
 | Bloom filters disabled and a filter block is corrupt | Store opens and serves normally — skipped filter blocks are never read or verified |

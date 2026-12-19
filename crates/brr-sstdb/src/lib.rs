@@ -9,10 +9,8 @@
 
 mod handle;
 mod index;
-pub(crate) mod sst_cache;
 mod store;
 
 pub use brr_sstfile::{EntrySizeLimits, Error, Result};
 pub use handle::{EngineScanCursor, PositionedScanResult, StoreHandle, TokioStoreHandle};
-pub use sst_cache::SstCache;
 pub use store::{FileBounds, MemoryUsage, ReadOnlySstStore, SampledKey};

@@ -260,12 +260,9 @@ pub struct KeyspaceStore {
     /// a bloom.
     use_bloom_filters: bool,
 
-    /// Probe the bloom filter before the in-memory block sources instead of
+    /// Probe the bloom filter before the resident mmap check instead of
     /// only before the disk read (set by coordinator).
     bloom_filters_first: bool,
-
-    /// Shared block cache (set by coordinator when experimental_block_cache is enabled).
-    sst_cache: Option<brr_sstdb::SstCache>,
 
     /// Per-entry key/value size caps enforced while reading SST data blocks
     /// (set by coordinator from `StorageConfig`).
@@ -352,7 +349,6 @@ impl KeyspaceStore {
             verify_checksums: true,
             use_bloom_filters: true,
             bloom_filters_first: false,
-            sst_cache: None,
             size_limits: brr_sstdb::EntrySizeLimits::default(),
             update_metrics,
             warm_metrics,
@@ -397,15 +393,10 @@ impl KeyspaceStore {
         self.use_bloom_filters = use_blooms;
     }
 
-    /// Probe bloom filters before the in-memory block sources instead of only
+    /// Probe bloom filters before the resident mmap check instead of only
     /// before the disk read.
     pub(crate) fn set_bloom_filters_first(&mut self, bloom_first: bool) {
         self.bloom_filters_first = bloom_first;
-    }
-
-    /// Set the shared block cache for this keyspace.
-    pub(crate) fn set_sst_cache(&mut self, cache: brr_sstdb::SstCache) {
-        self.sst_cache = Some(cache);
     }
 
     /// Set the per-entry size caps enforced while reading SST data blocks.
@@ -949,7 +940,6 @@ impl KeyspaceStore {
             enable_mmap,
             use_bloom_filters,
             bloom_filters_first,
-            sst_cache: self.sst_cache.clone(),
             size_limits: self.size_limits,
         };
         let mut engine_snapshot = crate::KeyspaceEngineSnapshot::open_sstdb_grouped(

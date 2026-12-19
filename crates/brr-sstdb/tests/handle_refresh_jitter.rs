@@ -144,7 +144,6 @@ fn handle_refresh_does_not_spike_read_latency() {
             true,
             false,
             true,
-            None,
             EntrySizeLimits::default(),
         )
         .await

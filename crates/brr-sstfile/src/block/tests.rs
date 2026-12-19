@@ -196,15 +196,6 @@ fn test_wide_column_entity_rejects_impossible_column_count() {
 }
 
 #[test]
-fn test_heap_size_is_block_bytes() {
-    let raw = build_test_block(&[(b"apple", b"red"), (b"banana", b"yellow")], 1);
-    let block = Block::new(Bytes::from(raw.clone())).unwrap();
-
-    // The parsed meta is plain old data; the buffer is the only heap use.
-    assert_eq!(block.heap_size(), raw.len());
-}
-
-#[test]
 fn test_decode_entry_rejects_out_of_bounds_offset() {
     let raw = build_test_block(&[(b"apple", b"red")], 1);
     let block = Block::new(Bytes::from(raw)).unwrap();
