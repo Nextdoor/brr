@@ -75,6 +75,9 @@ deployment wrapper charts that consume `charts/brr` as a subchart.
 - That a Datadog agent is reachable. DogStatsD must be opt-in.
 - That a specific Kubernetes cluster domain is in use. `clusterDomain`
   defaults to `cluster.local` and is overridable.
+- That clients can reach pods by IP. brr advertises pod IPs by default
+  (`preferredEndpointType: ip`); deployments that match on names, such as TLS
+  SAN checks or Istio egress allowlists, set `preferredEndpointType: hostname`.
 - That a specific instance family is available. The defaults are illustrative
   and overridable; instance pinning lives in the consumer chart.
 

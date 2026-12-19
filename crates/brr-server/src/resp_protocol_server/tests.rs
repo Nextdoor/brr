@@ -133,6 +133,8 @@ fn node(host: &str, port: u16) -> Node {
         host: host.to_string(),
         port,
         health: NodeHealth::Online,
+        ip: None,
+        hostname: None,
     }
 }
 
@@ -142,6 +144,8 @@ fn failed_node(host: &str, port: u16) -> Node {
         host: host.to_string(),
         port,
         health: NodeHealth::Failed,
+        ip: None,
+        hostname: None,
     }
 }
 

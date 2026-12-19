@@ -3,7 +3,7 @@
 //! Extracted from `main.rs` so the production startup path is testable
 //! without running the binary.
 
-use std::net::SocketAddr;
+use std::net::{IpAddr, SocketAddr};
 use std::path::Path;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
@@ -269,6 +269,33 @@ fn apply_topology_zone_env(config: &mut Config) {
     }
 }
 
+/// Environment variable carrying this pod's IPs, comma-separated, populated by
+/// the Helm chart from the Kubernetes downward API (`status.podIPs`). Dual-stack
+/// pods list one address per family.
+const BRR_POD_IPS_ENV: &str = "BRR_POD_IPS";
+
+/// Read this pod's IPs from [`BRR_POD_IPS_ENV`]. Unset yields none;
+/// unparseable entries are skipped and logged.
+fn pod_ips_from_env() -> Vec<IpAddr> {
+    std::env::var(BRR_POD_IPS_ENV)
+        .map(|raw| parse_pod_ips(&raw))
+        .unwrap_or_default()
+}
+
+fn parse_pod_ips(raw: &str) -> Vec<IpAddr> {
+    raw.split(',')
+        .map(str::trim)
+        .filter(|entry| !entry.is_empty())
+        .filter_map(|entry| match entry.parse() {
+            Ok(ip) => Some(ip),
+            Err(e) => {
+                warn!(value = %entry, error = %e, "ignoring unparseable {BRR_POD_IPS_ENV} entry");
+                None
+            }
+        })
+        .collect()
+}
+
 /// Build a [`crate::topology::k8s::SelfPin`] for the K8s topology watcher,
 /// matching the same `host:port` identity the watcher would derive from the
 /// EndpointSlice.
@@ -278,26 +305,43 @@ fn apply_topology_zone_env(config: &mut Config) {
 /// our own entry in the discovered set anyway). The pin is given `Online`
 /// health; the watcher's `ensure_self_in_shard` is the only thing that
 /// will write self while the pin is active.
+///
+/// `pod_ips` are this pod's IPs; the one of the configured family is
+/// advertised the same way the watcher advertises a discovered pod. Once the watcher has discovered self, it
+/// keeps self's last-known entry, so the pin's endpoint only shows when self
+/// has never been discovered.
 fn build_k8s_self_pin(
     k8s_cfg: &crate::topology::KubernetesTopologyConfig,
     shard_id: u32,
     self_identity: &SelfIdentity,
+    pod_ips: &[IpAddr],
 ) -> Option<crate::topology::k8s::SelfPin> {
     let hostname = self_identity.hostname.as_deref()?;
     let shard_cfg = k8s_cfg.shards.get(shard_id as usize)?;
     let port = shard_cfg.port.unwrap_or(k8s_cfg.port);
-    let host = format!(
+    let dns_name = format!(
         "{hostname}.{}.{}.svc.{}",
         shard_cfg.service, k8s_cfg.namespace, k8s_cfg.cluster_domain
     );
-    let id = format!("{host}:{port}");
+    let ip = pod_ips
+        .iter()
+        .copied()
+        .find(|ip| k8s_cfg.ip_family.matches(*ip));
+    let host = crate::topology::k8s::advertised_host(
+        k8s_cfg.preferred_endpoint_type,
+        k8s_cfg.ip_family,
+        &dns_name,
+        ip,
+    );
     Some(crate::topology::k8s::SelfPin {
         shard_id,
         node: crate::topology::Node {
-            id,
+            id: format!("{dns_name}:{port}"),
             host,
             port,
             health: crate::topology::NodeHealth::Online,
+            ip,
+            hostname: Some(dns_name),
         },
     })
 }
@@ -474,7 +518,12 @@ pub async fn setup_normal_with_config(
 
     let k8s_watcher = if let Some(ref topo_cfg) = config.topology {
         if let Some(k8s_cfg) = topo_cfg.kubernetes_topology() {
-            let self_pin = build_k8s_self_pin(&k8s_cfg, config.shard_id, &self_identity);
+            let self_pin = build_k8s_self_pin(
+                &k8s_cfg,
+                config.shard_id,
+                &self_identity,
+                &pod_ips_from_env(),
+            );
             Some(
                 crate::topology::k8s::start_k8s_watcher(
                     k8s_cfg,

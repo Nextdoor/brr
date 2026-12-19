@@ -10,8 +10,8 @@ pub mod k8s;
 mod types;
 
 pub use config::{
-    KubernetesConfig, KubernetesShardConfig, KubernetesTopologyConfig, StaticTopologyConfig,
-    TopologyConfig, TopologyMode,
+    IpFamily, KubernetesConfig, KubernetesShardConfig, KubernetesTopologyConfig,
+    PreferredEndpointType, StaticTopologyConfig, TopologyConfig, TopologyMode,
 };
 pub use types::{Node, NodeHealth, Shard, Topology};
 
@@ -106,6 +106,8 @@ impl TopologyManager {
                 host: addr.ip().to_string(),
                 port: addr.port(),
                 health: NodeHealth::Online,
+                ip: Some(addr.ip()),
+                hostname: None,
             },
             replicas: vec![],
         }];
@@ -143,9 +145,11 @@ impl TopologyManager {
 
             let primary = Node {
                 id: node_id_from_address(&primary_host, primary_port),
+                ip: primary_host.parse().ok(),
                 host: primary_host,
                 port: primary_port,
                 health: NodeHealth::Online,
+                hostname: None,
             };
 
             let mut replicas = Vec::new();
@@ -155,9 +159,11 @@ impl TopologyManager {
                 })?;
                 replicas.push(Node {
                     id: node_id_from_address(&host, port),
+                    ip: host.parse().ok(),
                     host,
                     port,
                     health: NodeHealth::Online,
+                    hostname: None,
                 });
             }
 
