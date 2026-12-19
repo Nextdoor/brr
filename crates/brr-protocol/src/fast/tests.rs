@@ -239,5 +239,5 @@ fn test_parse_hello_unsupported_version() {
     let buf = b"*2\r\n$5\r\nHELLO\r\n$1\r\n4\r\n";
     let (err, consumed) = parse_err(buf);
     assert_eq!(consumed, buf.len());
-    assert!(err.message.contains("NOPROTO"));
+    assert_eq!(err.reply_text(), "NOPROTO unsupported protocol version");
 }

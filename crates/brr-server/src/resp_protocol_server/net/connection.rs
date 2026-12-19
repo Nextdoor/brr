@@ -35,7 +35,10 @@ use crate::resp_protocol_server::ServerState;
 /// so a HELLO protocol switch applies only to it and later commands — not to
 /// earlier commands already serialized under the previous protocol.
 enum InlineFrame {
-    Hello { version: Option<u32> },
+    Hello {
+        version: Option<u32>,
+    },
+    /// The error reply text, error code included (see `CommandError::reply_text`).
     Error(String),
 }
 
@@ -201,7 +204,7 @@ pub async fn handle_connection_uring(
                     }
                     Some((Err(e), consumed)) => {
                         total_consumed += consumed;
-                        inline = Some(InlineFrame::Error(e.message));
+                        inline = Some(InlineFrame::Error(e.reply_text()));
                         break;
                     }
                     None => break, // Incomplete frame — need more data.
@@ -274,8 +277,8 @@ pub async fn handle_connection_uring(
             // earlier commands already serialized above under the old protocol.
             match inline {
                 None => {}
-                Some(InlineFrame::Error(message)) => {
-                    RespValue::error(format!("ERR {message}")).serialize(&mut response_buf);
+                Some(InlineFrame::Error(reply)) => {
+                    RespValue::error(reply).serialize(&mut response_buf);
                 }
                 Some(InlineFrame::Hello { version }) => match version {
                     Some(3) => {
@@ -288,11 +291,11 @@ pub async fn handle_connection_uring(
                         build_hello_response(ProtocolVersion::Resp2, &state)
                             .serialize(&mut response_buf);
                     }
-                    Some(v) => {
+                    Some(_) => {
                         // Unreachable in practice — the command parser rejects
                         // versions other than 2/3 — but handled defensively
                         // without switching protocol.
-                        RespValue::error(format!("NOPROTO unsupported protocol version {v}"))
+                        RespValue::error("NOPROTO unsupported protocol version")
                             .serialize(&mut response_buf);
                     }
                 },

@@ -2781,6 +2781,30 @@ fn test_uring_hello_default_version() {
 }
 
 #[test]
+fn test_uring_hello_unsupported_version_replies_noproto() {
+    brr_testutil::uring::start(async {
+        let (state, _tmp) = make_state_with_data().await;
+        let state = Arc::new(state);
+        let (mut client, server) = spawn_uring_handler(state).await;
+
+        // HELLO 4, then PING to show the connection stays usable on RESP2.
+        let BufResult(result, _) = client
+            .write_all(b"*2\r\n$5\r\nHELLO\r\n$1\r\n4\r\n*1\r\n$4\r\nPING\r\n".to_vec())
+            .await;
+        result.unwrap();
+
+        // Valkey replies with NOPROTO as the error code, not an ERR prefix,
+        // so clients can match on it to fall back to RESP2.
+        let expected = "-NOPROTO unsupported protocol version\r\n+PONG\r\n";
+        let data = uring_read_until(&mut client, expected.len(), Duration::from_secs(2)).await;
+        assert_eq!(std::str::from_utf8(&data).unwrap(), expected);
+
+        client.shutdown().await.unwrap();
+        server.await.unwrap();
+    });
+}
+
+#[test]
 fn test_uring_invalid_command() {
     brr_testutil::uring::start(async {
         let (state, _tmp) = make_state_with_data().await;
