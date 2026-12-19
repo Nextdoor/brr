@@ -84,19 +84,44 @@ fn serializer_injection_seeds() {
     replay("serializer_injection", serializer_injection::run_bytes);
 }
 
-/// The `serializer_injection` seeds predate `RespValue::Verbatim`. The
-/// generator reads each variant selector as one byte and maps every byte but
-/// `VERBATIM_SELECTOR` the way it always did, so a seed decodes exactly as it
-/// was found unless it reaches that byte, which would turn up as a `Verbatim`.
-/// Every seed decoded before, so one that stops decoding has also changed:
-/// the replay above would skip it without serializing anything.
+/// The `serializer_injection` seeds committed before `RespValue::Verbatim`
+/// existed. The generator reads each variant selector as one byte and maps
+/// every byte but `VERBATIM_SELECTOR` the way it always did, so each of these
+/// decodes exactly as it was found unless it reaches that byte, which would
+/// turn up as a `Verbatim`. Every one decoded before, so one that stops
+/// decoding has also changed: the replay above would skip it without
+/// serializing anything. Seeds added since are free to contain `Verbatim`.
+const PRE_VERBATIM_SERIALIZER_SEEDS: [&str; 8] = [
+    "3fa5bfd93317ad25772680071d5ac3259cd2384f",
+    "720c0b16aa972a1d65ddcca0b488196ef4349343",
+    "9f3a391305f3438b605461698271e98ce944b0f9",
+    "9f7c72fa3bc928e0bee6a31f616b03e1113ebd48",
+    "a0ed1ea09618cfd590a969d7620ad6793159c99c",
+    "abfa48489c01b5090b225d474973e45e4ef6792c",
+    "ac7027abad7900b43a00d4e1aa79582df09d96b0",
+    "d8ac930480d78cd45fd53807c3a0e3cc0384377f",
+];
+
 #[test]
-fn serializer_injection_seeds_decode_as_before() {
-    replay("serializer_injection", |data| {
-        let value = serializer_injection::decode(data).expect("seed no longer decodes");
+fn serializer_injection_pre_verbatim_seeds_decode_as_before() {
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("fuzz/seeds/serializer_injection");
+    for name in PRE_VERBATIM_SERIALIZER_SEEDS {
+        let data = std::fs::read(dir.join(name)).unwrap();
+        let value = serializer_injection::decode(&data)
+            .unwrap_or_else(|| panic!("seed {name} no longer decodes"));
         assert!(
             !serializer_injection::contains_verbatim(&value),
-            "seed now decodes differently: {value:?}"
+            "seed {name} now decodes differently: {value:?}"
         );
-    });
+    }
+}
+
+/// `verbatim_crlf` drives the generator's `Verbatim` branch, with an embedded
+/// CRLF in the data, through the replay under both protocols.
+#[test]
+fn serializer_injection_seeds_cover_verbatim() {
+    let seed =
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("fuzz/seeds/serializer_injection/verbatim_crlf");
+    let value = serializer_injection::decode(&std::fs::read(seed).unwrap()).unwrap();
+    assert!(serializer_injection::contains_verbatim(&value), "{value:?}");
 }
