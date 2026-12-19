@@ -88,14 +88,15 @@ fn serializer_injection_seeds() {
 /// generator reads each variant selector as one byte and maps every byte but
 /// `VERBATIM_SELECTOR` the way it always did, so a seed decodes exactly as it
 /// was found unless it reaches that byte, which would turn up as a `Verbatim`.
+/// Every seed decoded before, so one that stops decoding has also changed:
+/// the replay above would skip it without serializing anything.
 #[test]
 fn serializer_injection_seeds_decode_as_before() {
     replay("serializer_injection", |data| {
-        if let Some(value) = serializer_injection::decode(data) {
-            assert!(
-                !serializer_injection::contains_verbatim(&value),
-                "seed now decodes differently: {value:?}"
-            );
-        }
+        let value = serializer_injection::decode(data).expect("seed no longer decodes");
+        assert!(
+            !serializer_injection::contains_verbatim(&value),
+            "seed now decodes differently: {value:?}"
+        );
     });
 }
