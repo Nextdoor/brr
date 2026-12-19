@@ -615,7 +615,7 @@ fn test_parse_hello_unsupported_version() {
 }
 
 #[test]
-fn test_command_error_reply_text_defaults_to_err() {
+fn test_parse_hello_non_canonical_version_is_not_an_integer() {
     // Like Valkey's string2ll, only the canonical form is an integer.
     for version in [&b"three"[..], b"+3", b"03", b" 3", b""] {
         let value = make_cmd(&[b"HELLO", version]);
