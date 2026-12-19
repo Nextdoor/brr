@@ -77,6 +77,10 @@ jobs:
               id: bare
               run: |
                   mkdir -p test-results
+                  # All three runs share nextest's report path: clear it, so a
+                  # run that stops before writing one publishes nothing rather
+                  # than the previous run's results.
+                  rm -f target/nextest/integration/integration.xml
                   status=0
                   BRR_IT_BACKEND=bare cargo nextest run -p brr-integration-tests \
                       --profile integration --run-ignored only \
@@ -84,14 +88,33 @@ jobs:
                   cp target/nextest/integration/integration.xml test-results/integration-bare.xml || true
                   exit $status
 
-            # Each test locks one of two kind clusters, so two run at a time.
-            # Runs even when bare tests fail, so both backends report.
-            - name: Run integration tests (k8s)
+            # The bare suite again as a RESP3 client: every connection opens
+            # with HELLO 3, so reply shapes that only RESP3 clients see (maps,
+            # verbatim strings) are exercised by every test, not only
+            # tests/resp3.rs, which picks its protocol itself and so is
+            # skipped here. The protocol layer is the same on both backends,
+            # so k8s stays on RESP2.
+            - name: Run integration tests (bare, RESP3)
+              id: bare-resp3
               if: success() || steps.bare.outcome == 'failure'
+              run: |
+                  rm -f target/nextest/integration/integration.xml
+                  status=0
+                  BRR_IT_BACKEND=bare BRR_IT_PROTOCOL=resp3 BRR_IT_WORK_DIR="${BRR_IT_WORK_DIR:?}/resp3" cargo nextest run -p brr-integration-tests \
+                      --profile integration --run-ignored only \
+                      -E 'not test(/^k8s_/) and not binary(resp3)' || status=$?
+                  cp target/nextest/integration/integration.xml test-results/integration-bare-resp3.xml || true
+                  exit $status
+
+            # Each test locks one of two kind clusters, so two run at a time.
+            # Runs even when either bare pass fails, so every pass reports.
+            - name: Run integration tests (k8s)
+              if: success() || steps.bare.outcome == 'failure' || steps.bare-resp3.outcome == 'failure'
               env:
                   BRR_IT_BACKEND: k8s
                   BRR_IT_K8S_CLUSTERS: "2"
               run: |
+                  rm -f target/nextest/integration/integration.xml
                   status=0
                   cargo nextest run -p brr-integration-tests \
                       --profile integration --run-ignored only \
@@ -105,6 +128,15 @@ jobs:
               with:
                   name: "Integration Tests (bare)"
                   path: test-results/integration-bare.xml
+                  reporter: java-junit
+                  fail-on-error: false
+
+            - name: Upload bare RESP3 test results
+              if: always()
+              uses: dorny/test-reporter@v3
+              with:
+                  name: "Integration Tests (bare, RESP3)"
+                  path: test-results/integration-bare-resp3.xml
                   reporter: java-junit
                   fail-on-error: false
 

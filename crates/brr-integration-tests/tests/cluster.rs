@@ -80,7 +80,7 @@ async fn cluster_nodes_marks_myself() -> anyhow::Result<()> {
     cluster.wait_for_key(&td.keys[0].key, secs(60)).await?;
 
     for shard in &cluster.shards {
-        let text: String = shard.query(redis::cmd("CLUSTER").arg("NODES")).await?;
+        let text = shard.cluster_nodes().await?;
         let myself: Vec<Vec<&str>> = text
             .lines()
             .map(|line| line.split(' ').collect::<Vec<_>>())

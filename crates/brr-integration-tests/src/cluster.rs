@@ -8,14 +8,17 @@ use std::time::Duration;
 
 use anyhow::{anyhow, bail, Context};
 use redis::aio::MultiplexedConnection;
-use redis::{AsyncConnectionConfig, ErrorKind, FromRedisValue, RedisError, RedisResult, Value};
+use redis::{
+    AsyncConnectionConfig, ErrorKind, FromRedisValue, RedisError, RedisResult, Value,
+    VerbatimFormat,
+};
 use serde::Deserialize;
 use tokio::time::{sleep, Instant};
 
 use crate::config::TopologySpec;
 use crate::data::Entry;
 use crate::k8s::{self, kubectl, K8sEnv};
-use crate::Backend;
+use crate::{Backend, Protocol};
 
 /// Per-request connect and response timeout, matching what an impatient
 /// client would use; a dead shard must fail fast rather than stall polling.
@@ -121,8 +124,15 @@ pub struct Shard {
 }
 
 impl Shard {
-    async fn connect(&self) -> RedisResult<MultiplexedConnection> {
-        let client = redis::Client::open(format!("redis://{}:{}/", self.host, self.port))?;
+    /// A new connection to this shard that negotiates `protocol` (a RESP3
+    /// connection sends `HELLO 3` before anything else).
+    pub async fn connection(&self, protocol: Protocol) -> RedisResult<MultiplexedConnection> {
+        let client = redis::Client::open(format!(
+            "redis://{}:{}/?protocol={}",
+            self.host,
+            self.port,
+            protocol.url_param()
+        ))?;
         let config = AsyncConnectionConfig::new()
             .set_connection_timeout(Some(CLIENT_TIMEOUT))
             .set_response_timeout(Some(CLIENT_TIMEOUT));
@@ -131,10 +141,28 @@ impl Shard {
             .await
     }
 
-    /// Run one command on a fresh connection to this shard.
+    /// Run one command on a fresh connection to this shard, on the suite's
+    /// protocol ([`Protocol::from_env`]).
     pub async fn query<T: FromRedisValue>(&self, cmd: &redis::Cmd) -> RedisResult<T> {
-        let mut conn = self.connect().await?;
+        self.query_on(Protocol::from_env(), cmd).await
+    }
+
+    /// Run one command on a fresh connection that negotiates `protocol`.
+    pub async fn query_on<T: FromRedisValue>(
+        &self,
+        protocol: Protocol,
+        cmd: &redis::Cmd,
+    ) -> RedisResult<T> {
+        let mut conn = self.connection(protocol).await?;
         cmd.query_async(&mut conn).await
+    }
+
+    /// The text of a reply Valkey sends with `addReplyVerbatim` (INFO,
+    /// CLUSTER INFO, CLUSTER NODES), checking it arrived in the suite
+    /// protocol's shape; see [`text_reply`].
+    async fn text_query(&self, cmd: &redis::Cmd) -> anyhow::Result<String> {
+        let protocol = Protocol::from_env();
+        text_reply(protocol, self.query_on(protocol, cmd).await?)
     }
 
     pub async fn get(&self, key: &str) -> RedisResult<Option<Vec<u8>>> {
@@ -149,8 +177,12 @@ impl Shard {
         self.ping().await.is_ok()
     }
 
-    pub async fn cluster_info(&self) -> RedisResult<String> {
-        self.query(redis::cmd("CLUSTER").arg("INFO")).await
+    pub async fn cluster_info(&self) -> anyhow::Result<String> {
+        self.text_query(redis::cmd("CLUSTER").arg("INFO")).await
+    }
+
+    pub async fn cluster_nodes(&self) -> anyhow::Result<String> {
+        self.text_query(redis::cmd("CLUSTER").arg("NODES")).await
     }
 
     pub async fn cluster_slots(&self) -> anyhow::Result<Vec<SlotRange>> {
@@ -176,10 +208,15 @@ impl Shard {
 
     /// True when `CLUSTER INFO` reports `cluster_state:ok`, i.e. every shard
     /// has an online primary (not merely that this node answers PING).
+    /// Panics on a [`WrongReplyType`], which waiting cannot fix.
     pub async fn cluster_state_ok(&self) -> bool {
-        self.cluster_info()
-            .await
-            .is_ok_and(|info| info_field(&info, "cluster_state") == Some("ok"))
+        match self.cluster_info().await {
+            Ok(info) => info_field(&info, "cluster_state") == Some("ok"),
+            // A wrong reply type is a bug, not a transient state, so it must
+            // fail the wait now instead of becoming a timeout.
+            Err(err) if err.is::<WrongReplyType>() => panic!("{err}"),
+            Err(_) => false,
+        }
     }
 
     /// Readiness of the pods backing this shard (k8s), or PING (bare).
@@ -327,6 +364,45 @@ impl Shard {
         if let NodeHandle::Bare(p) = &self.handle {
             p.stop();
         }
+    }
+}
+
+/// A text reply of the wrong RESP type for its protocol: always a bug, never
+/// a transient failure, so polling loops stop on it.
+#[derive(Debug)]
+pub struct WrongReplyType(String);
+
+impl std::fmt::Display for WrongReplyType {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for WrongReplyType {}
+
+/// The text of a reply Valkey sends with `addReplyVerbatim` (INFO, CLUSTER
+/// INFO, CLUSTER NODES): a `txt` verbatim string on RESP3 and a bulk string on
+/// RESP2. Any other shape is an error, rather than being converted the way
+/// `String: FromRedisValue` would accept either.
+pub fn text_reply(protocol: Protocol, reply: Value) -> anyhow::Result<String> {
+    match (protocol, reply) {
+        (
+            Protocol::Resp3,
+            Value::VerbatimString {
+                format: VerbatimFormat::Text,
+                text,
+            },
+        ) => Ok(text),
+        (Protocol::Resp2, Value::BulkString(bytes)) => String::from_utf8(bytes)
+            .map_err(|err| WrongReplyType(format!("text reply is not UTF-8: {err}")).into()),
+        (protocol, other) => Err(WrongReplyType(format!(
+            "expected {} for a text reply on {protocol:?}, got {other:?}",
+            match protocol {
+                Protocol::Resp2 => "a bulk string",
+                Protocol::Resp3 => "a txt verbatim string",
+            }
+        ))
+        .into()),
     }
 }
 
@@ -754,6 +830,27 @@ impl Cluster {
             }
         }
         Ok(map)
+    }
+
+    /// The slot ranges `CLUSTER SLOTS` gives shard `shard_id`, merged where
+    /// adjacent and in order, as CLUSTER SHARDS lists them.
+    pub async fn slot_ranges_of(&self, shard_id: usize) -> anyhow::Result<Vec<(u16, u16)>> {
+        let mut owned: Vec<u16> = self
+            .slot_to_shard_map()
+            .await?
+            .into_iter()
+            .filter(|&(_, shard)| shard == shard_id)
+            .map(|(slot, _)| slot)
+            .collect();
+        owned.sort_unstable();
+        let mut ranges: Vec<(u16, u16)> = Vec::new();
+        for slot in owned {
+            match ranges.last_mut() {
+                Some((_, end)) if *end + 1 == slot => *end = slot,
+                _ => ranges.push((slot, slot)),
+            }
+        }
+        Ok(ranges)
     }
 
     /// Group entries by owning shard (index = shard id), reading ownership

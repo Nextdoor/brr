@@ -3,13 +3,109 @@
 use std::collections::BTreeSet;
 use std::time::Duration;
 
-use brr_integration_tests::cluster::{covered_slots, distinct_primaries, info_field, is_moved};
-use brr_integration_tests::{
-    secs, skip_unless_k8s, Backend, Cluster, GenOpts, TestEnv, TopologySpec, TOTAL_SLOTS,
+use brr_integration_tests::cluster::{
+    covered_slots, distinct_primaries, info_field, is_moved, WrongReplyType,
 };
+use brr_integration_tests::{
+    secs, skip_unless_k8s, Backend, Cluster, GenOpts, Protocol, TestEnv, TopologySpec, TOTAL_SLOTS,
+};
+use redis::Value;
 use tokio::time::{sleep, Instant};
 
 const SHARDS: usize = 3;
+
+/// The value of `key` in a RESP3 map, panicking if `map` is not one.
+fn map_get<'a>(map: &'a Value, key: &str) -> Option<&'a Value> {
+    let Value::Map(entries) = map else {
+        panic!("expected a RESP3 map: {map:?}");
+    };
+    entries
+        .iter()
+        .find(|(k, _)| is_bulk(k, key))
+        .map(|(_, v)| v)
+}
+
+/// The node maps of one CLUSTER SHARDS entry.
+fn entry_nodes(entry: &Value) -> &[Value] {
+    match map_get(entry, "nodes") {
+        Some(Value::Array(nodes)) => nodes,
+        _ => panic!("CLUSTER SHARDS entry has no nodes array: {entry:?}"),
+    }
+}
+
+fn node_id(node: &Value) -> String {
+    match map_get(node, "id") {
+        Some(Value::BulkString(id)) => String::from_utf8(id.clone()).unwrap(),
+        _ => panic!("CLUSTER SHARDS node without a bulk-string id: {node:?}"),
+    }
+}
+
+/// Whether `value` is the bulk string `text`: map keys and values are
+/// matched by RESP type too, not through `String`'s lenient conversion.
+fn is_bulk(value: &Value, text: &str) -> bool {
+    matches!(value, Value::BulkString(bytes) if bytes == text.as_bytes())
+}
+
+/// The CLUSTER SHARDS entry (a RESP3 map) for shard `shard_id`, whose pods
+/// are `brr-shard-<id>-<n>`: exactly one entry must hold its nodes, and it
+/// must hold no other shard's.
+fn shard_entry(shards: &Value, shard_id: usize) -> &Value {
+    let Value::Array(entries) = shards else {
+        panic!("CLUSTER SHARDS must be an array: {shards:?}");
+    };
+    let prefix = format!("brr-shard-{shard_id}-");
+    let holding: Vec<&Value> = entries
+        .iter()
+        .filter(|entry| {
+            entry_nodes(entry)
+                .iter()
+                .any(|n| node_id(n).starts_with(&prefix))
+        })
+        .collect();
+    assert_eq!(
+        holding.len(),
+        1,
+        "shard {shard_id}'s nodes are in {} entries: {shards:?}",
+        holding.len()
+    );
+    assert!(
+        entry_nodes(holding[0])
+            .iter()
+            .all(|n| node_id(n).starts_with(&prefix)),
+        "shard {shard_id}'s entry holds other nodes: {shards:?}"
+    );
+    holding[0]
+}
+
+/// `entry` with every node's `health` set to the bulk string `health`;
+/// panics if a node has no `health`, or one that is not a bulk string.
+fn with_health(entry: &Value, health: &str) -> Value {
+    let mut entry = entry.clone();
+    let Value::Map(fields) = &mut entry else {
+        unreachable!("shard_entry returns maps");
+    };
+    for (key, value) in fields.iter_mut() {
+        if is_bulk(key, "nodes") {
+            let Value::Array(nodes) = value else {
+                panic!("CLUSTER SHARDS nodes must be an array: {value:?}");
+            };
+            for node in nodes {
+                let Value::Map(node_fields) = node else {
+                    panic!("CLUSTER SHARDS node must be a RESP3 map: {node:?}");
+                };
+                let Some((_, state)) = node_fields.iter_mut().find(|(k, _)| is_bulk(k, "health"))
+                else {
+                    panic!("CLUSTER SHARDS node without health");
+                };
+                let Value::BulkString(_) = state else {
+                    panic!("health must be a bulk string: {state:?}");
+                };
+                *state = Value::BulkString(health.as_bytes().to_vec());
+            }
+        }
+    }
+    entry
+}
 
 /// Wait until `shard_id` reports full slot coverage for a stable window.
 ///
@@ -78,6 +174,38 @@ async fn shard_failure_blast_radius() -> anyhow::Result<()> {
     if k8s {
         cluster.shard(1).disable_readiness()?;
     }
+    // Shard 1's whole CLUSTER SHARDS entry (slots, and every field of every
+    // node) while it is up, so that after the outage each survivor must
+    // report that same entry with only `health` changed.
+    let before = if k8s {
+        let shards: Value = cluster
+            .shard(0)
+            .query_on(Protocol::Resp3, redis::cmd("CLUSTER").arg("SHARDS"))
+            .await?;
+        let entry = shard_entry(&shards, 1).clone();
+        assert!(!entry_nodes(&entry).is_empty(), "{shards:?}");
+        // The entry is the reference for after the outage, so its slots must
+        // be shard 1's ranges as CLUSTER SLOTS reports them.
+        let ranges = cluster.slot_ranges_of(1).await?;
+        assert!(!ranges.is_empty(), "CLUSTER SLOTS gives shard 1 no slots");
+        let expected: Vec<Value> = ranges
+            .iter()
+            .flat_map(|&(start, end)| [Value::Int(start.into()), Value::Int(end.into())])
+            .collect();
+        assert_eq!(
+            map_get(&entry, "slots"),
+            Some(&Value::Array(expected)),
+            "CLUSTER SHARDS and CLUSTER SLOTS disagree on shard 1's slots"
+        );
+        assert_eq!(
+            entry,
+            with_health(&entry, "online"),
+            "shard 1 is not online before the kill"
+        );
+        Some(entry)
+    } else {
+        None
+    };
     cluster.kill_shard(1);
     cluster
         .wait_for_shard_dead(1, env.by_backend(secs(30), secs(60)))
@@ -96,9 +224,11 @@ async fn shard_failure_blast_radius() -> anyhow::Result<()> {
         for surviving in [0, 2] {
             let deadline = Instant::now() + secs(30);
             loop {
-                let info = cluster.shard(surviving).cluster_info().await;
-                if info.is_ok_and(|info| info_field(&info, "cluster_state") == Some("fail")) {
-                    break;
+                match cluster.shard(surviving).cluster_info().await {
+                    Ok(info) if info_field(&info, "cluster_state") == Some("fail") => break,
+                    // A wrong reply type is a bug, not a transient state.
+                    Err(err) if err.is::<WrongReplyType>() => panic!("{err}"),
+                    _ => {}
                 }
                 if Instant::now() >= deadline {
                     cluster.dump_k8s_shard_diag(1).await;
@@ -132,6 +262,31 @@ async fn shard_failure_blast_radius() -> anyhow::Result<()> {
                 panic!("topology watcher did not remove the dead shard");
             }
             sleep(secs(1)).await;
+        }
+        // The dead shard keeps its identity in CLUSTER SHARDS, with each node
+        // reported as Valkey reports a failed node: `health` is `fail`. Read
+        // as a RESP3 client, so each node entry must also be a map. (Static
+        // bare topology never marks a node failed, so this is k8s only.)
+        for surviving in [0, 2] {
+            let shards: Value = cluster
+                .shard(surviving)
+                .query_on(Protocol::Resp3, redis::cmd("CLUSTER").arg("SHARDS"))
+                .await?;
+            let dead = shard_entry(&shards, 1);
+            let expected = with_health(before.as_ref().expect("recorded in k8s"), "fail");
+            assert_eq!(
+                dead, &expected,
+                "shard {surviving} reports the dead shard differently: {shards:?}"
+            );
+            // The outage changes nothing about the shards still serving.
+            for alive in [0, 2] {
+                let entry = shard_entry(&shards, alive);
+                assert_eq!(
+                    entry,
+                    &with_health(entry, "online"),
+                    "shard {surviving} reports live shard {alive} as not online: {shards:?}"
+                );
+            }
         }
     }
 

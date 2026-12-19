@@ -233,7 +233,7 @@ required; trivial-tail patterns (literal prefix followed only by `*`) batch by
 | `COMMAND` | Returns an empty array |
 | `COMMAND DOCS` | Returns an empty map on RESP3 (`%0`) and an empty array on RESP2 (`*0`) |
 | `BRR STATUS` | Returns the shard status JSON payload |
-| A Kubernetes-discovered shard has no online nodes | `CLUSTER SLOTS` omits that shard, `CLUSTER SHARDS` and `CLUSTER NODES` retain the failed node identities, and data commands return a cluster-down error |
+| A Kubernetes-discovered shard has no online nodes | `CLUSTER SLOTS` omits that shard, `CLUSTER SHARDS` keeps that shard with its slots and node identities and each node's `health` set to `fail`, `CLUSTER NODES` keeps the failed node identities, and data commands return a cluster-down error |
 | A statically configured shard process is down | `CLUSTER SLOTS`, `CLUSTER NODES`, and `CLUSTER INFO` still reflect the configured topology, and clients only discover the outage when they follow the configured route |
 | The connection limit is reached | The server accepts the socket, sends the max-clients error, and closes it |
 | A new client connects after the server enters `Draining` | The listener no longer admits long-lived connections; the client sees connection failure or EOF |
