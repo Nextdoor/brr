@@ -94,8 +94,9 @@ unknown-command errors.
 
 `HELLO` negotiates the RESP protocol version for the connection:
 
-- `HELLO` with no arguments returns server info as a map in the current
-  protocol (RESP2 array-of-pairs by default, RESP3 map after negotiation).
+- `HELLO` with no arguments returns server info in the current protocol: a
+  flat array of alternating keys and values on RESP2 (the default), or a map
+  on RESP3.
 - `HELLO 2` explicitly selects RESP2 and returns server info.
 - `HELLO 3` switches the connection to RESP3 and returns server info as a
   RESP3 map. The switch takes effect immediately — the HELLO response itself
