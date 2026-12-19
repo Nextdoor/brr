@@ -1910,6 +1910,17 @@ async fn uring_read_to_eof(stream: &mut compio::net::TcpStream, timeout_dur: Dur
     all
 }
 
+/// Split a reply stream into its top-level RESP frames.
+fn parse_replies(mut data: &[u8]) -> Vec<RespValue> {
+    let mut replies = Vec::new();
+    while !data.is_empty() {
+        let (value, consumed) = brr_protocol::Parser::parse(data).expect("reply stream must parse");
+        replies.push(value);
+        data = &data[consumed..];
+    }
+    replies
+}
+
 async fn assert_uring_client_closed(stream: &mut compio::net::TcpStream, timeout_dur: Duration) {
     let BufResult(result, _) = compio::time::timeout(timeout_dur, stream.read(vec![0u8; 1]))
         .await
@@ -2763,11 +2774,12 @@ fn test_uring_hello_default_version() {
         let state = Arc::new(state);
         let (mut client, server) = spawn_uring_handler(state).await;
 
-        // Send HELLO with no version argument — defaults to RESP2.
+        // HELLO with no version keeps the current protocol: RESP2 on a fresh
+        // connection (see test_uring_bare_hello_keeps_resp3 for RESP3).
         let BufResult(result, _) = client.write_all(b"*1\r\n$5\r\nHELLO\r\n".to_vec()).await;
         result.unwrap();
 
-        // Default (no version) should return RESP2 flat array.
+        // A fresh connection is on RESP2, so the reply is a flat array.
         let data = uring_read_until(&mut client, 10, Duration::from_secs(2)).await;
         let response = std::str::from_utf8(&data).unwrap();
         assert!(
@@ -2776,6 +2788,48 @@ fn test_uring_hello_default_version() {
         );
 
         client.shutdown().await.unwrap();
+        server.await.unwrap();
+    });
+}
+
+#[test]
+fn test_uring_bare_hello_keeps_resp3() {
+    brr_testutil::uring::start(async {
+        let (state, _tmp) = make_state_with_data().await;
+        let state = Arc::new(state);
+        let (mut client, server) = spawn_uring_handler(state).await;
+
+        // HELLO 3, a bare HELLO, then a GET of a missing key: the bare HELLO
+        // must leave the connection on RESP3, as Valkey does.
+        let BufResult(result, _) = client
+            .write_all(
+                b"*2\r\n$5\r\nHELLO\r\n$1\r\n3\r\n\
+                  *1\r\n$5\r\nHELLO\r\n\
+                  *2\r\n$3\r\nGET\r\n$13\r\nbench:missing\r\n"
+                    .to_vec(),
+            )
+            .await;
+        result.unwrap();
+
+        client.shutdown().await.unwrap();
+        let data = uring_read_to_eof(&mut client, Duration::from_secs(2)).await;
+        let replies = parse_replies(&data);
+        assert_eq!(replies.len(), 3, "expected three replies: {replies:?}");
+        for hello in &replies[..2] {
+            let RespValue::Map(entries) = hello else {
+                panic!("HELLO must reply with a RESP3 map: {hello:?}");
+            };
+            assert!(
+                entries.contains(&(RespValue::bulk(&b"proto"[..]), RespValue::Integer(3))),
+                "HELLO must report proto 3: {hello:?}"
+            );
+        }
+        assert_eq!(
+            replies[2],
+            RespValue::Null,
+            "a missing GET after a bare HELLO must reply with the RESP3 null"
+        );
+
         server.await.unwrap();
     });
 }

@@ -42,7 +42,7 @@ Brr supports Valkey hash tags for co-locating related keys on the same shard. If
 | `INFO [section]` | Server info | Bulk string | Monitoring |
 | `COMMAND` | Command metadata | Array | Client compatibility |
 | `COMMAND DOCS [cmd...]` | Command docs | Array | Client compatibility |
-| `HELLO [protover]` | Protocol negotiation | Map (RESP3) or array (RESP2) | Switches to RESP3 when `protover` is 3 |
+| `HELLO [protover]` | Protocol negotiation | Map (RESP3) or array (RESP2) | Switches to RESP3 when `protover` is 3 and back with 2; without `protover`, keeps the current protocol |
 | `BRR STATUS` | Cluster status | JSON bulk string | Keyspace states, update progress |
 
 ## Unsupported Command Handling
