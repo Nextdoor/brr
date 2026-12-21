@@ -281,15 +281,16 @@ pub async fn handle_connection_uring(
                     RespValue::error(reply).serialize(&mut response_buf);
                 }
                 Some(InlineFrame::Hello { version }) => match version {
-                    Some(3) => {
-                        response_buf.set_protocol(ProtocolVersion::Resp3);
-                        build_hello_response(ProtocolVersion::Resp3, &state)
-                            .serialize(&mut response_buf);
-                    }
-                    Some(2) | None => {
-                        response_buf.set_protocol(ProtocolVersion::Resp2);
-                        build_hello_response(ProtocolVersion::Resp2, &state)
-                            .serialize(&mut response_buf);
+                    // A bare HELLO keeps the current protocol, as Valkey's
+                    // helloCommand switches only when a version is given.
+                    Some(2 | 3) | None => {
+                        let protocol = match version {
+                            Some(3) => ProtocolVersion::Resp3,
+                            Some(_) => ProtocolVersion::Resp2,
+                            None => response_buf.protocol(),
+                        };
+                        response_buf.set_protocol(protocol);
+                        build_hello_response(protocol, &state).serialize(&mut response_buf);
                     }
                     Some(_) => {
                         // Unreachable in practice — the command parser rejects
