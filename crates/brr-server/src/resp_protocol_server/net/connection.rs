@@ -438,10 +438,10 @@ where
     }
 }
 
-/// Build the HELLO response.
+/// Build the HELLO response for a connection now on `protocol`.
 ///
-/// In RESP3 mode, returns a RESP3 map. In RESP2 mode, returns a flat array
-/// of key-value pairs (matching Valkey behavior).
+/// A map on both protocols: RESP3 clients get a `%` frame and RESP2 clients a
+/// flat array of key-value pairs, as Valkey sends.
 fn build_hello_response(protocol: ProtocolVersion, _state: &ServerState) -> RespValue {
     let proto_num = match protocol {
         ProtocolVersion::Resp2 => 2,
@@ -471,18 +471,7 @@ fn build_hello_response(protocol: ProtocolVersion, _state: &ServerState) -> Resp
         ),
     ];
 
-    match protocol {
-        ProtocolVersion::Resp3 => RespValue::Map(entries),
-        ProtocolVersion::Resp2 => {
-            // RESP2 clients get a flat array: [key, value, key, value, ...]
-            let mut flat = Vec::with_capacity(entries.len() * 2);
-            for (k, v) in entries {
-                flat.push(k);
-                flat.push(v);
-            }
-            RespValue::array(flat)
-        }
-    }
+    RespValue::Map(entries)
 }
 
 /// Write all segments to the stream using vectored I/O (`writev`).

@@ -56,8 +56,9 @@ impl VectoredBuf {
 
     /// Set the protocol version for this buffer.
     ///
-    /// Controls how null values are serialized: RESP2 uses `$-1\r\n` /
-    /// `*-1\r\n`, RESP3 uses `_\r\n`.
+    /// Controls how RESP3-only values are serialized: on RESP2, nulls become
+    /// `$-1\r\n` / `*-1\r\n` and maps become flat arrays; on RESP3, nulls are
+    /// `_\r\n` and maps are `%` frames.
     #[inline]
     pub fn set_protocol(&mut self, protocol: ProtocolVersion) {
         self.protocol = protocol;
@@ -130,9 +131,10 @@ pub enum RespValue {
     Array(Option<Vec<RespValue>>),
 
     // -- RESP3 types --
-    /// RESP3 null: _\r\n
+    /// RESP3 null: _\r\n (`$-1\r\n` on a RESP2 connection)
     Null,
-    /// RESP3 map: %<count>\r\n<key><value>...
+    /// RESP3 map: %<count>\r\n<key><value>... (a flat array of twice the
+    /// count on a RESP2 connection)
     Map(Vec<(RespValue, RespValue)>),
 }
 
@@ -179,8 +181,11 @@ impl RespValue {
     /// added as separate `Bytes` segments via O(1) refcount bump (or inlined
     /// for small values). The result is a `Vec<Bytes>` suitable for `writev`.
     ///
-    /// When the buffer's protocol is RESP3, null bulk strings and null arrays
-    /// are emitted as `_\r\n` instead of `$-1\r\n` / `*-1\r\n`.
+    /// The buffer's protocol decides how nulls and maps are written, as Valkey's
+    /// `addReplyNull` and `addReplyMapLen` do: on RESP3, every null is `_\r\n`
+    /// and a map is a `%` frame; on RESP2, `Null` is `$-1\r\n` and a map is a
+    /// `*` array of its keys and values, twice the entry count. Handlers can
+    /// therefore build one reply for both protocols.
     pub fn serialize(&self, buf: &mut VectoredBuf) {
         let resp3 = buf.protocol == ProtocolVersion::Resp3;
         match self {
@@ -266,14 +271,24 @@ impl RespValue {
                 }
             }
             RespValue::Null => {
-                buf.put_framing(b"_\r\n");
+                if resp3 {
+                    buf.put_framing(b"_\r\n");
+                } else {
+                    buf.put_framing(b"$-1\r\n");
+                }
             }
             RespValue::Map(entries) => {
-                // Coalesce '%' + count + CRLF into one put_framing call.
+                // Coalesce the header + count + CRLF into one put_framing
+                // call. RESP2 has no map type: it gets a flat array.
+                let (prefix, count) = if resp3 {
+                    (b'%', entries.len())
+                } else {
+                    (b'*', entries.len() * 2)
+                };
                 let mut tmp = [0u8; 24];
-                tmp[0] = b'%';
+                tmp[0] = prefix;
                 let mut itoa_buf = itoa::Buffer::new();
-                let digits = itoa_buf.format(entries.len()).as_bytes();
+                let digits = itoa_buf.format(count).as_bytes();
                 tmp[1..1 + digits.len()].copy_from_slice(digits);
                 let end = 1 + digits.len();
                 tmp[end] = b'\r';

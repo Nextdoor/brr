@@ -13,7 +13,9 @@ requests correctly.
 
 - Accept and manage Valkey client connections
 - Parse RESP commands and return RESP responses (RESP2 by default, RESP3 when
-  negotiated via `HELLO 3`)
+  negotiated via `HELLO 3`). A RESP2 connection never receives a RESP3-only
+  frame: as in Valkey, a null is sent as `$-1` or `*-1` and a map as a flat
+  array of its keys and values, twice the entry count
 - Serve read-only data commands for local keys
 - Return cluster metadata and redirections for non-local keys
 - Enforce per-connection safety limits so one client cannot monopolize the
@@ -92,8 +94,9 @@ unknown-command errors.
 
 `HELLO` negotiates the RESP protocol version for the connection:
 
-- `HELLO` with no arguments returns server info as a map in the current
-  protocol (RESP2 array-of-pairs by default, RESP3 map after negotiation).
+- `HELLO` with no arguments returns server info in the current protocol: a
+  flat array of alternating keys and values on RESP2 (the default), or a map
+  on RESP3.
 - `HELLO 2` explicitly selects RESP2 and returns server info.
 - `HELLO 3` switches the connection to RESP3 and returns server info as a
   RESP3 map. The switch takes effect immediately — the HELLO response itself

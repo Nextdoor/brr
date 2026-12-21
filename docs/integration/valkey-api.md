@@ -19,7 +19,7 @@ Brr supports Valkey hash tags for co-locating related keys on the same shard. If
 ## Protocol Support
 
 - **RESP2 protocol (default):** Widely supported by all Valkey clients; used unless RESP3 is negotiated
-- **RESP3 protocol:** Negotiated via the `HELLO` command; null values use `_\r\n`, HELLO response uses map type
+- **RESP3 protocol:** Negotiated via the `HELLO` command; null values use `_\r\n` and map-shaped replies such as `HELLO` use the map type. As in Valkey, RESP2 clients get `$-1` for those nulls and a flat key-value array for those maps
 
 ## Supported Commands
 
