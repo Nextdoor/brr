@@ -27,8 +27,10 @@ pub(crate) fn format_human_bytes(bytes: u64) -> String {
 
 /// Build the INFO response string, optionally filtered to a single section.
 ///
-/// Follows the Valkey INFO convention: `# Section\nkey:value\n` pairs separated
-/// by blank lines. Unrecognized section names return an empty string (Valkey behavior).
+/// Follows the Valkey INFO convention: `# Section\r\nkey:value\r\n` lines, with
+/// a blank line between sections and none after the last, as Valkey's
+/// `genValkeyInfoString` writes them. Unrecognized section names return an
+/// empty string (Valkey behavior).
 ///
 /// Supported sections: `server`, `keyspace`, and `reconciliation`.
 pub(crate) fn build_info_response(state: &ServerState, section: Option<&str>) -> String {
@@ -43,20 +45,19 @@ pub(crate) fn build_info_response(state: &ServerState, section: Option<&str>) ->
 
     // # Server
     if all || sec == Some("server") {
-        let _ = writeln!(out, "# Server");
-        let _ = writeln!(out, "brr_version:{}", env!("CARGO_PKG_VERSION"));
-        let _ = writeln!(out, "brr_name:BRR");
-        let _ = writeln!(out, "brr_mode:cluster");
-        let _ = writeln!(out, "process_id:{}", std::process::id());
-        let _ = writeln!(
+        begin_section(&mut out, "Server");
+        let _ = write!(out, "brr_version:{}\r\n", env!("CARGO_PKG_VERSION"));
+        let _ = write!(out, "brr_name:BRR\r\n");
+        let _ = write!(out, "brr_mode:cluster\r\n");
+        let _ = write!(out, "process_id:{}\r\n", std::process::id());
+        let _ = write!(
             out,
-            "uptime_in_seconds:{}",
+            "uptime_in_seconds:{}\r\n",
             state.started_at.elapsed().as_secs()
         );
         if let Some(zone) = &state.availability_zone {
-            let _ = writeln!(out, "availability_zone:{zone}");
+            let _ = write!(out, "availability_zone:{zone}\r\n");
         }
-        let _ = writeln!(out);
     }
 
     // # Keyspace (aggregate summary only)
@@ -65,16 +66,19 @@ pub(crate) fn build_info_response(state: &ServerState, section: Option<&str>) ->
         // iterates the keyspace set on the request path.
         let totals = state.coordinator.summary_snapshot().totals;
 
-        let _ = writeln!(out, "# Keyspace");
-        let _ = writeln!(out, "keyspace_count:{}", totals.keyspace_count);
-        let _ = writeln!(out, "total_sst_files:{}", totals.total_files);
-        let _ = writeln!(out, "total_dataset_size_bytes:{}", totals.total_size_bytes);
-        let _ = writeln!(
+        begin_section(&mut out, "Keyspace");
+        let _ = write!(out, "keyspace_count:{}\r\n", totals.keyspace_count);
+        let _ = write!(out, "total_sst_files:{}\r\n", totals.total_files);
+        let _ = write!(
             out,
-            "total_dataset_size_human:{}",
+            "total_dataset_size_bytes:{}\r\n",
+            totals.total_size_bytes
+        );
+        let _ = write!(
+            out,
+            "total_dataset_size_human:{}\r\n",
             format_human_bytes(totals.total_size_bytes)
         );
-        let _ = writeln!(out);
     }
 
     // # Reconciliation
@@ -82,17 +86,27 @@ pub(crate) fn build_info_response(state: &ServerState, section: Option<&str>) ->
         let counts = state.coordinator.summary_snapshot().state_counts;
         let overall = brr_storage::OverallStatus::from_counts(&counts);
 
-        let _ = writeln!(out, "# Reconciliation");
-        let _ = writeln!(out, "status:{overall}");
-        let _ = writeln!(out, "keyspaces_ready:{}", counts.ready);
-        let _ = writeln!(out, "keyspaces_updating:{}", counts.updating);
-        let _ = writeln!(out, "keyspaces_degraded:{}", counts.degraded);
-        let _ = writeln!(out, "keyspaces_error:{}", counts.error);
-        let _ = writeln!(out, "keyspaces_initializing:{}", counts.initializing);
-        let _ = writeln!(out);
+        begin_section(&mut out, "Reconciliation");
+        let _ = write!(out, "status:{overall}\r\n");
+        let _ = write!(out, "keyspaces_ready:{}\r\n", counts.ready);
+        let _ = write!(out, "keyspaces_updating:{}\r\n", counts.updating);
+        let _ = write!(out, "keyspaces_degraded:{}\r\n", counts.degraded);
+        let _ = write!(out, "keyspaces_error:{}\r\n", counts.error);
+        let _ = write!(out, "keyspaces_initializing:{}\r\n", counts.initializing);
     }
 
     out
+}
+
+/// Start an INFO section: a blank line to end the previous section, if any,
+/// then the `# Name` header.
+fn begin_section(out: &mut String, name: &str) {
+    if !out.is_empty() {
+        out.push_str("\r\n");
+    }
+    out.push_str("# ");
+    out.push_str(name);
+    out.push_str("\r\n");
 }
 
 #[cfg(test)]

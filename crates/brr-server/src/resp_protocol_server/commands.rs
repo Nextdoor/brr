@@ -173,13 +173,13 @@ pub async fn execute_single<S: KeyspaceAccess>(
             let summary = view.cluster_info_summary();
             let cluster_state = if summary.slots_fail > 0 { "fail" } else { "ok" };
             let info = format!(
-                "cluster_state:{}\n\
-                 cluster_slots_assigned:{}\n\
-                 cluster_slots_ok:{}\n\
-                 cluster_slots_pfail:0\n\
-                 cluster_slots_fail:{}\n\
-                 cluster_known_nodes:{}\n\
-                 cluster_size:{}\n",
+                "cluster_state:{}\r\n\
+                 cluster_slots_assigned:{}\r\n\
+                 cluster_slots_ok:{}\r\n\
+                 cluster_slots_pfail:0\r\n\
+                 cluster_slots_fail:{}\r\n\
+                 cluster_known_nodes:{}\r\n\
+                 cluster_size:{}\r\n",
                 cluster_state,
                 HASH_SLOT_COUNT,
                 summary.slots_ok,
