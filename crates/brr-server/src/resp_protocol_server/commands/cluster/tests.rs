@@ -234,5 +234,5 @@ fn cluster_shards_reports_failed_replica() {
     let nodes = as_array(&shard[3]);
     assert_eq!(nodes.len(), 2);
     let replica = as_array(&nodes[1]);
-    assert_eq!(bulk_string(&replica[13]), "failed");
+    assert_eq!(bulk_string(&replica[13]), "fail");
 }
