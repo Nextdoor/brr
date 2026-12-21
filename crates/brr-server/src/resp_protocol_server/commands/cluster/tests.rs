@@ -53,6 +53,16 @@ fn map_get<'a>(resp: &'a RespValue, key: &str) -> &'a RespValue {
         .unwrap_or_else(|| panic!("no {key:?} in {resp:?}"))
 }
 
+fn verbatim_text(resp: &RespValue) -> String {
+    match resp {
+        RespValue::Verbatim {
+            format: [b't', b'x', b't'],
+            data,
+        } => String::from_utf8(data.to_vec()).unwrap(),
+        other => panic!("expected txt Verbatim, got {other:?}"),
+    }
+}
+
 fn as_array(resp: &RespValue) -> &[RespValue] {
     match resp {
         RespValue::Array(Some(items)) => items,
@@ -147,12 +157,12 @@ fn cluster_nodes_single_slot_range() {
     let view = AdvertisedClusterView::new(&topology, ServerPhase::Serving, None);
 
     let resp = execute_cluster_nodes(&view);
-    let s = bulk_string(&resp);
+    let s = verbatim_text(&resp);
     assert!(s.contains("0 1-16383"), "unexpected slot ranges: {s}");
 }
 
 fn cluster_nodes_flags_by_id(view: &AdvertisedClusterView<'_>) -> Vec<(String, String)> {
-    bulk_string(&execute_cluster_nodes(view))
+    verbatim_text(&execute_cluster_nodes(view))
         .lines()
         .map(|line| {
             let fields: Vec<&str> = line.split(' ').collect();

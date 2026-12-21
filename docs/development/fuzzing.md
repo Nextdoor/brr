@@ -156,11 +156,11 @@ Compounding factors:
 - ✅ **RESP3 serialization** — *closed by P1 #5.* The `resp3_roundtrip` target
   exercises the RESP3 `serialize` path (`VectoredBuf`, `ProtocolVersion::Resp3`)
   that `resp_roundtrip` (RESP2 only) never reached. Today `RespValue`
-  (`crates/brr-protocol/src/resp.rs`) implements only two RESP3-specific
-  variants — `Null` (`_\r\n`) and `Map` (`%…`) — plus RESP3 framing for null
-  bulk/array (`$-1`/`*-1` → `_`). The target's oracle is structural, so the other
-  RESP3 types (Double, BigNumber, Verbatim, Push, Set) are covered automatically
-  as they land — just add seeds.
+  (`crates/brr-protocol/src/resp.rs`) implements three RESP3-specific
+  variants — `Null` (`_\r\n`), `Map` (`%…`) and `Verbatim` (`=…`) — plus RESP3
+  framing for null bulk/array (`$-1`/`*-1` → `_`). The target's oracle is
+  structural, so the other RESP3 types (Double, BigNumber, Push, Set) are
+  covered automatically as they land — just add seeds.
 - ✅ **Serializer-injection** — *closed by the `serializer_injection` target.*
   The round-trip targets seed values by *parsing* bytes, so they can never
   construct a `SimpleString`/`Error` whose content embeds `\r\n` (the parser

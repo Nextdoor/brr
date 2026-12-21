@@ -187,7 +187,7 @@ pub async fn execute_single<S: KeyspaceAccess>(
                 view.known_node_count(),
                 summary.cluster_size,
             );
-            RespValue::bulk(info.into_bytes())
+            RespValue::verbatim_txt(info.into_bytes())
         }
 
         Command::ClusterKeyslot { key } => {
@@ -201,7 +201,7 @@ pub async fn execute_single<S: KeyspaceAccess>(
 
         Command::Info { section } => {
             let info = info::build_info_response(state, *section);
-            RespValue::bulk(info.into_bytes())
+            RespValue::verbatim_txt(info.into_bytes())
         }
 
         Command::Command => RespValue::array(vec![]),
