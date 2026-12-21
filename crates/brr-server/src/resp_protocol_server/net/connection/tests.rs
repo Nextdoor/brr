@@ -10,7 +10,11 @@ use bytes::Bytes;
 use compio::buf::{BufResult, IoBuf, IoVectoredBuf};
 use compio::io::{AsyncWrite, AsyncWriteZerocopy};
 
-use super::{flush_vectored, next_pipeline_first_byte, IOV_MAX};
+use brr_protocol::{ProtocolVersion, RespValue};
+
+use super::{build_hello_response, flush_vectored, next_pipeline_first_byte, IOV_MAX};
+use crate::resp_protocol_server::test_helpers::{default_addr, make_state};
+use crate::topology::TopologyManager;
 
 /// The pipeline-duration clock spans every read a batch straddles: a
 /// partial frame keeps the mark of the read that opened it, a frame
@@ -211,4 +215,53 @@ fn consolidated_flush_timestamp_follows_all_partial_writes() {
     assert_eq!(timing.sent, SEND_DELAY * 5);
     assert_eq!(timing.finished, timing.sent);
     assert!(!timing.released);
+}
+
+fn hello_keys(reply: &RespValue) -> Vec<&[u8]> {
+    let RespValue::Map(entries) = reply else {
+        panic!("HELLO must build a map: {reply:?}");
+    };
+    entries
+        .iter()
+        .map(|(k, _)| match k {
+            RespValue::BulkString(Some(key)) => key.as_ref(),
+            other => panic!("HELLO keys are bulk strings: {other:?}"),
+        })
+        .collect()
+}
+
+#[test]
+fn hello_reply_has_valkeys_fields_in_order() {
+    let state = make_state(TopologyManager::new(None, default_addr()).unwrap(), 0);
+    let reply = build_hello_response(ProtocolVersion::Resp3, 42, &state);
+    let expected: [&[u8]; 7] = [
+        b"server", b"version", b"proto", b"id", b"mode", b"role", b"modules",
+    ];
+    assert_eq!(hello_keys(&reply), expected);
+
+    let RespValue::Map(entries) = &reply else {
+        unreachable!()
+    };
+    assert_eq!(entries[2].1, RespValue::Integer(3));
+    assert_eq!(entries[3].1, RespValue::Integer(42));
+    assert_eq!(entries[6].1, RespValue::array(vec![]));
+}
+
+#[test]
+fn hello_reply_adds_availability_zone_when_configured() {
+    let mut state = make_state(TopologyManager::new(None, default_addr()).unwrap(), 0);
+    state.availability_zone = Some("us-east-1a".to_string());
+    let reply = build_hello_response(ProtocolVersion::Resp2, 1, &state);
+    let RespValue::Map(entries) = &reply else {
+        panic!("HELLO must build a map: {reply:?}");
+    };
+    // Valkey 9.2 appends the zone after `modules`.
+    assert_eq!(hello_keys(&reply).len(), 8);
+    assert_eq!(
+        entries[7],
+        (
+            RespValue::bulk(&b"availability_zone"[..]),
+            RespValue::bulk(&b"us-east-1a"[..]),
+        )
+    );
 }
