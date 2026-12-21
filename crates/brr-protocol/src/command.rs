@@ -66,14 +66,29 @@ pub enum Command<'a> {
 /// Error when parsing a command.
 #[derive(Debug, Clone)]
 pub struct CommandError {
+    /// The error code the reply starts with: `ERR` for most errors, or a
+    /// specific code such as `NOPROTO` that clients match on.
+    pub code: &'static str,
     pub message: String,
 }
 
 impl CommandError {
+    /// An `ERR` error.
     pub fn new(msg: impl Into<String>) -> Self {
+        Self::with_code("ERR", msg)
+    }
+
+    /// An error with a specific code in place of `ERR`.
+    pub fn with_code(code: &'static str, msg: impl Into<String>) -> Self {
         Self {
+            code,
             message: msg.into(),
         }
+    }
+
+    /// The error reply's text, `<code> <message>`, as sent after the `-`.
+    pub fn reply_text(&self) -> String {
+        format!("{} {}", self.code, self.message)
     }
 }
 
@@ -252,15 +267,27 @@ impl<'a> Command<'a> {
                 let version = if args.len() > 1 {
                     let v_str = std::str::from_utf8(args[1])
                         .map_err(|_| CommandError::new("invalid UTF-8"))?;
-                    let v: u32 = v_str.parse().map_err(|_| {
-                        CommandError::new("Protocol version is not an integer or out of range")
-                    })?;
-                    if v != 2 && v != 3 {
-                        return Err(CommandError::new(format!(
-                            "NOPROTO unsupported protocol version {v}, supported versions: 2,3"
-                        )));
+                    // Valkey reads the version as a signed 64-bit integer, so
+                    // `HELLO 0` or `HELLO -1` is an unsupported version rather
+                    // than a non-integer. Its `string2ll` takes only the
+                    // canonical form, so `+3` and `03` are not integers.
+                    let v: i64 = v_str
+                        .parse()
+                        .ok()
+                        .filter(|v: &i64| v.to_string() == v_str)
+                        .ok_or_else(|| {
+                            CommandError::new("Protocol version is not an integer or out of range")
+                        })?;
+                    match v {
+                        2 => Some(2),
+                        3 => Some(3),
+                        _ => {
+                            return Err(CommandError::with_code(
+                                "NOPROTO",
+                                "unsupported protocol version",
+                            ))
+                        }
                     }
-                    Some(v)
                 } else {
                     None
                 };

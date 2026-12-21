@@ -604,16 +604,46 @@ fn test_parse_hello_case_insensitive() {
 
 #[test]
 fn test_parse_hello_unsupported_version() {
-    // Spec pin (docs/specs/resp-protocol-server.md:90):
-    // "HELLO 4 (or any unsupported version) returns a NOPROTO error listing
-    // the supported range (2-3)."
-    let value = make_cmd(&[b"HELLO", b"4"]);
-    let result = Command::parse(&value);
-    assert!(result.is_err());
-    assert_eq!(
-        result.unwrap_err().message,
-        "NOPROTO unsupported protocol version 4, supported versions: 2,3"
-    );
+    // Valkey's helloCommand replies `-NOPROTO unsupported protocol version`
+    // for any integer other than 2 or 3, with NOPROTO as the error code.
+    // The i64 bounds pin that the version is read as 64-bit, as Valkey's
+    // getLongLongFromObjectOrReply reads it.
+    for version in [
+        &b"4"[..],
+        b"1",
+        b"0",
+        b"-1",
+        b"9223372036854775807",
+        b"-9223372036854775808",
+    ] {
+        let value = make_cmd(&[b"HELLO", version]);
+        let err = Command::parse(&value).unwrap_err();
+        assert_eq!(err.code, "NOPROTO");
+        assert_eq!(err.reply_text(), "NOPROTO unsupported protocol version");
+    }
+}
+
+#[test]
+fn test_parse_hello_non_canonical_version_is_not_an_integer() {
+    // Like Valkey's string2ll, only the canonical form is an integer.
+    // Past the i64 bounds is out of range, which Valkey reports the same way.
+    for version in [
+        &b"three"[..],
+        b"+3",
+        b"03",
+        b" 3",
+        b"",
+        b"9223372036854775808",
+        b"-9223372036854775809",
+    ] {
+        let value = make_cmd(&[b"HELLO", version]);
+        let err = Command::parse(&value).unwrap_err();
+        assert_eq!(
+            err.reply_text(),
+            "ERR Protocol version is not an integer or out of range",
+            "{version:?}"
+        );
+    }
 }
 
 #[test]

@@ -98,8 +98,10 @@ unknown-command errors.
 - `HELLO 3` switches the connection to RESP3 and returns server info as a
   RESP3 map. The switch takes effect immediately — the HELLO response itself
   is serialized in RESP3.
-- `HELLO 4` (or any unsupported version) returns a `NOPROTO` error listing
-  the supported range (2–3).
+- `HELLO` with an integer version other than 2 or 3 (such as `HELLO 4`)
+  returns `-NOPROTO unsupported protocol version`, with `NOPROTO` as the error
+  code and no `ERR` prefix, as Valkey does, and leaves the protocol unchanged.
+  A version that is not an integer returns an `ERR` error.
 - The `AUTH` argument is accepted syntactically but ignored — brr does not
   require authentication.
 
@@ -207,7 +209,7 @@ required; trivial-tail patterns (literal prefix followed only by `*`) batch by
 | A client stops reading or sends unbounded partial input | The server drops that connection once the relevant safety limit is exceeded |
 | `HELLO 3` on a fresh connection | Switches the connection to RESP3; the response is a RESP3 map with server info |
 | `HELLO` with no arguments | Returns server info in the current protocol without changing it |
-| `HELLO 4` or any unsupported version | Returns a `NOPROTO` error with the supported version range |
+| `HELLO 4` or any unsupported version | Returns `-NOPROTO unsupported protocol version` and keeps the current protocol |
 | `HELLO 2` after a prior `HELLO 3` | Downgrades the connection back to RESP2 |
 
 ## Thread-Per-Core Network Data Plane
