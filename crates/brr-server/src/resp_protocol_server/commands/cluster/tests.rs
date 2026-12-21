@@ -32,6 +32,27 @@ fn bulk_string(resp: &RespValue) -> String {
     }
 }
 
+fn map_entries(resp: &RespValue) -> &[(RespValue, RespValue)] {
+    match resp {
+        RespValue::Map(entries) => entries,
+        other => panic!("expected Map, got {other:?}"),
+    }
+}
+
+fn map_keys(resp: &RespValue) -> Vec<String> {
+    map_entries(resp)
+        .iter()
+        .map(|(k, _)| bulk_string(k))
+        .collect()
+}
+
+fn map_get<'a>(resp: &'a RespValue, key: &str) -> &'a RespValue {
+    map_entries(resp)
+        .iter()
+        .find_map(|(k, v)| (bulk_string(k) == key).then_some(v))
+        .unwrap_or_else(|| panic!("no {key:?} in {resp:?}"))
+}
+
 fn as_array(resp: &RespValue) -> &[RespValue] {
     match resp {
         RespValue::Array(Some(items)) => items,
@@ -75,7 +96,7 @@ fn nodes_text_helpers_online_and_failed() {
 /// Pin the RESP array layout of the two node-array builders so
 /// field ordering changes are caught immediately.
 #[test]
-fn node_array_builders_field_layout() {
+fn node_builders_field_layout() {
     let owned = online_node("abc", "10.0.0.1", 6380);
     let node = AdvertisedNode {
         node: &owned,
@@ -91,24 +112,28 @@ fn node_array_builders_field_layout() {
     assert_eq!(as_int(&slots_arr[1]), 6380);
     assert_eq!(bulk_string(&slots_arr[2]), "abc");
 
-    // cluster_shards_node_array field order
-    let shards_resp = cluster_shards_node_array(node);
-    let shards_arr = as_array(&shards_resp);
-    assert_eq!(shards_arr.len(), 14);
-    assert_eq!(bulk_string(&shards_arr[0]), "id");
-    assert_eq!(bulk_string(&shards_arr[1]), "abc");
-    assert_eq!(bulk_string(&shards_arr[2]), "endpoint");
-    assert_eq!(bulk_string(&shards_arr[3]), "10.0.0.1");
-    assert_eq!(bulk_string(&shards_arr[4]), "ip");
-    assert_eq!(bulk_string(&shards_arr[5]), "10.0.0.1");
-    assert_eq!(bulk_string(&shards_arr[6]), "port");
-    assert_eq!(as_int(&shards_arr[7]), 6380);
-    assert_eq!(bulk_string(&shards_arr[8]), "role");
-    assert_eq!(bulk_string(&shards_arr[9]), "master");
-    assert_eq!(bulk_string(&shards_arr[10]), "replication-offset");
-    assert_eq!(as_int(&shards_arr[11]), 0);
-    assert_eq!(bulk_string(&shards_arr[12]), "health");
-    assert_eq!(bulk_string(&shards_arr[13]), "online");
+    // cluster_shards_node_map: Valkey's keys, in the order Valkey 8.0 and 9.2
+    // send them (port before ip and endpoint)
+    let shards_resp = cluster_shards_node_map(node);
+    assert_eq!(
+        map_keys(&shards_resp),
+        [
+            "id",
+            "port",
+            "ip",
+            "endpoint",
+            "role",
+            "replication-offset",
+            "health"
+        ]
+    );
+    assert_eq!(bulk_string(map_get(&shards_resp, "id")), "abc");
+    assert_eq!(bulk_string(map_get(&shards_resp, "endpoint")), "10.0.0.1");
+    assert_eq!(bulk_string(map_get(&shards_resp, "ip")), "10.0.0.1");
+    assert_eq!(as_int(map_get(&shards_resp, "port")), 6380);
+    assert_eq!(bulk_string(map_get(&shards_resp, "role")), "master");
+    assert_eq!(as_int(map_get(&shards_resp, "replication-offset")), 0);
+    assert_eq!(bulk_string(map_get(&shards_resp, "health")), "online");
 }
 
 #[test]
@@ -230,9 +255,29 @@ fn cluster_shards_reports_failed_replica() {
     let resp = execute_cluster_shards(&view);
     let shards = as_array(&resp);
     assert_eq!(shards.len(), 1);
-    let shard = as_array(&shards[0]);
-    let nodes = as_array(&shard[3]);
+    let nodes = as_array(map_get(&shards[0], "nodes"));
     assert_eq!(nodes.len(), 2);
-    let replica = as_array(&nodes[1]);
-    assert_eq!(bulk_string(&replica[13]), "fail");
+    assert_eq!(bulk_string(map_get(&nodes[1], "health")), "fail");
+}
+
+#[test]
+fn cluster_shards_builds_valkey_shaped_maps() {
+    let topology = topology_for(vec![Shard {
+        id: 0,
+        slots: vec![(0, 16383)],
+        primary: online_node("p", "10.0.0.1", 6379),
+        replicas: vec![],
+    }]);
+    let view = AdvertisedClusterView::new(&topology, ServerPhase::Serving, None);
+
+    // Valkey's clusterCommandShards: a map per shard with these keys, in this
+    // order, each node a map (see node_builders_field_layout).
+    let resp = execute_cluster_shards(&view);
+    let shards = as_array(&resp);
+    assert_eq!(map_keys(&shards[0]), ["slots", "nodes"]);
+    let slots = as_array(map_get(&shards[0], "slots"));
+    assert_eq!(slots.iter().map(as_int).collect::<Vec<_>>(), [0, 16383]);
+    let nodes = as_array(map_get(&shards[0], "nodes"));
+    assert_eq!(nodes.len(), 1);
+    assert_eq!(bulk_string(map_get(&nodes[0], "id")), "p");
 }

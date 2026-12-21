@@ -439,18 +439,11 @@ async fn test_cluster_shards_reports_failed_node_health() {
     let shards = as_array(&resp);
     assert_eq!(shards.len(), 3);
 
-    let shard2 = as_array(&shards[2]);
-    assert_eq!(bulk_string(&shard2[0]), "slots");
-    assert_eq!(bulk_string(&shard2[2]), "nodes");
-
-    let nodes = as_array(&shard2[3]);
-    let primary = as_array(&nodes[0]);
-    assert_eq!(bulk_string(&primary[0]), "id");
-    assert_eq!(bulk_string(&primary[1]), "shard2-primary:6379");
-    assert_eq!(bulk_string(&primary[8]), "role");
-    assert_eq!(bulk_string(&primary[9]), "master");
-    assert_eq!(bulk_string(&primary[12]), "health");
-    assert_eq!(bulk_string(&primary[13]), "fail");
+    let nodes = as_array(map_get(&shards[2], "nodes"));
+    let primary = &nodes[0];
+    assert_eq!(bulk_string(map_get(primary, "id")), "shard2-primary:6379");
+    assert_eq!(bulk_string(map_get(primary, "role")), "master");
+    assert_eq!(bulk_string(map_get(primary, "health")), "fail");
 }
 
 #[tokio::test]
@@ -1541,7 +1534,7 @@ async fn test_simple_commands() {
     let resp = run(&state, Command::Command).await;
     assert_eq!(as_array(&resp).len(), 0);
 
-    // COMMAND DOCS → empty array
+    // COMMAND DOCS → empty map, as Valkey's commandDocsCommand replies
     let resp = run(
         &state,
         Command::CommandDocs {
@@ -1549,7 +1542,7 @@ async fn test_simple_commands() {
         },
     )
     .await;
-    assert_eq!(as_array(&resp).len(), 0);
+    assert_eq!(resp, RespValue::Map(vec![]));
 
     // READONLY / READWRITE / ASKING → OK
     assert_eq!(run(&state, Command::Readonly).await, RespValue::ok());
@@ -2829,6 +2822,40 @@ fn test_uring_bare_hello_keeps_resp3() {
             RespValue::Null,
             "a missing GET after a bare HELLO must reply with the RESP3 null"
         );
+
+        server.await.unwrap();
+    });
+}
+
+#[test]
+fn test_uring_map_replies_follow_protocol() {
+    brr_testutil::uring::start(async {
+        let (state, _tmp) = make_state_with_data().await;
+        let state = Arc::new(state);
+        let (mut client, server) = spawn_uring_handler(state).await;
+
+        // CLUSTER SHARDS and COMMAND DOCS on RESP2, then again after HELLO 3.
+        let pair = "*2\r\n$7\r\nCLUSTER\r\n$6\r\nSHARDS\r\n\
+                    *2\r\n$7\r\nCOMMAND\r\n$4\r\nDOCS\r\n";
+        let request = format!("{pair}*2\r\n$5\r\nHELLO\r\n$1\r\n3\r\n{pair}");
+        let BufResult(result, _) = client.write_all(request.into_bytes()).await;
+        result.unwrap();
+
+        client.shutdown().await.unwrap();
+        let data = uring_read_to_eof(&mut client, Duration::from_secs(2)).await;
+        let replies = parse_replies(&data);
+        assert_eq!(replies.len(), 5, "expected five replies: {replies:?}");
+
+        // RESP2: flat arrays, as Valkey's addReplyMapLen sends RESP2 clients.
+        let shard = &as_array(&replies[0])[0];
+        assert_eq!(bulk_string(&as_array(shard)[0]), "slots");
+        assert_eq!(replies[1], RespValue::array(vec![]));
+
+        // RESP3: a map per shard and per node, and an empty map for DOCS.
+        let shard = &as_array(&replies[3])[0];
+        let node = &as_array(map_get(shard, "nodes"))[0];
+        assert_eq!(bulk_string(map_get(node, "health")), "online");
+        assert_eq!(replies[4], RespValue::Map(vec![]));
 
         server.await.unwrap();
     });

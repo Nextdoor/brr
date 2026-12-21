@@ -32,7 +32,7 @@ Brr supports Valkey hash tags for co-locating related keys on the same shard. If
 | `PING [message]` | Health check | "PONG" or echo of message | Connection test |
 | `ECHO message` | Echo back | Bulk string | Testing |
 | `CLUSTER SLOTS` | Slot mapping | Nested array | Client routing |
-| `CLUSTER SHARDS` | Shard membership | Array of shard descriptions | Roles, health, and slot ranges |
+| `CLUSTER SHARDS` | Shard membership | Array of shard maps (flat arrays on RESP2) | Roles, health (`online` or `fail`), and slot ranges |
 | `CLUSTER NODES` | Cluster state | Bulk string (space-separated lines) | Admin/debugging |
 | `CLUSTER INFO` | Cluster stats | Bulk string | Health monitoring |
 | `CLUSTER KEYSLOT key` | Compute slot | Integer | Debugging |
@@ -41,7 +41,7 @@ Brr supports Valkey hash tags for co-locating related keys on the same shard. If
 | `ASKING` | Prepare for redirect | "OK" | Compatibility no-op; does not change server routing |
 | `INFO [section]` | Server info | Bulk string | Monitoring |
 | `COMMAND` | Command metadata | Array | Client compatibility |
-| `COMMAND DOCS [cmd...]` | Command docs | Array | Client compatibility |
+| `COMMAND DOCS [cmd...]` | Command docs | Empty map (empty array on RESP2) | Client compatibility |
 | `HELLO [protover]` | Protocol negotiation | Map (RESP3) or array (RESP2) | Switches to RESP3 when `protover` is 3 and back with 2; without `protover`, keeps the current protocol |
 | `BRR STATUS` | Cluster status | JSON bulk string | Keyspace states, update progress |
 

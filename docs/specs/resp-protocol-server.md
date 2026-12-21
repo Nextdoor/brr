@@ -77,14 +77,14 @@ requests correctly.
 | `PING [message]` | Returns `PONG` or echoes the message |
 | `ECHO message` | Echoes the message |
 | `CLUSTER SLOTS` | Returns a legacy routing view aggregated from shard-owned slot-group ranges; Kubernetes omits shards without an online primary, while static mode reflects the configured routes. From local `Propagating`, it must not advertise the withdrawing local node while another online node of its shard is known; if the local node is the shard's primary, the first other online node is advertised as primary instead. With no other online node, the local node stays advertised until `Draining` |
-| `CLUSTER SHARDS` | Returns shard membership with stable node identity and current role/health metadata; a node's `health` is `online` or, as in Valkey, `fail`. Follows the same withdrawal rule as `CLUSTER SLOTS`; the withdrawing local node is advertised as an unavailable replica |
+| `CLUSTER SHARDS` | Returns shard membership with stable node identity and current role/health metadata; a node's `health` is `online` or, as in Valkey, `fail`. Each shard and each node is a map, as in Valkey: a RESP3 map, or a flat key-value array on RESP2. Follows the same withdrawal rule as `CLUSTER SLOTS`; the withdrawing local node is advertised as an unavailable replica |
 | `CLUSTER NODES` | Returns cluster membership in Valkey-compatible text form, including failed-node flags and the `myself` flag on the answering node's line. Follows the same withdrawal rule as `CLUSTER SLOTS`; the withdrawing local node is flagged as a failed replica |
 | `CLUSTER INFO` | Returns cluster health and slot summary based on routing availability |
 | `CLUSTER KEYSLOT key` | Returns the Valkey cluster slot for the key |
 | `READONLY`, `READWRITE`, `ASKING` | Return `OK` for client compatibility and do not change routing behavior |
 | `INFO [section]` | Returns server and storage information; unknown sections return an empty payload. The Server section includes `availability_zone` only when the `TOPOLOGY_ZONE` env var is set to a non-blank value (populated by the Helm chart via the K8s downward API) |
 | `HELLO [protover [AUTH ...]]` | Negotiates protocol version; see below |
-| `COMMAND`, `COMMAND DOCS [cmd...]` | Return empty arrays for compatibility |
+| `COMMAND`, `COMMAND DOCS [cmd...]` | Return empty replies for compatibility: `COMMAND` an empty array, `COMMAND DOCS` an empty map as in Valkey (`*0` on RESP2) |
 | `BRR STATUS` | Returns the same JSON status payload as the HTTP `/status` endpoint |
 
 Unsupported commands, including writes such as `SET`, return Valkey-style
@@ -202,7 +202,8 @@ required; trivial-tail patterns (literal prefix followed only by `*`) batch by
 | `SCAN 0 MATCH users:* COUNT 100001` | Returns `ERR SCAN COUNT exceeds maximum 100000` |
 | `SCAN` with an invalid cursor | Returns `ERR invalid cursor` |
 | `READONLY`, `READWRITE`, or `ASKING` | Returns `OK` without changing routing behavior |
-| `COMMAND` or `COMMAND DOCS` | Returns an empty array |
+| `COMMAND` | Returns an empty array |
+| `COMMAND DOCS` | Returns an empty map on RESP3 (`%0`) and an empty array on RESP2 (`*0`) |
 | `BRR STATUS` | Returns the shard status JSON payload |
 | A Kubernetes-discovered shard has no online nodes | `CLUSTER SLOTS` omits that shard, `CLUSTER SHARDS` and `CLUSTER NODES` retain the failed node identities, and data commands return a cluster-down error |
 | A statically configured shard process is down | `CLUSTER SLOTS`, `CLUSTER NODES`, and `CLUSTER INFO` still reflect the configured topology, and clients only discover the outage when they follow the configured route |

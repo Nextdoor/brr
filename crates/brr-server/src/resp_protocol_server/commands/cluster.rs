@@ -49,27 +49,39 @@ fn cluster_nodes_link_state(node: AdvertisedNode<'_>) -> &'static str {
     }
 }
 
-fn cluster_shards_node_array(node: AdvertisedNode<'_>) -> RespValue {
+/// One CLUSTER SHARDS node entry: a map, as Valkey's
+/// `addNodeDetailsToShardReply` builds it (a flat array on RESP2), with its
+/// keys in Valkey's order: `id`, `port`, `ip`, `endpoint`, `role`,
+/// `replication-offset`, `health`.
+fn cluster_shards_node_map(node: AdvertisedNode<'_>) -> RespValue {
     let health: &'static [u8] = if node.state == AdvertisedNodeState::Online {
         b"online"
     } else {
         b"fail"
     };
-    RespValue::array(vec![
-        label(b"id"),
-        RespValue::bulk(node.node.id.as_bytes().to_vec()),
-        label(b"endpoint"),
-        RespValue::bulk(node.node.host.as_bytes().to_vec()),
-        label(b"ip"),
-        RespValue::bulk(node.node.host.as_bytes().to_vec()),
-        label(b"port"),
-        RespValue::Integer(i64::from(node.node.port)),
-        label(b"role"),
-        label(node.role.cluster_shards_role().as_bytes()),
-        label(b"replication-offset"),
-        RespValue::Integer(0),
-        label(b"health"),
-        label(health),
+    RespValue::Map(vec![
+        (
+            label(b"id"),
+            RespValue::bulk(node.node.id.as_bytes().to_vec()),
+        ),
+        (
+            label(b"port"),
+            RespValue::Integer(i64::from(node.node.port)),
+        ),
+        (
+            label(b"ip"),
+            RespValue::bulk(node.node.host.as_bytes().to_vec()),
+        ),
+        (
+            label(b"endpoint"),
+            RespValue::bulk(node.node.host.as_bytes().to_vec()),
+        ),
+        (
+            label(b"role"),
+            label(node.role.cluster_shards_role().as_bytes()),
+        ),
+        (label(b"replication-offset"), RespValue::Integer(0)),
+        (label(b"health"), label(health)),
     ])
 }
 
@@ -97,6 +109,8 @@ pub(super) fn execute_cluster_slots(view: &AdvertisedClusterView<'_>) -> RespVal
     RespValue::array(slots_array)
 }
 
+/// CLUSTER SHARDS: one map per shard with `slots` and `nodes`, as Valkey's
+/// `clusterCommandShards` builds it (flat arrays on RESP2).
 pub(super) fn execute_cluster_shards(view: &AdvertisedClusterView<'_>) -> RespValue {
     let mut shards_array = Vec::with_capacity(view.shards().count());
     for shard in view.shards() {
@@ -111,14 +125,12 @@ pub(super) fn execute_cluster_shards(view: &AdvertisedClusterView<'_>) -> RespVa
             })
             .collect();
 
-        let mut nodes = vec![cluster_shards_node_array(shard.primary())];
-        nodes.extend(shard.replicas().map(cluster_shards_node_array));
+        let mut nodes = vec![cluster_shards_node_map(shard.primary())];
+        nodes.extend(shard.replicas().map(cluster_shards_node_map));
 
-        shards_array.push(RespValue::array(vec![
-            label(b"slots"),
-            RespValue::array(slot_ranges),
-            label(b"nodes"),
-            RespValue::array(nodes),
+        shards_array.push(RespValue::Map(vec![
+            (label(b"slots"), RespValue::array(slot_ranges)),
+            (label(b"nodes"), RespValue::array(nodes)),
         ]));
     }
     RespValue::array(shards_array)
