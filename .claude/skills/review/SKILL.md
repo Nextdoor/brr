@@ -22,6 +22,22 @@ a structured report of findings.
 - When asked to review changes on a branch
 - After making significant changes to verify quality
 
+## Project Focus
+
+Weigh these areas most:
+
+- Valkey/RESP compatibility and client-visible protocol semantics: cluster
+  commands, scan behavior, slot ownership, and reply shapes on both RESP2 and
+  RESP3.
+- SST/RocksDB compatibility: block parsing, checksums, compression,
+  tombstones, index handling, and layered reads.
+- Manifest parsing, content storage, coordinator reconciliation, keyspace
+  updates, S3/file handling, and slot group routing.
+- Startup, graceful shutdown, topology refresh, background task lifecycle,
+  metrics, and serving availability.
+- Helm, deployment, benchmark, integration, fuzz, scripts and docs behavior
+  under `charts/`, `tests/`, `scripts/`, and `docs/`.
+
 ## Process
 
 ### 1. Determine the Diff
@@ -67,7 +83,42 @@ For each behavioral change:
 - Flag behavioral changes that lack test coverage.
 - Do NOT flag missing tests for trivial changes (formatting, comments, renames).
 
-### 5. Review for Issues
+### 5. Check Test Strength
+
+A test that also passes on a wrong implementation gives false confidence.
+For each new or changed assertion, test helper, parser, comparator or
+allow-list, name a plausible wrong implementation that would still pass it.
+Flag any that:
+
+- Accepts more than the protocol allows, or drops type information (a map
+  read as a flat array, `_` read as `$-1`, a key compared as decoded text).
+- Compares only part of what it claims to check.
+- Uses a probe whose result is the same in the states under test (`+PONG`
+  is the same on RESP2 and RESP3, so it cannot show which one a connection
+  uses).
+- Skips a boundary: integer limits, empty and absent values, the final line
+  or element, every protocol version.
+- Excuses more than the exact case it is meant to (an allow-list pattern
+  that one match anywhere keeps alive).
+
+### 6. Check Scripts and CI
+
+For changed scripts, workflows and test harnesses, flag:
+
+- Fixed ports, container names and paths shared between runs.
+- Destructive commands that could reach something the run didn't create.
+- Setup whose result isn't checked.
+- Network calls or external commands without timeouts.
+- Outputs one step can inherit from another (a report file a later step
+  reads without the earlier step clearing it).
+
+### 7. Check for Stale References
+
+For each changed behavior or renamed item, search `docs/specs/`,
+`docs/development/`, comments and test names for the old behavior or name,
+and flag every place that still describes it.
+
+### 8. Review for Issues
 
 Examine the diff for:
 
@@ -100,7 +151,7 @@ Examine the diff for:
 - Changed semantics of existing functions without updating callers
 - New configuration knobs without defaults or validation
 
-### 6. Produce the Report
+### 9. Produce the Report
 
 Output findings as a structured report. Group by file, then by severity.
 
@@ -109,7 +160,7 @@ Output findings as a structured report. Group by file, then by severity.
 | Severity | Meaning | Examples |
 |----------|---------|---------|
 | **blocker** | Must fix before merge. Correctness bug, data loss risk, or security issue. | Logic error causing wrong results, unhandled error that panics in production, race condition |
-| **warning** | Should fix or explicitly justify. Risk to quality, performance, or maintainability. | Missing test for new behavior, `.unwrap()` in non-test code, unbounded allocation |
+| **warning** | Should fix or explicitly justify. Risk to quality, performance, or maintainability. | Missing test for new behavior, a test that also passes on a wrong implementation, `.unwrap()` in non-test code, unbounded allocation |
 | **nit** | Optional improvement. Style, naming, or minor clarity issues. | Misleading variable name, unnecessary clone, verbose match that could be if-let |
 | **info** | Not a problem. Context, observations, or suggestions for future work. | Spec may need updating, related code elsewhere could benefit from same change |
 
@@ -167,9 +218,19 @@ context to understand the issue without re-reading the diff.
 **Severity must be earned.** Only use "blocker" for genuine correctness or safety
 issues. Style preferences are nits, not warnings.
 
-**No false positives over no false negatives.** It's better to miss a nit than to
-flag correct code as a blocker. If you're unsure whether something is an issue,
-downgrade the severity or skip it.
+**No false positives over no false negatives, for blockers.** It's better to
+miss a nit than to flag correct code as a blocker. If you're unsure whether
+something is a blocker, downgrade the severity. This does not apply to test
+strength: a plausible gap in what a test checks is reported as a warning,
+not skipped.
+
+**Respect stated scope, but not over the diff.** If the PR description has a
+Scope section that explicitly puts an area out of scope, skip findings about
+that area only where the diff does not change its behavior. A finding about
+behavior the diff changes is always reported, whatever the Scope section says
+(a PR that declares RESP3 out of scope but changes a serializer RESP3 shares
+still gets RESP3 findings); and say so if the stated scope is itself wrong
+or unsafe.
 
 **Don't review what didn't change.** The scope is the diff. Pre-existing issues
 in unchanged code are out of scope unless the changes make them worse.
