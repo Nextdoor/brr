@@ -55,7 +55,10 @@ config:
 
   # -- Address family advertised when preferredEndpointType is `ip`: `ipv4`
   # (the server default) or `ipv6`. A pod with no address of this family is
-  # advertised by DNS name instead.
+  # advertised by DNS name instead. `ipv6` needs pods with IPv6 addresses and
+  # `server.bind` set to an IPv6 address such as "[::]:6379" (the default
+  # listens on IPv4 only); the chart then also makes the headless Services
+  # dual-stack where the cluster is, so that brr sees its peers' IPv6 addresses.
   # ipFamily: "ipv4"
 
   # -- Cluster DNS suffix appended to the FQDN that brr reports in

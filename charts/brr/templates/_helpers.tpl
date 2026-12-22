@@ -281,6 +281,9 @@ preferred_endpoint_type = {{ . | quote }}
 {{- if not (has . (list "ipv4" "ipv6")) }}
 {{- fail (printf "config.ipFamily must be \"ipv4\" or \"ipv6\", got %v" .) }}
 {{- end }}
+{{- if and (eq . "ipv6") (ne ($root.Values.config.preferredEndpointType | default "ip") "hostname") (not (hasPrefix "[" ($server.bind | default ""))) }}
+{{- fail "config.ipFamily ipv6 advertises pod IPv6 addresses, so config.server.bind must listen on IPv6, e.g. \"[::]:6379\"" }}
+{{- end }}
 ip_family = {{ . | quote }}
 {{- end }}
 

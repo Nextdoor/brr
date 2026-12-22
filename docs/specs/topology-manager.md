@@ -251,12 +251,18 @@ endpoint fields of `CLUSTER SLOTS` and `CLUSTER SHARDS` — follows
   a bare IP will not match there.
 
 Dual-stack Services publish one EndpointSlice per address family; a pod's
-addresses are merged across them before the family is chosen.
+addresses are merged across them before the family is chosen. When a pod is
+listed both ready and unready, only the ready entries' addresses count: the
+unready one can be the replaced pod of the same StatefulSet ordinal.
 
 The self pin (see Behavior) advertises the pod IP of the configured family from
 the `BRR_POD_IPS` environment variable, a comma-separated list the chart sets
-from the downward API (`status.podIPs`). Once the watcher has discovered the local pod, a pinned self
-entry keeps the endpoint it was last discovered with.
+from the downward API (`status.podIPs`). That address takes precedence over the
+bootstrap placeholder and over EndpointSlice entries for the local pod, which
+can still name the previous pod of its ordinal. When the variable is unset or
+has no address of the family, the local pod is advertised by DNS name until the
+watcher discovers its address, and then keeps the address it was last
+discovered with.
 
 Behavior:
 - `topology.type` selects the mode, and `topology.shard_count` must match the
@@ -326,7 +332,7 @@ Behavior:
 | A previously discovered shard has zero ready endpoints but still has discovered pods | The shard keeps its node identities with failed health, the lowest ordinal remains primary, and shard routing is unavailable |
 | A previously discovered shard disappears from discovery entirely | The last known nodes remain in topology with failed health and no synthetic replacement address |
 | A rolling update temporarily reduces the replica set | Topology reflects the new discovered membership set and recovers automatically when pods return |
-| Kubernetes EndpointSlices contain duplicate entries for the same pod | Endpoints are deduplicated by hostname; when a pod appears in multiple slices with conflicting readiness, the ready copy is preferred |
+| Kubernetes EndpointSlices contain duplicate entries for the same pod | Endpoints are deduplicated by hostname; when a pod appears in multiple slices with conflicting readiness, the ready copy, with its addresses, is preferred |
 | A Kubernetes shard has more than 9 replicas | Endpoints are sorted by numeric StatefulSet ordinal, not lexicographically, so pod-10 sorts after pod-9 |
 | Two configured Kubernetes shards reference the same headless Service | Startup fails with a descriptive configuration error identifying the conflicting shards |
 

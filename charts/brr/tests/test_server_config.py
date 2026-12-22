@@ -242,7 +242,11 @@ class AdvertisedEndpointConfigTest(unittest.TestCase):
             for family in ("ipv4", "ipv6"):
                 with self.subTest(endpoint_type=endpoint_type, family=family):
                     config, error = render_config(
-                        {"preferredEndpointType": endpoint_type, "ipFamily": family}
+                        {
+                            "preferredEndpointType": endpoint_type,
+                            "ipFamily": family,
+                            "server": {"bind": "[::]:6379"},
+                        }
                     )
                     self.assertEqual(error, "")
                     kubernetes = config["topology"]["kubernetes"]
@@ -258,6 +262,32 @@ class AdvertisedEndpointConfigTest(unittest.TestCase):
                 config, error = render_config(values)
                 self.assertIsNone(config)
                 self.assertIn(message, error)
+
+    def test_advertising_ipv6_requires_an_ipv6_listener(self):
+        for server in ({}, {"bind": "0.0.0.0:6379"}):
+            with self.subTest(server=server):
+                config, error = render_config({"ipFamily": "ipv6", "server": server})
+                self.assertIsNone(config)
+                self.assertIn("config.server.bind must listen on IPv6", error)
+        # Hostnames can still resolve to IPv4, so an IPv4 listener is fine.
+        config, error = render_config(
+            {"ipFamily": "ipv6", "preferredEndpointType": "hostname"}
+        )
+        self.assertEqual(error, "")
+        self.assertEqual(config["topology"]["kubernetes"]["ip_family"], "ipv6")
+
+    def test_ipv6_makes_the_headless_services_dual_stack(self):
+        template = "templates/service-headless.yaml"
+        for values, expected in (
+            ({}, False),
+            ({"ipFamily": "ipv4"}, False),
+            ({"ipFamily": "ipv6", "server": {"bind": "[::]:6379"}}, True),
+        ):
+            with self.subTest(values=values):
+                rendered, error = render_config(values, template=template)
+                self.assertEqual(error, "")
+                self.assertIn("  clusterIP: None\n", rendered)
+                self.assertEqual("\n  ipFamilyPolicy: PreferDualStack\n" in rendered, expected)
 
     def test_pods_receive_their_own_ip(self):
         rendered, error = render_config({}, template="templates/statefulset.yaml")

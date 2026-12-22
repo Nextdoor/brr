@@ -2252,3 +2252,97 @@ fn spec_self_pin_keeps_the_last_discovered_ip() {
     assert_eq!(self_node.host, "10.0.0.1");
     assert_eq!(self_node.health, NodeHealth::Online);
 }
+
+const SELF_DNS: &str = "brr-shard0-0.brr-shard0.brr.svc.cluster.local";
+
+/// A pin for `brr-shard0-0` that knows its IP from the downward API.
+fn self_pin_with_ip(host: &str, ip: &str) -> SelfPin {
+    let mut pin = test_self_pin(0, "brr-shard0-0", "brr-shard0", 6379);
+    assert_eq!(pin.node.host, SELF_DNS);
+    pin.node.host = host.to_string();
+    pin.node.ip = Some(ip.parse().unwrap());
+    pin.node.hostname = Some(SELF_DNS.to_string());
+    pin
+}
+
+/// Before any endpoint is discovered, the ordinal-0 placeholder has the same
+/// ID as ordinal 0's own pin. The pin's IP must win, or the pod advertises a
+/// DNS name it could have avoided.
+#[test]
+fn spec_self_pin_ip_replaces_the_bootstrap_placeholder() {
+    let config = one_shard_config(PreferredEndpointType::Ip, IpFamily::Ipv4);
+    let pin = self_pin_with_ip("10.0.0.7", "10.0.0.7");
+    let topology = build_one_shard(config, vec![], None, Some(&pin));
+    let shard = &topology.shards[0];
+    assert_eq!(shard.primary, pin.node);
+    assert!(shard.replicas.is_empty(), "{shard:?}");
+}
+
+/// At startup the EndpointSlice can still list the previous pod of this
+/// ordinal, unready and with its old IP. Self advertises its own IP.
+#[test]
+fn spec_self_pin_ip_replaces_the_previous_pods_address() {
+    for (preferred, host) in [
+        (PreferredEndpointType::Ip, "10.0.0.7"),
+        (PreferredEndpointType::Hostname, SELF_DNS),
+    ] {
+        let pin = self_pin_with_ip(host, "10.0.0.7");
+        let mut stale = endpoint_with_addresses("brr-shard0-0", &["10.0.0.1"]);
+        stale.ready = false;
+        let peer = endpoint_with_addresses("brr-shard0-1", &["10.0.0.2"]);
+        let topology = build_one_shard(
+            one_shard_config(preferred, IpFamily::Ipv4),
+            vec![stale, peer],
+            None,
+            Some(&pin),
+        );
+        let nodes: Vec<&Node> = topology.shards[0].nodes().collect();
+        assert_eq!(nodes.len(), 2, "{nodes:?}");
+        assert!(nodes.contains(&&pin.node), "{nodes:?}");
+        // The pin is only about self: the peer keeps its discovered address.
+        assert!(
+            nodes
+                .iter()
+                .any(|node| node.ip == Some("10.0.0.2".parse().unwrap())),
+            "{nodes:?}"
+        );
+    }
+}
+
+/// A pin with no IP leaves the discovered address in place.
+#[test]
+fn spec_self_pin_without_an_ip_keeps_the_discovered_address() {
+    let pin = test_self_pin(0, "brr-shard0-0", "brr-shard0", 6379);
+    let topology = build_one_shard(
+        one_shard_config(PreferredEndpointType::Ip, IpFamily::Ipv4),
+        vec![endpoint_with_addresses("brr-shard0-0", &["10.0.0.1"])],
+        None,
+        Some(&pin),
+    );
+    assert_eq!(topology.shards[0].primary.host, "10.0.0.1");
+}
+
+/// While a pod is being replaced, one slice can list the old pod (unready)
+/// and another the new one (ready) under the same hostname. Only the ready
+/// pod's address may be advertised, whichever slice comes first, and even
+/// when the ready pod has no address of the family the old one had.
+#[test]
+fn spec_addresses_come_from_the_ready_copy() {
+    let slice = |ready: bool, address: &str| {
+        make_endpoint_slice(vec![make_endpoint(
+            Some("brr-shard0-0"),
+            Some(ready),
+            vec![address],
+        )])
+    };
+    for new in ["10.0.0.9", "fd00::9"] {
+        let (old, new_slice) = (slice(false, "10.0.0.1"), slice(true, new));
+        for slices in [[&old, &new_slice], [&new_slice, &old]] {
+            let endpoints =
+                extract_endpoints(slices, "brr-shard0", "brr", TEST_CLUSTER_DOMAIN).unwrap();
+            assert_eq!(endpoints.len(), 1);
+            assert!(endpoints[0].ready);
+            assert_eq!(endpoints[0].addresses, [new.parse::<IpAddr>().unwrap()]);
+        }
+    }
+}

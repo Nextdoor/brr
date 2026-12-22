@@ -76,7 +76,7 @@ Namespace: brr
 
 **Service architecture:**
 
-- The **client service** (`brr`) is the single entry point for Valkey clients. It selects all brr pods across all shards. Clients connect here, issue `CLUSTER SLOTS`, and then route subsequent commands directly to the correct shard via the headless service DNS names.
+- The **client service** (`brr`) is the single entry point for Valkey clients. It selects all brr pods across all shards. Clients connect here, issue `CLUSTER SLOTS`, and then route subsequent commands directly to the correct pod, by pod IP (the default) or, with `config.preferredEndpointType: hostname`, by its headless-service DNS name.
 - The **headless services** (`brr-shard-N`) provide stable DNS for each pod within a shard's StatefulSet. The TopologyManager watches their EndpointSlices to discover pod addresses and reports them in `CLUSTER SLOTS` / `CLUSTER NODES` responses.
 - The generated topology config uses explicit numeric shard IDs under `[topology.kubernetes.shards]`, each referencing its headless Service.
 - Optional **NodePort services** (`shardNodePort.enabled: true`) expose each shard externally for local development (e.g., Kind clusters). Each shard gets a unique NodePort starting from `shardNodePort.basePort` (default 30379).

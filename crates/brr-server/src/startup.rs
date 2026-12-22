@@ -268,9 +268,9 @@ fn parse_pod_ips(raw: &str) -> Vec<IpAddr> {
 /// will write self while the pin is active.
 ///
 /// `pod_ips` are this pod's IPs; the one of the configured family is
-/// advertised the same way the watcher advertises a discovered pod. Once the watcher has discovered self, it
-/// keeps self's last-known entry, so the pin's endpoint only shows when self
-/// has never been discovered.
+/// advertised the same way the watcher advertises a discovered pod, and takes
+/// precedence over what the EndpointSlices say about self. Without one, self
+/// is advertised by DNS name until the watcher discovers its IP.
 fn build_k8s_self_pin(
     k8s_cfg: &crate::topology::KubernetesTopologyConfig,
     shard_id: u32,
