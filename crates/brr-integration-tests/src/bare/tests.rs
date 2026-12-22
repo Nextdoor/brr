@@ -96,18 +96,18 @@ async fn a_second_server_on_a_shards_port_fails_the_health_check() -> anyhow::Re
     let intruder_pid = rustix::process::Pid::from_child(&child);
     *intruder.child.lock().expect("fresh mutex") = Some(child);
 
-    // The check passes until the second server has bound the port.
+    // Wait for the second server to listen, so that one health check has to
+    // notice it: retrying the check would hide it sampling too few connections.
+    let listening = format!("listening on 127.0.0.1:{}", cluster.shard(0).port);
     let deadline = Instant::now() + secs(30);
-    let err = loop {
-        if let Err(err) = cluster.wait_for_healthy(secs(10)).await {
-            break err;
-        }
-        assert!(
-            Instant::now() < deadline,
-            "the second server went unnoticed"
-        );
+    while !std::fs::read_to_string(&intruder.log_path)?.contains(&listening) {
+        assert!(Instant::now() < deadline, "the second server did not start");
         sleep(Duration::from_millis(100)).await;
-    };
+    }
+    let err = cluster
+        .wait_for_healthy(secs(10))
+        .await
+        .expect_err("the second server went unnoticed");
     assert!(
         format!("{err:#}").contains("two servers share the port"),
         "{err:#}"
