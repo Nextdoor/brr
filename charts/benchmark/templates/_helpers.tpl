@@ -72,7 +72,7 @@ podAntiAffinity:
   requiredDuringSchedulingIgnoredDuringExecution:
     - labelSelector:
         matchLabels:
-          app.kubernetes.io/name: brr
+          benchmark-role: brr
           app.kubernetes.io/instance: {{ .Release.Name }}
       topologyKey: kubernetes.io/hostname
 {{- end }}
