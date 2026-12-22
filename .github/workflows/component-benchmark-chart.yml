@@ -159,14 +159,25 @@ jobs:
                   echo "Valkey DBSIZE: $DBSIZE"
                   echo "$DBSIZE" | grep -qE '[1-9]' || { echo "ERROR: Valkey has no keys"; exit 1; }
 
-            - name: Verify Kvrocks is loaded and fully compacted
+            - name: Verify Kvrocks is loaded, fully compacted and cached
               run: |
                   CTX="kind-benchmark-ci"
                   KVROCKS_POD=$(kubectl --context "$CTX" \
                     get pod -l app.kubernetes.io/component=kvrocks -o jsonpath='{.items[0].metadata.name}')
-                  VALUE_LEN=$(kubectl --context "$CTX" exec "$KVROCKS_POD" -- redis-cli -p 6379 STRLEN bench:0)
-                  echo "Kvrocks STRLEN bench:0: $VALUE_LEN"
-                  [ "$VALUE_LEN" -gt 0 ] || { echo "ERROR: Kvrocks has no bench:0"; exit 1; }
+                  misses() {
+                      kubectl --context "$CTX" exec "$KVROCKS_POD" -- redis-cli -p 6379 INFO rocksdb \
+                        | tr -d '\r' | awk -F: '$1 == "block_cache_miss" { print $2; found = 1 } END { exit !found }'
+                  }
+                  # Read the 1000-key range of values.ci.yaml. A few keys are
+                  # legitimately absent, because brr-testgen places them outside it.
+                  BEFORE=$(misses)
+                  FOUND=$(seq -f 'STRLEN bench:%.0f' 0 999 \
+                    | kubectl --context "$CTX" exec -i "$KVROCKS_POD" -- redis-cli -p 6379 \
+                    | awk '$1 > 0 { n++ } END { print n + 0 }')
+                  AFTER=$(misses)
+                  echo "Kvrocks: $FOUND of 1000 keys found, block cache misses $BEFORE -> $AFTER"
+                  [ "$FOUND" -ge 900 ] || { echo "ERROR: Kvrocks is missing keys"; exit 1; }
+                  [ "$AFTER" -eq "$BEFORE" ] || { echo "ERROR: Kvrocks block cache is cold"; exit 1; }
                   LEVELS=$(kubectl --context "$CTX" exec "$KVROCKS_POD" -- redis-cli -p 6379 INFO rocksdb \
                     | tr -d '\r' | grep -F 'num_files_at_level[metadata]:')
                   echo "Kvrocks $LEVELS"

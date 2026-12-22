@@ -132,7 +132,8 @@ spec:
               # Kvrocks stores strings in the metadata column family. Every SST
               # must be in the last of its 7 levels, with no key lost or stale.
               LEVELS=$(kvrocks_info 'num_files_at_level[metadata]')
-              KEYS=$(kvrocks_info 'estimate_keys[metadata]')
+              # Kvrocks only reports estimated or cached key counts, so scan.
+              KEYS=$(valkey-cli -h "$KVROCKS_HOST" -p 6379 --scan --count 10000 | wc -l)
               echo "Kvrocks files per level: $LEVELS, keys: $KEYS (loaded: $LOADED)"
               if ! [[ "$LEVELS" =~ ^\[(0,){6}[1-9][0-9]*\]$ ]]; then
                 echo "ERROR: Kvrocks is not compacted to a single level — aborting"
