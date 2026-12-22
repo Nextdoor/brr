@@ -69,9 +69,11 @@ kvrocks:
   # kvrocks.conf settings, passed as --<key> <value>. Overlays merge into this
   # map key by key. Quote yes/no, or YAML turns them into booleans.
   config:
-    workers: "4"
+    # One per vCPU the pod gets. More only adds tail latency.
+    workers: "6"
     # In MB. Must hold the whole dataset uncompressed; allow about 1.4 KB per
-    # key for 1 KB values.
+    # key for 1 KB values. The default suits small test datasets only: 12.5M
+    # keys need about 17500.
     rocksdb.block_cache_size: "1024"
     # Same data block size as brr-testgen's default.
     rocksdb.block_size: "4096"

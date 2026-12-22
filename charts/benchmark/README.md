@@ -201,20 +201,24 @@ The Job fails if either check fails. If the warm-up fails, raise
 values, allow about 1.4 KB of cache per key.
 
 `kvrocks.config` maps `kvrocks.conf` settings to values, and overlays merge into
-it key by key:
+it key by key. The defaults suit a small test dataset, and the chart sets no
+resources. For 12.5M keys with 1 KB values on an i8g.2xlarge, use:
 
 ```yaml
 kvrocks:
   enabled: true
   config:
-    workers: "6"
+    workers: "6"  # one per vCPU
     rocksdb.block_cache_size: "32768"
+  # Guaranteed QoS. Give Valkey the same, so the servers are comparable.
+  resources:
+    requests: {cpu: "6", memory: 48Gi}
+    limits: {cpu: "6", memory: 48Gi}
 ```
 
 The cache is lost if the Kvrocks pod restarts (check its restart count after a
-run), and the data too if the pod is
-rescheduled. Delete the setup Job and run `helm upgrade` again to redo the setup
-before measuring.
+run), and the data too if the pod is rescheduled. Delete the setup Job and run
+`helm upgrade` again to redo the setup before measuring.
 
 ## Configuration
 
