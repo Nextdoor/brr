@@ -117,6 +117,13 @@ jobs:
                   kubectl --context "$CTX" wait pod -l app.kubernetes.io/name=brr \
                     --for=condition=Ready --timeout=300s
 
+            - name: Wait for the setup Job to complete
+              run: |
+                  # BRR turns ready after the first dataset is uploaded; the Job
+                  # still has to stage the other two.
+                  kubectl --context kind-benchmark-ci wait job/benchmark-setup \
+                    --for=condition=Complete --timeout=300s
+
             - name: Verify BRR responds to PING
               run: |
                   CTX="kind-benchmark-ci"

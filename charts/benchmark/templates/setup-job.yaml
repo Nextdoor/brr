@@ -159,7 +159,7 @@ spec:
                 {{- end }}
                 --table-layout unpartitioned \
                 --block-size 4096 \
-                --no-bloom-filter \
+                --bloom-bits-per-key 0 \
                 {{- if .Values.setupJob.blockAlign }}
                 --block-align \
                 {{- end }}
