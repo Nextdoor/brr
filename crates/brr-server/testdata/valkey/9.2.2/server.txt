@@ -1,0 +1,4 @@
+node_id=f1addfa5b75cd736b567986aa44ae7af7ddf0db5
+ip=172.17.0.2
+port=6379
+version=9.2.2

@@ -52,3 +52,7 @@ charts/benchmark/Chart.lock
 docs/node_modules/
 docs/.vitepress/dist/
 artifacts/
+
+# Valkey golden recordings in progress (scripts/record-valkey-golden.sh)
+crates/brr-server/testdata/valkey/.*.recording/
+crates/brr-server/testdata/valkey/.*.previous/

@@ -16,6 +16,8 @@ use std::time::Duration;
 use test_helpers::*;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
+mod valkey_golden;
+
 async fn connect_with_retry(addr: std::net::SocketAddr) -> tokio::net::TcpStream {
     let deadline = tokio::time::Instant::now() + Duration::from_secs(2);
     loop {
@@ -1496,6 +1498,28 @@ async fn test_simple_commands() {
     assert!(
         info.contains("total_dataset_size_human:"),
         "expected human-readable dataset size in INFO, got: {info}"
+    );
+    // Reconciliation is brr's own section, so the Valkey golden test cannot
+    // check it: pin its fields here.
+    let reconciliation: Vec<&str> = info
+        .split("# Reconciliation\r\n")
+        .nth(1)
+        .expect("Reconciliation section")
+        .lines()
+        .take_while(|line| !line.is_empty())
+        .map(|line| line.split_once(':').expect("`field:value` line").0)
+        .collect();
+    assert_eq!(
+        reconciliation,
+        [
+            "status",
+            "keyspaces_ready",
+            "keyspaces_updating",
+            "keyspaces_degraded",
+            "keyspaces_error",
+            "keyspaces_initializing",
+        ],
+        "{info:?}"
     );
 
     // INFO with section filter

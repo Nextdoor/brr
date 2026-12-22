@@ -41,6 +41,27 @@ requests correctly.
   admitted, but already-open connections remain usable until they close or the
   drain budget expires.
 
+## Compatibility Verification
+
+Valkey's behavior, not our reading of it, is the reference for what brr
+sends. The golden test `replies_match_recorded_valkey`
+(`crates/brr-server/src/resp_protocol_server/tests/valkey_golden.rs`) sends
+brr the same command scripts that real Valkey answered, and compares the
+replies frame by frame against the bytes recorded from each pinned Valkey
+release in `crates/brr-server/testdata/valkey/<version>/`. It runs on both
+protocols. Each server's own node ID, IP, port and version, and the client
+ID, are masked only where a reply reports them and only when they are that
+server's values (the client ID: any positive integer), and INFO is compared
+by layout, section and field names, and values (the few that differ
+between any two processes, such as uptime, only by shape). A
+difference brr keeps on purpose, or one with an open issue, must be listed
+in the test's `DIVERGENCES` with the reason. A new difference, or a listed
+one that no longer occurs, fails the test, and so does a change in which
+versions, protocols and commands a listed difference occurs on (pinned in
+`testdata/valkey/excused.txt`). When this spec and a recording disagree,
+the recording wins and the spec is wrong, except for the differences listed
+in `DIVERGENCES`.
+
 ## Key and Routing Semantics
 
 - Data keys use the format `keyspace:raw_key`

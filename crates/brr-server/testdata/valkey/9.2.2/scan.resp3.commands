@@ -1,0 +1,5 @@
+HELLO 3
+SCAN 0
+SCAN 0 COUNT 100
+SCAN 0 MATCH bench:{same}* COUNT 100
+SCAN 0 MATCH nomatch*

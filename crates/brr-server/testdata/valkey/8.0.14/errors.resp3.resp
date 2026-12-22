@@ -1,0 +1,51 @@
+%7
+$6
+server
+$6
+valkey
+$7
+version
+$6
+8.0.14
+$5
+proto
+:3
+$2
+id
+:44
+$4
+mode
+$7
+cluster
+$4
+role
+$6
+master
+$7
+modules
+*0
+-ERR unknown command 'FOO', with args beginning with: 
+-ERR unknown command 'foo', with args beginning with: 'bar' 
+-ERR wrong number of arguments for 'get' command
+-ERR wrong number of arguments for 'get' command
+_
+-ERR wrong number of arguments for 'mget' command
+-CROSSSLOT Keys in request don't hash to the same slot
+-CROSSSLOT Keys in request don't hash to the same slot
+-ERR wrong number of arguments for 'ping' command
+-ERR wrong number of arguments for 'echo' command
+-ERR wrong number of arguments for 'echo' command
+-ERR wrong number of arguments for 'cluster' command
+-ERR unknown subcommand 'FOO'. Try CLUSTER HELP.
+-ERR wrong number of arguments for 'cluster|keyslot' command
+-ERR wrong number of arguments for 'readonly' command
+-ERR wrong number of arguments for 'scan' command
+-ERR invalid cursor
+-ERR syntax error
+-ERR value is not an integer or out of range
+-ERR syntax error
+-ERR unknown subcommand 'FOO'. Try COMMAND HELP.
+-ERR Protocol version is not an integer or out of range
+-NOPROTO unsupported protocol version
++OK
+-ERR Syntax error in HELLO option '4'

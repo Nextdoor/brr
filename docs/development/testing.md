@@ -163,6 +163,65 @@ brr-testgen          S3 (MinIO)              brr-server
 | K8s primary pod killed (3×3) | A replica is promoted; keys stay reachable |
 | K8s replica pod killed (3×3) | Primary unchanged; replica dropped from CLUSTER SLOTS |
 
+## Valkey Golden Replies
+
+The integration suite checks that brr behaves correctly. It does not check
+that brr's replies are the bytes a Valkey client expects. That is the job of
+the golden test, `replies_match_recorded_valkey` in
+`crates/brr-server/src/resp_protocol_server/tests/valkey_golden.rs`, which
+runs in the ordinary unit suite and needs neither Valkey nor Docker.
+
+`crates/brr-server/testdata/valkey/<version>/` holds the raw replies that
+real Valkey sent to the command scripts in `SCRIPTS`, on RESP2 and after
+`HELLO 3`, plus the node ID, IP, port and version it ran with
+(`server.txt`). The test sends brr the same scripts and compares the parsed
+replies with a strict RESP3 reader: frame types at every level, map keys and
+their order, array lengths, every value, error text, and the line layout of
+INFO-style text. Each server's own node ID, address, version and client ID
+are masked, only where a reply reports them and only when they are that
+server's values; SCAN pages are compared regardless of key order; and the few INFO values
+that differ between any two processes (uptime, process ID) are compared by
+shape, all others exactly. The module doc of `valkey_golden.rs` lists each of these and why.
+Differences brr keeps on purpose, or that have an open issue, are listed in
+`DIVERGENCES`; anything else fails the test, and so does a listed difference
+that no longer occurs. Every occurrence those entries excuse (version,
+script, protocol, command, path) is also pinned in
+`crates/brr-server/testdata/valkey/excused.txt`, so a difference that goes
+away on one version or protocol, or a new one a broad entry would hide, fails
+too. After an intended change, rewrite that file and review its diff:
+
+```bash
+BRR_VALKEY_GOLDEN_BLESS=1 cargo nextest run -p brr-server replies_match_recorded_valkey
+```
+
+To record again, after adding a script or a Valkey release:
+
+```bash
+./scripts/record-valkey-golden.sh                       # every pinned image
+./scripts/record-valkey-golden.sh valkey/valkey:9.2.2   # one image
+```
+
+The script starts each image in Docker as a single-node cluster owning every
+slot, in the availability zone brr's golden state also uses, and runs the
+ignored `record_valkey_golden` test against it (it needs Docker and
+cargo-nextest). The test loads `TEST_ENTRIES`, records the replies, and
+writes the exact commands and dataset next to them; the golden test refuses
+recordings whose commands or dataset no longer match, so editing a script
+means re-recording. The script talks to Valkey only through `docker exec` on
+the container it started. The recorder reaches the container at its own
+bridge-network address rather than a host port, so it needs Linux, and every
+connection it makes checks the server's run ID before sending anything, so
+its `FLUSHALL` cannot reach any other Valkey. Images are pinned to exact
+versions in the script, since a recording names the release it came from.
+Review the diff of the recordings like code: it changes what brr is held to.
+A new or re-recorded version usually changes where differences occur, so
+then run the `BRR_VALKEY_GOLDEN_BLESS=1` command above and review the diff
+of `excused.txt` too.
+
+What it does not cover: replies that need more than one node or a failed
+shard (`MOVED`, `CLUSTERDOWN`, replicas in the CLUSTER replies). Those stay
+with the integration suite.
+
 ## Related Documentation
 
 - [ShardServer Spec](https://github.com/Nextdoor/brr/blob/main/docs/specs/shard-server.md) — The server process under test

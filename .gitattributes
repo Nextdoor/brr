@@ -1,3 +1,6 @@
 
 # Use bd merge for beads JSONL files
 .beads/issues.jsonl merge=beads
+
+# Raw RESP replies recorded from Valkey: byte-exact, CRLF included.
+crates/brr-server/testdata/valkey/** -text
