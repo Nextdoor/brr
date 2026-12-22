@@ -269,12 +269,12 @@ class AdvertisedEndpointConfigTest(unittest.TestCase):
                 config, error = render_config({"ipFamily": "ipv6", "server": server})
                 self.assertIsNone(config)
                 self.assertIn("config.server.bind must listen on IPv6", error)
-        # Hostnames can still resolve to IPv4, so an IPv4 listener is fine.
+        # Hostname mode too: the dual-stack Services give pod names AAAA records.
         config, error = render_config(
             {"ipFamily": "ipv6", "preferredEndpointType": "hostname"}
         )
-        self.assertEqual(error, "")
-        self.assertEqual(config["topology"]["kubernetes"]["ip_family"], "ipv6")
+        self.assertIsNone(config)
+        self.assertIn("config.server.bind must listen on IPv6", error)
 
     def test_ipv6_makes_the_headless_services_dual_stack(self):
         template = "templates/service-headless.yaml"

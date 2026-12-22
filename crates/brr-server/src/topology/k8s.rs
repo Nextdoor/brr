@@ -36,9 +36,9 @@ struct EndpointDiscovery {
 /// already in the discovered set, the pin does not add it again; if
 /// present but marked `Failed` (e.g. via the `discovered.is_empty()`
 /// fallback that copies the previous shard with all-Failed health), the
-/// pin promotes self back to `Online`. A pin that knows its own IP also
-/// replaces the advertised endpoint of self's entry. If self is missing, it is appended
-/// as a replica with `Online` health.
+/// pin promotes self back to `Online`. A pin that knows its own IP replaces
+/// self's whole entry. If self is missing, it is appended as a replica with
+/// `Online` health.
 #[derive(Clone, Debug)]
 pub struct SelfPin {
     pub shard_id: u32,

@@ -505,3 +505,42 @@ fn test_self_node_rejects_ambiguous_short_hostname_within_shard() {
     )
     .is_none());
 }
+
+/// With pod IPs advertised, a node's `host` says nothing about its name, so
+/// self lookup must match the pod's hostname against the DNS-based node ID.
+#[test]
+fn spec_self_node_matches_the_hostname_of_a_node_advertised_by_ip() {
+    let node = |ordinal: u8| Node {
+        id: format!("brr-shard0-{ordinal}.brr-shard0.brr.svc.cluster.local:6379"),
+        host: format!("10.0.0.{ordinal}"),
+        port: 6379,
+        health: NodeHealth::Online,
+        ip: Some(format!("10.0.0.{ordinal}").parse().unwrap()),
+        hostname: None,
+    };
+    let topology = Topology::new(
+        vec![Shard {
+            id: 0,
+            slots: vec![(0, 16383)],
+            primary: node(0),
+            replicas: vec![node(1)],
+        }],
+        crate::config::DEFAULT_NUM_SLOT_GROUPS,
+    )
+    .unwrap();
+    let found = |hostname: &str| {
+        TopologyManager::self_node(
+            &topology,
+            0,
+            Some(hostname),
+            "0.0.0.0:6379".parse().unwrap(),
+        )
+        .map(|node| node.host.as_str())
+    };
+    assert_eq!(found("brr-shard0-1"), Some("10.0.0.1"));
+    assert_eq!(
+        found("brr-shard0-1.brr-shard0.brr.svc.cluster.local"),
+        Some("10.0.0.1")
+    );
+    assert_eq!(found("brr-shard0-2"), None);
+}

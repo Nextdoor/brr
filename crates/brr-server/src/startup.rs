@@ -269,8 +269,9 @@ fn parse_pod_ips(raw: &str) -> Vec<IpAddr> {
 ///
 /// `pod_ips` are this pod's IPs; the one of the configured family is
 /// advertised the same way the watcher advertises a discovered pod, and takes
-/// precedence over what the EndpointSlices say about self. Without one, self
-/// is advertised by DNS name until the watcher discovers its IP.
+/// precedence over what the EndpointSlices say about self. If none is of that
+/// family, self is advertised by DNS name; if there are none at all, only
+/// until the watcher discovers its IP.
 fn build_k8s_self_pin(
     k8s_cfg: &crate::topology::KubernetesTopologyConfig,
     shard_id: u32,

@@ -2356,3 +2356,18 @@ fn spec_addresses_come_from_the_ready_copy() {
         }
     }
 }
+
+/// The downward API lists every IP the pod has. When none is of the
+/// configured family, an address of that family in the EndpointSlices is not
+/// this pod's, so self stays advertised by DNS name.
+#[test]
+fn spec_self_pin_of_the_other_family_ignores_discovered_addresses() {
+    let pin = self_pin_with_ip(SELF_DNS, "fd00::7");
+    let topology = build_one_shard(
+        one_shard_config(PreferredEndpointType::Ip, IpFamily::Ipv4),
+        vec![endpoint_with_addresses("brr-shard0-0", &["10.0.0.1"])],
+        None,
+        Some(&pin),
+    );
+    assert_eq!(topology.shards[0].primary, pin.node);
+}

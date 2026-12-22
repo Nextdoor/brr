@@ -262,10 +262,10 @@ The self pin (see Behavior) advertises the pod IP of the configured family from
 the `BRR_POD_IPS` environment variable, a comma-separated list the chart sets
 from the downward API (`status.podIPs`). That address takes precedence over the
 bootstrap placeholder and over EndpointSlice entries for the local pod, which
-can still name the previous pod of its ordinal. When the variable is unset or
-has no address of the family, the local pod is advertised by DNS name until the
-watcher discovers its address, and then keeps the address it was last
-discovered with.
+can still name the previous pod of its ordinal. When the variable is set but
+has no address of the family, the local pod is advertised by DNS name. When it
+is unset, the local pod is advertised by DNS name until the watcher discovers
+its address, and then keeps the address it was last discovered with.
 
 Behavior:
 - `topology.type` selects the mode, and `topology.shard_count` must match the

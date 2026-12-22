@@ -85,8 +85,8 @@ spec:
                 fieldRef:
                   fieldPath: metadata.name
             # The pod's own IPs (comma-separated, one per family on dual-stack),
-            # advertised in CLUSTER replies and MOVED until the topology watcher
-            # has discovered this pod. The node's IPs under hostNetwork.
+            # from which it takes the address it advertises for itself in
+            # CLUSTER replies and MOVED. The node's IPs under hostNetwork.
             - name: BRR_POD_IPS
               valueFrom:
                 fieldRef:
