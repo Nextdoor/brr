@@ -16,6 +16,7 @@ use redis::{
 use serde::Deserialize;
 use tokio::time::{sleep, Instant};
 
+use crate::bare::NodePorts;
 use crate::config::TopologySpec;
 use crate::data::Entry;
 use crate::k8s::{self, kubectl, K8sEnv};
@@ -24,6 +25,11 @@ use crate::{Backend, Protocol};
 /// Per-request connect and response timeout, matching what an impatient
 /// client would use; a dead shard must fail fast rather than stall polling.
 const CLIENT_TIMEOUT: Duration = Duration::from_secs(1);
+/// Connections sampled per shard primary to check that only its own process
+/// answers. The kernel spreads connections over every listener on a port, so
+/// with two identically configured processes each sample has an even chance of
+/// reaching the wrong one.
+const IDENTITY_SAMPLES: usize = 32;
 const POLL: Duration = Duration::from_millis(500);
 pub const TOTAL_SLOTS: usize = 16384;
 
@@ -49,6 +55,8 @@ pub(crate) struct BareProcess {
     pub log_path: PathBuf,
     pub env: Vec<(String, String)>,
     pub child: Mutex<Option<Child>>,
+    /// Held across kills and restarts, until the cluster has stopped the node.
+    pub _ports: NodePorts,
 }
 
 impl BareProcess {
@@ -103,6 +111,14 @@ impl BareProcess {
             std::thread::sleep(Duration::from_millis(50));
         }
         reap(&mut child);
+    }
+}
+
+/// Runs before `_ports` is dropped, so the ports stay leased until the process
+/// has exited, even when cluster startup fails partway.
+impl Drop for BareProcess {
+    fn drop(&mut self) {
+        self.stop();
     }
 }
 
@@ -361,6 +377,34 @@ impl Shard {
         }
     }
 
+    /// Check that connections to this shard's port only reach the process the
+    /// harness started for it (bare; no-op on k8s). brr binds with
+    /// `SO_REUSEPORT`, so another process on the port would silently answer
+    /// some of them. Connection errors are retried until `deadline`.
+    async fn check_identity(&self, deadline: Instant) -> anyhow::Result<()> {
+        let NodeHandle::Bare(process) = &self.handle else {
+            return Ok(());
+        };
+        let pid = process
+            .lock()
+            .as_ref()
+            .map(Child::id)
+            .ok_or_else(|| anyhow!("shard {} is not running", self.shard_id))?;
+        for _ in 0..IDENTITY_SAMPLES {
+            let info = loop {
+                match self.text_query(redis::cmd("INFO").arg("server")).await {
+                    Err(err) if err.is::<RedisError>() && Instant::now() < deadline => {
+                        sleep(POLL).await;
+                    }
+                    result => break result,
+                }
+            };
+            info.and_then(|info| check_process_id(&info, pid))
+                .with_context(|| format!("shard {} on port {}", self.shard_id, self.port))?;
+        }
+        Ok(())
+    }
+
     fn stop(&self) {
         if let NodeHandle::Bare(p) = &self.handle {
             p.stop();
@@ -414,6 +458,18 @@ pub fn info_field<'a>(info: &'a str, field: &str) -> Option<&'a str> {
             .and_then(|rest| rest.strip_prefix(':'))
             .map(str::trim)
     })
+}
+
+/// Check that `INFO server` output came from process `pid`.
+fn check_process_id(info: &str, pid: u32) -> anyhow::Result<()> {
+    match info_field(info, "process_id") {
+        Some(answered) if answered == pid.to_string() => Ok(()),
+        Some(answered) => bail!(
+            "process {answered} answered instead of this cluster's process {pid}: \
+             two servers share the port"
+        ),
+        None => bail!("INFO server has no process_id: {info:?}"),
+    }
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -799,6 +855,8 @@ impl Cluster {
     /// If a k8s shard answers PING but stays `cluster_state:fail` for more
     /// than 30 s its topology watcher is stuck, so its pod is restarted once;
     /// the replacement does a fresh EndpointSlice LIST and converges.
+    ///
+    /// On bare, also fails if another process answers on a shard's port.
     pub async fn wait_for_healthy(&self, timeout: Duration) -> anyhow::Result<()> {
         let deadline = Instant::now() + timeout;
         for shard in &self.shards {
@@ -837,6 +895,7 @@ impl Cluster {
                 }
                 sleep(POLL).await;
             }
+            shard.check_identity(deadline).await?;
         }
         Ok(())
     }

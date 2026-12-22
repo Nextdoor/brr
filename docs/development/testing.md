@@ -25,7 +25,8 @@ crates/brr-integration-tests/
 │   ├── config.rs         # TopologySpec, brr-server TOML config
 │   ├── data.rs           # brr-testgen wrapper, TestData, GenOpts
 │   ├── s3.rs             # MinIO container, bucket creation, S3 sync
-│   ├── bare.rs           # Bare-metal startup (port allocation, subprocesses)
+│   ├── bare.rs           # Bare-metal startup (configs, subprocesses)
+│   ├── ports.rs          # Loopback ports leased across test processes
 │   └── k8s.rs            # K8s startup (kind, Helm, readiness waits)
 └── tests/
     ├── basic_query.rs    # GET, MGET, EXISTS, PING, full slot coverage
@@ -57,7 +58,9 @@ All tools come from the Nix dev shell; Docker must be running.
 
 ### Bare-metal
 
-Starts `brr-server` as local subprocesses with a static topology. Each node binds free loopback ports picked by the OS and gets its own config, data directory, and `brr.log`. Each test starts its own MinIO container, so tests never share S3 state and can run fully in parallel.
+Starts `brr-server` as local subprocesses with a static topology. Each node gets its own config, data directory, `brr.log`, and two loopback ports (RESP and status). Each test starts its own MinIO container, so tests never share S3 state and can run fully in parallel.
+
+Ports are leased from 20000-29999, below the kernel's ephemeral range and Kubernetes NodePorts. A node holds an exclusive lock on `/tmp/brr-it-ports-<uid>/<port>.lock` for each of its ports until its cluster is dropped, including while it is killed and restarted, so parallel tests (and parallel runs from other checkouts) never share a port. This matters because `brr` binds its RESP port with `SO_REUSEPORT`: two nodes on one port would both start, and the kernel would split connections between them. As a second check, `run_cluster()` samples connections to each shard's primary at startup and fails if `process_id` in `INFO server` is not the process it started.
 
 The server binary is `$BRR_BINARY` if set, otherwise the most recently built of `target/{release,debug}/brr`.
 

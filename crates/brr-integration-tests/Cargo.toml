@@ -24,6 +24,7 @@ toml.workspace = true
 
 [dev-dependencies]
 crc16 = "0.4"
+socket2.workspace = true
 
 [lints]
 workspace = true

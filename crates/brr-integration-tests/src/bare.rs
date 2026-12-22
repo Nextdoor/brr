@@ -1,7 +1,6 @@
 //! Bare-metal backend: `brr-server` subprocesses with a static topology.
 
 use std::collections::BTreeMap;
-use std::net::TcpListener;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
@@ -10,20 +9,13 @@ use crate::config::{
     BindConfig, BrrConfig, ReconcilerConfig, StaticShardConfig, StaticTopologyConfig,
     StorageConfig, TopologyConfig, TopologySpec,
 };
+use crate::ports::{lease_ports, PortLease};
 use crate::Backend;
 
-/// Reserve `n` distinct free loopback ports.
-///
-/// Every listener is held until all ports are chosen so the kernel cannot hand
-/// out the same port twice; they are released just before the servers bind.
-fn free_ports(n: usize) -> anyhow::Result<Vec<u16>> {
-    let listeners = (0..n)
-        .map(|_| TcpListener::bind("127.0.0.1:0"))
-        .collect::<std::io::Result<Vec<_>>>()?;
-    listeners
-        .iter()
-        .map(|l| Ok(l.local_addr()?.port()))
-        .collect()
+/// The ports one node binds.
+pub(crate) struct NodePorts {
+    resp: PortLease,
+    status: PortLease,
 }
 
 /// Write a config per node, start every node, and return the cluster
@@ -37,19 +29,15 @@ pub(crate) fn start_cluster(
 ) -> anyhow::Result<Cluster> {
     let nodes_per_shard: Vec<usize> = topology.shards.iter().map(|s| 1 + s.num_replicas).collect();
     let total: usize = nodes_per_shard.iter().sum();
-    // One call for both kinds, so no port is handed out twice.
-    let mut all_ports = free_ports(2 * total)?;
-    let mut status_ports = all_ports.split_off(total).into_iter();
-    let mut resp_ports = all_ports.into_iter();
-    let ports: Vec<Vec<(u16, u16)>> = nodes_per_shard
+    let mut leases = lease_ports(2 * total)?.into_iter();
+    let mut lease = || leases.next().expect("leased two per node");
+    let ports: Vec<Vec<NodePorts>> = nodes_per_shard
         .iter()
         .map(|&n| {
             (0..n)
-                .map(|_| {
-                    (
-                        resp_ports.next().expect("allocated total"),
-                        status_ports.next().expect("allocated total"),
-                    )
+                .map(|_| NodePorts {
+                    resp: lease(),
+                    status: lease(),
                 })
                 .collect()
         })
@@ -65,7 +53,7 @@ pub(crate) fn start_cluster(
                 StaticShardConfig {
                     nodes: nodes
                         .iter()
-                        .map(|(p, _)| format!("127.0.0.1:{p}"))
+                        .map(|p| format!("127.0.0.1:{}", p.resp.port()))
                         .collect(),
                 },
             )
@@ -75,9 +63,10 @@ pub(crate) fn start_cluster(
     let cluster_dir = work_dir.join("cluster");
     let mut primaries = Vec::new();
     let mut replicas = Vec::new();
-    for (shard_id, nodes) in ports.iter().enumerate() {
+    for (shard_id, nodes) in ports.into_iter().enumerate() {
         let mut shard_replicas = Vec::new();
-        for (node_idx, &(port, status_port)) in nodes.iter().enumerate() {
+        for (node_idx, ports) in nodes.into_iter().enumerate() {
+            let (port, status_port) = (ports.resp.port(), ports.status.port());
             let label = if node_idx == 0 {
                 format!("shard-{shard_id}")
             } else {
@@ -121,6 +110,7 @@ pub(crate) fn start_cluster(
                 log_path: node_dir.join("brr.log"),
                 env: env.to_vec(),
                 child: Mutex::new(None),
+                _ports: ports,
             };
             let child = process.spawn()?;
             *process.child.lock().expect("fresh mutex") = Some(child);
@@ -172,3 +162,6 @@ pub(crate) fn find_brr_binary(project_root: &Path) -> anyhow::Result<PathBuf> {
             )
         })
 }
+
+#[cfg(test)]
+mod tests;
