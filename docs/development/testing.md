@@ -33,6 +33,7 @@ crates/brr-integration-tests/
     ├── data_update.rs    # Manifest version transitions (v1→v2, rapid updates)
     ├── keyspace.rs       # Keyspace addition and removal
     ├── slot_groups.rs    # Non-default slot-group counts, SCAN across groups
+    ├── resp3.rs          # RESP3 clients: HELLO, reply shapes, MOVED, cluster client
     └── shard_failure.rs  # Blast radius, recovery, K8s failover
 tests/integration/chart/  # Umbrella Helm chart (BRR + MinIO) for the K8s backend
 ```
@@ -111,9 +112,15 @@ docker build -t brr:test .
 BRR_IT_BACKEND=k8s direnv exec . cargo nextest run -p brr-integration-tests --run-ignored only --test-threads 1
 ```
 
+`BRR_IT_PROTOCOL` picks the RESP version the harness's client connections negotiate: `resp2` (default) or `resp3`. With `resp3` every connection opens with `HELLO 3`, and the helpers that read text replies (`cluster_info`, `cluster_nodes`) require a `txt` verbatim string rather than accepting any string, so the whole suite runs as a RESP3 client would. `tests/resp3.rs` picks its protocol explicitly and checks what a RESP3 client sees: the HELLO map and client ID, map-shaped CLUSTER SHARDS and COMMAND DOCS, verbatim text replies, reads through MOVED, and the `redis` crate's cluster client routing reads on RESP3 (bare only, since k8s advertises pod addresses the test process cannot reach).
+
+```bash
+BRR_IT_PROTOCOL=resp3 BRR_NUM_THREADS=1 direnv exec . cargo nextest run -p brr-integration-tests --run-ignored only -E 'not test(/^k8s_/) and not binary(resp3)'
+```
+
 `BRR_NUM_THREADS` is forwarded to every bare `brr-server` process. `1` keeps a parallel run from oversubscribing the machine and disables CPU pinning. Generated data, node configs, and `brr.log` files land under `$BRR_IT_WORK_DIR` (default `$TMPDIR/brr-it`) in one `<test>-<pid>` directory per test, and are kept after the run.
 
-CI runs the bare backend first (one test per CPU, `k8s_*` filtered out), then Kubernetes with two kind clusters (`BRR_IT_K8S_CLUSTERS=2`, `--test-threads 2`). Both run in one job with a 45-minute timeout and use the `integration` nextest profile, which writes JUnit reports.
+CI runs the bare backend first (one test per CPU, `k8s_*` filtered out), then the bare backend again with `BRR_IT_PROTOCOL=resp3`, then Kubernetes with two kind clusters (`BRR_IT_K8S_CLUSTERS=2`, `--test-threads 2`). All three run in one job with a 45-minute timeout and use the `integration` nextest profile, which writes JUnit reports.
 
 ## Test Data Flow
 

@@ -50,6 +50,61 @@ impl Backend {
     }
 }
 
+/// The RESP version the harness's connections negotiate, from
+/// `BRR_IT_PROTOCOL` (`resp2` when unset). With `resp3`, every connection
+/// opens with `HELLO 3`, so the whole suite runs as a RESP3 client would.
+/// `tests/resp3.rs` makes its assertions on connections with an explicit
+/// protocol, and only its setup follows this, so CI skips it in the RESP3
+/// pass.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Protocol {
+    Resp2,
+    Resp3,
+}
+
+impl Protocol {
+    /// From `BRR_IT_PROTOCOL` (`resp2` when unset).
+    ///
+    /// # Panics
+    /// On any value other than `resp2` or `resp3`, including one that is
+    /// not UTF-8.
+    pub fn from_env() -> Self {
+        match std::env::var("BRR_IT_PROTOCOL") {
+            Err(std::env::VarError::NotPresent) => Self::Resp2,
+            Ok(value) if value == "resp2" => Self::Resp2,
+            Ok(value) if value == "resp3" => Self::Resp3,
+            other => panic!("BRR_IT_PROTOCOL must be `resp2` or `resp3`, got {other:?}"),
+        }
+    }
+
+    /// The `protocol` query parameter of a `redis://` URL.
+    pub fn url_param(self) -> &'static str {
+        match self {
+            Self::Resp2 => "resp2",
+            Self::Resp3 => "resp3",
+        }
+    }
+
+    pub fn redis(self) -> redis::ProtocolVersion {
+        match self {
+            Self::Resp2 => redis::ProtocolVersion::RESP2,
+            Self::Resp3 => redis::ProtocolVersion::RESP3,
+        }
+    }
+}
+
+/// For tests that need to reach the addresses brr advertises from the test
+/// process (a cluster-aware client): true (after printing why) when the
+/// backend is not bare. In k8s, nodes advertise pod addresses that only
+/// resolve inside the kind cluster.
+pub fn skip_unless_bare() -> bool {
+    let skip = Backend::from_env() != Backend::Bare;
+    if skip {
+        eprintln!("SKIPPED: requires BRR_IT_BACKEND=bare");
+    }
+    skip
+}
+
 /// For tests that only make sense on Kubernetes: true (after printing why)
 /// when the current backend is not k8s and the test should return early.
 pub fn skip_unless_k8s() -> bool {
