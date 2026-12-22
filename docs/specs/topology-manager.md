@@ -242,8 +242,11 @@ endpoint fields of `CLUSTER SLOTS` and `CLUSTER SHARDS` — follows
   default), the Valkey default. Clients connect without a DNS lookup, so
   reconnects after a failover do not depend on cluster DNS, and clients
   outside the cluster's DNS domain can still route. The DNS name is reported
-  as `hostname` metadata. A pod with no address of the configured family is
-  advertised by its DNS name instead, and a warning is logged.
+  as `hostname` metadata. A client that prefers that metadata over the
+  endpoint, as Lettuce does when it reads `CLUSTER SHARDS` or `CLUSTER NODES`,
+  still resolves the DNS name. A pod with no address of the configured family
+  is advertised by its DNS name instead, and a warning is logged; an address of
+  the other family is still reported as its `ip`.
 - `hostname` advertises the DNS name and reports the IP as `ip` metadata. The
   trailing `<cluster_domain>` is required for layers above the resolver that do
   literal hostname matching — Istio sidecar `egress.hosts`, TLS SAN matching,

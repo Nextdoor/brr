@@ -284,15 +284,11 @@ fn build_k8s_self_pin(
         "{hostname}.{}.{}.svc.{}",
         shard_cfg.service, k8s_cfg.namespace, k8s_cfg.cluster_domain
     );
-    let ip = pod_ips
-        .iter()
-        .copied()
-        .find(|ip| k8s_cfg.ip_family.matches(*ip));
-    let host = crate::topology::k8s::advertised_host(
+    let (host, ip) = crate::topology::k8s::pod_endpoint(
         k8s_cfg.preferred_endpoint_type,
         k8s_cfg.ip_family,
         &dns_name,
-        ip,
+        pod_ips,
     );
     Some(crate::topology::k8s::SelfPin {
         shard_id,

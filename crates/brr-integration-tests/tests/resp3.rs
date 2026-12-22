@@ -197,8 +197,8 @@ async fn resp3_hello() -> anyhow::Result<()> {
     Ok(())
 }
 
-/// CLUSTER SHARDS, CLUSTER SLOTS node metadata and COMMAND DOCS are maps on RESP3 and flat arrays on
-/// RESP2; INFO, CLUSTER INFO and CLUSTER NODES are `txt` verbatim strings on
+/// CLUSTER SHARDS, CLUSTER SLOTS node metadata and COMMAND DOCS are maps on
+/// RESP3 and flat arrays on RESP2; INFO, CLUSTER INFO and CLUSTER NODES are `txt` verbatim strings on
 /// RESP3 and bulk strings on RESP2.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 #[ignore = "integration: run via BRR_IT_BACKEND, see docs/development/testing.md"]

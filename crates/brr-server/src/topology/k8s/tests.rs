@@ -1606,6 +1606,16 @@ fn test_describe_shard_changes_covers_each_diff_kind() {
     assert!(s.contains("added replica shard-0-2:6379"), "{s}");
     assert!(s.contains("removed replica shard-0-1:6379"), "{s}");
 
+    // Pods replaced: same IDs, new endpoints, for primary and replica.
+    let mut new_hosts = old.clone();
+    new_hosts.primary.host = "10.0.0.8".to_string();
+    new_hosts.replicas[0].host = "10.0.0.9".to_string();
+    assert_eq!(
+        describe_shard_changes(&old, &new_hosts),
+        "endpoint of shard-0-0:6379 shard-0-0 → 10.0.0.8, \
+         endpoint of shard-0-1:6379 shard-0-1 → 10.0.0.9"
+    );
+
     // Slots rebalanced.
     let new_slots = Shard {
         slots: vec![(0, 8191)],
@@ -2188,7 +2198,7 @@ fn spec_ip_mode_honors_ipv6_family() {
 }
 
 /// A pod with no address of the configured family is advertised by DNS name
-/// rather than dropped.
+/// rather than dropped, and the address it does have is still reported.
 #[test]
 fn spec_ip_mode_falls_back_to_dns_name_without_a_matching_address() {
     let topology = build_one_shard(
@@ -2202,7 +2212,7 @@ fn spec_ip_mode_falls_back_to_dns_name_without_a_matching_address() {
         primary.host,
         "brr-shard0-0.brr-shard0.brr.svc.cluster.local"
     );
-    assert_eq!(primary.ip, None);
+    assert_eq!(primary.ip, Some("fd00::1".parse().unwrap()));
 }
 
 /// Hostname mode advertises the DNS name but still records the IP, which

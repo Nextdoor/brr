@@ -290,19 +290,15 @@ fn discovered_node(
     endpoint: &DiscoveredEndpoint,
     port: u16,
 ) -> Node {
-    let ip = endpoint
-        .addresses
-        .iter()
-        .copied()
-        .find(|ip| config.ip_family().matches(*ip));
+    let (host, ip) = pod_endpoint(
+        config.preferred_endpoint_type(),
+        config.ip_family(),
+        &endpoint.dns_name,
+        &endpoint.addresses,
+    );
     Node {
         id: format!("{}:{}", endpoint.dns_name, port),
-        host: advertised_host(
-            config.preferred_endpoint_type(),
-            config.ip_family(),
-            &endpoint.dns_name,
-            ip,
-        ),
+        host,
         port,
         health: if endpoint.ready {
             NodeHealth::Online
@@ -314,18 +310,20 @@ fn discovered_node(
     }
 }
 
-/// Choose the endpoint to advertise for a pod.
+/// Choose the endpoint to advertise for a pod, and the IP to report for it.
 ///
-/// In IP mode this is `ip`, the pod's address of the configured family. When
-/// the pod has none, it falls back to the DNS name, which still routes, and
-/// logs why.
-pub(crate) fn advertised_host(
+/// The IP is the pod's address of the configured family, or else any address
+/// it has: the CLUSTER replies have an `ip` field to fill either way. In IP
+/// mode the endpoint is the address of the configured family. When the pod
+/// has none, it falls back to the DNS name, which still routes, and logs why.
+pub(crate) fn pod_endpoint(
     preferred: PreferredEndpointType,
     ip_family: IpFamily,
     dns_name: &str,
-    ip: Option<IpAddr>,
-) -> String {
-    match (preferred, ip) {
+    addresses: &[IpAddr],
+) -> (String, Option<IpAddr>) {
+    let family_ip = addresses.iter().copied().find(|ip| ip_family.matches(*ip));
+    let host = match (preferred, family_ip) {
         (PreferredEndpointType::Ip, Some(ip)) => ip.to_string(),
         (PreferredEndpointType::Ip, None) => {
             // This runs for every pod on every topology rebuild, and a family
@@ -350,7 +348,8 @@ pub(crate) fn advertised_host(
             dns_name.to_string()
         }
         (PreferredEndpointType::Hostname, _) => dns_name.to_string(),
-    }
+    };
+    (host, family_ip.or_else(|| addresses.first().copied()))
 }
 
 /// Extract sorted hostname-based endpoint identities from EndpointSlices.
@@ -776,6 +775,7 @@ fn log_topology_changes(prev: Option<&Topology>, next: &Topology) {
                 info!(
                     shard_id = id,
                     primary = %new.primary.id,
+                    primary_host = %new.primary.host,
                     primary_health = ?new.primary.health,
                     replicas = new.replicas.len(),
                     slots = %format_slot_ranges(&new.slots),
@@ -864,6 +864,18 @@ fn describe_shard_changes(old: &Shard, new: &Shard) -> String {
         .collect();
     health_flips.sort();
     parts.extend(health_flips);
+
+    // A replaced pod keeps its ID but gets a new IP, which clients are sent to.
+    for new_node in new.nodes() {
+        if let Some(old_node) = old.nodes().find(|node| node.id == new_node.id) {
+            if old_node.host != new_node.host {
+                parts.push(format!(
+                    "endpoint of {} {} → {}",
+                    new_node.id, old_node.host, new_node.host
+                ));
+            }
+        }
+    }
 
     if old.slots != new.slots {
         parts.push(format!(

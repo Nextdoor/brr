@@ -406,3 +406,28 @@ fn cluster_shards_builds_valkey_shaped_maps() {
     assert_eq!(nodes.len(), 1);
     assert_eq!(bulk_string(map_get(&nodes[0], "id")), "p");
 }
+
+/// IPv6 addresses are written bare, without brackets, as Valkey writes them:
+/// clients split the port off at the last colon.
+#[test]
+fn ipv6_addresses_are_written_without_brackets() {
+    let mut node = discovered_node("fd00::1");
+    node.ip = Some("fd00::1".parse().unwrap());
+    let topology = topology_for(vec![Shard {
+        id: 0,
+        slots: vec![(0, 16383)],
+        primary: node,
+        replicas: vec![],
+    }]);
+    let view = AdvertisedClusterView::new(&topology, ServerPhase::Serving, None);
+    let text = verbatim_text(&execute_cluster_nodes(&view));
+    assert_eq!(
+        text.split(' ').nth(1).unwrap(),
+        format!("fd00::1:6379@0,{POD_DNS}")
+    );
+    let slots = execute_cluster_slots(&view);
+    let node = &as_array(&as_array(&slots)[0])[2];
+    assert_eq!(bulk_string(&as_array(node)[0]), "fd00::1");
+    // MOVED writes the node's `address()`.
+    assert_eq!(topology.shards[0].primary.address(), "fd00::1:6379");
+}

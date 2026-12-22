@@ -467,23 +467,34 @@ fn spec_self_pin_advertises_the_pod_ip_in_ip_mode() {
     .unwrap();
     assert_eq!(pin.node.id, format!("{POD_DNS}:6379"));
     assert_eq!(pin.node.host, "10.0.0.7");
+    assert_eq!(pin.node.ip, Some("10.0.0.7".parse().unwrap()));
     assert_eq!(pin.node.hostname.as_deref(), Some(POD_DNS));
 }
 
 #[test]
 fn spec_self_pin_uses_the_dns_name_without_a_usable_pod_ip() {
     // No pod IP, an IP of the wrong family, and hostname mode all advertise
-    // the DNS name; the ID stays DNS-based throughout.
+    // the DNS name; the ID stays DNS-based throughout, and an IP that is
+    // known is still recorded.
     let v4: IpAddr = "10.0.0.7".parse().unwrap();
     let v6: IpAddr = "fd00::7".parse().unwrap();
-    for (preferred, pod_ips) in [
-        (crate::topology::PreferredEndpointType::Ip, vec![]),
-        (crate::topology::PreferredEndpointType::Ip, vec![v6]),
-        (crate::topology::PreferredEndpointType::Hostname, vec![v4]),
+    for (preferred, pod_ips, ip) in [
+        (crate::topology::PreferredEndpointType::Ip, vec![], None),
+        (
+            crate::topology::PreferredEndpointType::Ip,
+            vec![v6],
+            Some(v6),
+        ),
+        (
+            crate::topology::PreferredEndpointType::Hostname,
+            vec![v6, v4],
+            Some(v4),
+        ),
     ] {
         let pin =
             build_k8s_self_pin(&self_pin_config(preferred), 0, &pod_identity(), &pod_ips).unwrap();
         assert_eq!(pin.node.host, POD_DNS, "{preferred:?} {pod_ips:?}");
+        assert_eq!(pin.node.ip, ip, "{preferred:?} {pod_ips:?}");
         assert_eq!(pin.node.id, format!("{POD_DNS}:6379"));
     }
 }

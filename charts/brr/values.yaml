@@ -51,6 +51,9 @@ config:
   # between clients and brr matches on names (TLS SAN checks, Istio sidecar
   # egress allowlists), since a bare IP will not match there. CLUSTER NODES
   # always reports the IP, with the DNS name after it, as Valkey does.
+  # Some clients pick differently from what is advertised: Lettuce connects to
+  # the reported hostname even in `ip` mode, and a client that reads CLUSTER
+  # NODES but not its hostnames connects by IP even in `hostname` mode.
   # preferredEndpointType: "ip"
 
   # -- Address family advertised when preferredEndpointType is `ip`: `ipv4`

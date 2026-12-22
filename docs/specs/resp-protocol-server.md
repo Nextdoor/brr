@@ -125,8 +125,8 @@ node's advertised endpoint (see the topology manager's
   always with the IP whatever endpoint is advertised. brr runs no cluster bus,
   so `cport` is `0`.
 - `MOVED` redirects name `host:port`.
-- When a node's IP is not known (a static node configured by name), `host`
-  stands in for it.
+- When a node's IP is not known (a static node configured by name, or a
+  Kubernetes shard with no pod discovered yet), `host` stands in for it.
 
 Unsupported commands, including writes such as `SET`, return Valkey-style
 unknown-command errors.

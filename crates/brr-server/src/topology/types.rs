@@ -28,9 +28,9 @@ pub struct Node {
     /// Unique node ID.
     pub id: String,
     /// Advertised endpoint: the address clients connect to, as written into
-    /// `MOVED` redirects and the `CLUSTER SLOTS`/`NODES`/`SHARDS` replies. An
-    /// IP address or a DNS name, depending on the topology's preferred
-    /// endpoint type.
+    /// `MOVED` redirects and the endpoint fields of `CLUSTER SLOTS` and
+    /// `CLUSTER SHARDS`. An IP address or a DNS name, depending on the
+    /// topology's preferred endpoint type.
     pub host: String,
     /// Port number.
     pub port: u16,
