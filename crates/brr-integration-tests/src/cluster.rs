@@ -380,8 +380,9 @@ impl Shard {
     /// Check that connections to this shard's port only reach the process the
     /// harness started for it (bare; no-op on k8s). brr binds with
     /// `SO_REUSEPORT`, so another process on the port would silently answer
-    /// some of them. Connection errors are retried until `deadline`.
-    async fn check_identity(&self, deadline: Instant) -> anyhow::Result<()> {
+    /// some of them. Connection errors are retried, so
+    /// callers must bound this with a timeout.
+    async fn check_identity(&self) -> anyhow::Result<()> {
         let NodeHandle::Bare(process) = &self.handle else {
             return Ok(());
         };
@@ -393,9 +394,7 @@ impl Shard {
         for _ in 0..IDENTITY_SAMPLES {
             let info = loop {
                 match self.text_query(redis::cmd("INFO").arg("server")).await {
-                    Err(err) if err.is::<RedisError>() && Instant::now() < deadline => {
-                        sleep(POLL).await;
-                    }
+                    Err(err) if err.is::<RedisError>() => sleep(POLL).await,
                     result => break result,
                 }
             };
@@ -895,7 +894,17 @@ impl Cluster {
                 }
                 sleep(POLL).await;
             }
-            shard.check_identity(deadline).await?;
+            match tokio::time::timeout_at(deadline, shard.check_identity()).await {
+                Ok(result) => result?,
+                Err(_) => {
+                    return Err(self
+                        .diag(&format!(
+                            "shard {} on port {}: identity check did not finish within {timeout:?}",
+                            shard.shard_id, shard.port
+                        ))
+                        .await)
+                }
+            }
         }
         Ok(())
     }

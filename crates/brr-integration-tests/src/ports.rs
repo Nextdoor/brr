@@ -41,8 +41,6 @@ pub(crate) fn lease_ports(n: usize) -> anyhow::Result<Vec<PortLease>> {
 }
 
 fn lease_from(range: Range<u16>, n: usize) -> anyhow::Result<Vec<PortLease>> {
-    let dir = lock_dir();
-    std::fs::create_dir_all(&dir).with_context(|| format!("create {}", dir.display()))?;
     let mut leases = Vec::with_capacity(n);
     for port in range.clone() {
         if leases.len() == n {
@@ -58,9 +56,11 @@ fn lease_from(range: Range<u16>, n: usize) -> anyhow::Result<Vec<PortLease>> {
 
 /// Lease `port`, or `None` if it is leased or in use.
 pub(crate) fn try_lease(port: u16) -> anyhow::Result<Option<PortLease>> {
+    let dir = lock_dir();
+    std::fs::create_dir_all(&dir).with_context(|| format!("create {}", dir.display()))?;
     // Lock files are never deleted: a process could otherwise lock an unlinked
     // file while another locks its replacement.
-    let path = lock_path(port);
+    let path = dir.join(format!("{port}.lock"));
     let lock = File::options()
         .write(true)
         .create(true)
@@ -90,10 +90,6 @@ fn lock_dir() -> PathBuf {
         "/tmp/brr-it-ports-{}",
         rustix::process::getuid().as_raw()
     ))
-}
-
-fn lock_path(port: u16) -> PathBuf {
-    lock_dir().join(format!("{port}.lock"))
 }
 
 #[cfg(test)]

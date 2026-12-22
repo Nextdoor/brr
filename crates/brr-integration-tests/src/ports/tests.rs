@@ -19,25 +19,57 @@ fn held_leases_are_never_handed_out_again() {
     assert!(ports.iter().all(|p| PORT_RANGE.contains(p)), "{ports:?}");
 }
 
+/// Set in the child process of the test below, to the port it should lease.
+const CHILD_PORT: &str = "BRR_IT_TEST_LEASE_PORT";
+
+/// Whether a separate process can lease `port` right now.
+fn another_process_can_lease(port: u16) -> bool {
+    let out = std::process::Command::new(std::env::current_exe().unwrap())
+        .args([
+            "--exact",
+            "ports::tests::a_lease_excludes_other_processes_until_dropped",
+            "--nocapture",
+        ])
+        .env(CHILD_PORT, port.to_string())
+        .output()
+        .unwrap();
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert!(out.status.success(), "{out:?}");
+    match (
+        stdout.contains("child: leased"),
+        stdout.contains("child: taken"),
+    ) {
+        (true, false) => true,
+        (false, true) => false,
+        _ => panic!("the child did not report one result: {out:?}"),
+    }
+}
+
+/// Runs itself in a child process, since each integration test is a separate
+/// process: a lock that only works within one would be useless.
 #[test]
-fn dropping_a_lease_releases_its_lock() {
-    // Outside the real range, so no cluster can take the port once it is
-    // released; only another run of this test can hold it, and only briefly.
-    let port = PORT_RANGE.start - 1;
-    let lease_soon = || {
-        let deadline = Instant::now() + Duration::from_secs(5);
-        loop {
-            if let Some(lease) = try_lease(port).unwrap() {
-                return lease;
-            }
-            assert!(Instant::now() < deadline, "port {port} stayed leased");
-            std::thread::sleep(Duration::from_millis(10));
-        }
-    };
-    let lease = lease_soon();
-    assert!(try_lease(port).unwrap().is_none());
+fn a_lease_excludes_other_processes_until_dropped() {
+    if let Ok(port) = std::env::var(CHILD_PORT) {
+        let lease = try_lease(port.parse().unwrap()).unwrap();
+        println!(
+            "child: {}",
+            if lease.is_some() { "leased" } else { "taken" }
+        );
+        return;
+    }
+    // Below the real range, so no cluster can take the port once released.
+    let lease = lease_from(PORT_RANGE.start - 100..PORT_RANGE.start, 1)
+        .unwrap()
+        .remove(0);
+    let port = lease.port();
+    // Nothing listens on the port, so only the lock can exclude the child.
+    assert!(!another_process_can_lease(port));
     drop(lease);
-    lease_soon();
+    // Another run of this test may hold the port, but only briefly.
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while !another_process_can_lease(port) {
+        assert!(Instant::now() < deadline, "port {port} stayed leased");
+    }
 }
 
 #[test]
