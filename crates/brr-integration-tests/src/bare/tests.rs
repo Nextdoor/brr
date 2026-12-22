@@ -68,12 +68,20 @@ async fn a_second_server_on_a_shards_port_fails_the_health_check() -> anyhow::Re
     std::fs::create_dir_all(dir.join("data"))?;
     let config = std::fs::read_to_string(&process.config_path)?;
     let node_dir = process.config_path.parent().expect("in the node directory");
-    let intruder_config = config
-        .replace(
-            &format!("127.0.0.1:{}", process._ports.status.port()),
-            &format!("127.0.0.1:{}", ports.status.port()),
-        )
-        .replace(&node_dir.display().to_string(), &dir.display().to_string());
+    let mut intruder_config = config;
+    for (from, to) in [
+        (
+            format!("127.0.0.1:{}", process._ports.status.port()),
+            format!("127.0.0.1:{}", ports.status.port()),
+        ),
+        (node_dir.display().to_string(), dir.display().to_string()),
+    ] {
+        assert!(
+            intruder_config.contains(&from),
+            "no {from}: {intruder_config}"
+        );
+        intruder_config = intruder_config.replace(&from, &to);
+    }
     let config_path = dir.join("config.toml");
     std::fs::write(&config_path, intruder_config)?;
     let intruder = BareProcess {

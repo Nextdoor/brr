@@ -380,8 +380,9 @@ impl Shard {
     /// Check that connections to this shard's port only reach the process the
     /// harness started for it (bare; no-op on k8s). brr binds with
     /// `SO_REUSEPORT`, so another process on the port would silently answer
-    /// some of them. Connection errors are retried, so
-    /// callers must bound this with a timeout.
+    /// some of them.
+    ///
+    /// Retries connection errors forever, so callers must set a timeout.
     async fn check_identity(&self) -> anyhow::Result<()> {
         let NodeHandle::Bare(process) = &self.handle else {
             return Ok(());
@@ -394,7 +395,15 @@ impl Shard {
         for _ in 0..IDENTITY_SAMPLES {
             let info = loop {
                 match self.text_query(redis::cmd("INFO").arg("server")).await {
-                    Err(err) if err.is::<RedisError>() => sleep(POLL).await,
+                    // An error the server sent is an answer, so it fails below.
+                    Err(err)
+                        if err
+                            .downcast_ref::<RedisError>()
+                            .is_some_and(|err| !is_server_error(err)) =>
+                    {
+                        eprintln!("identity check of shard {}: {err}; retrying", self.shard_id);
+                        sleep(POLL).await;
+                    }
                     result => break result,
                 }
             };
