@@ -71,6 +71,9 @@ spec:
               {{- if .Values.valkey.enabled }}
               echo "  Valkey: $VALKEY_HOST:$VALKEY_PORT"
               {{- end }}
+              {{- if .Values.kvrocks.enabled }}
+              echo "  Kvrocks: $KVROCKS_HOST:$KVROCKS_PORT"
+              {{- end }}
               echo ""
               echo "Quick test:"
               echo "  valkey-cli -h \$BRR_HOST -p \$BRR_PORT PING"
@@ -86,6 +89,15 @@ spec:
               {{- if .Values.valkey.enabled }}
               echo "Benchmark Valkey (random, read-only, 30s):"
               echo "  memtier_benchmark -s \$VALKEY_HOST -p \$VALKEY_PORT \\"
+              echo "    --key-prefix=\"$KEY_PREFIX\" --key-minimum=1 --key-maximum=$((KEY_MAX + 1)) \\"
+              echo "    --key-pattern=R:R --ratio=0:1 \\"
+              echo "    -t 4 -c 4 --pipeline=10 \\"
+              echo "    --test-time 30 --hide-histogram"
+              echo ""
+              {{- end }}
+              {{- if .Values.kvrocks.enabled }}
+              echo "Benchmark Kvrocks (random, read-only, 30s):"
+              echo "  memtier_benchmark -s \$KVROCKS_HOST -p \$KVROCKS_PORT \\"
               echo "    --key-prefix=\"$KEY_PREFIX\" --key-minimum=1 --key-maximum=$((KEY_MAX + 1)) \\"
               echo "    --key-pattern=R:R --ratio=0:1 \\"
               echo "    -t 4 -c 4 --pipeline=10 \\"
@@ -111,6 +123,12 @@ spec:
             - name: VALKEY_HOST
               value: {{ include "benchmark.fullname" . }}-valkey
             - name: VALKEY_PORT
+              value: "6379"
+            {{- end }}
+            {{- if .Values.kvrocks.enabled }}
+            - name: KVROCKS_HOST
+              value: {{ include "benchmark.fullname" . }}-kvrocks
+            - name: KVROCKS_PORT
               value: "6379"
             {{- end }}
             - name: KEY_PREFIX

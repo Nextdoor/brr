@@ -34,6 +34,9 @@ spec:
               {{- if .Values.valkey.enabled }}
               VALKEY_HOST="{{ include "benchmark.fullname" . }}-valkey"
               {{- end }}
+              {{- if .Values.kvrocks.enabled }}
+              KVROCKS_HOST="{{ include "benchmark.fullname" . }}-kvrocks"
+              {{- end }}
 
               aws configure set default.s3.max_concurrent_requests 50
 
@@ -49,7 +52,7 @@ spec:
               aws s3api put-object --endpoint-url "$MINIO_ENDPOINT" --bucket "$S3_BUCKET" --key "data/"
               aws s3api put-object --endpoint-url "$MINIO_ENDPOINT" --bucket "$S3_BUCKET" --key "latest/"
 
-              # ── v1: generate, load into Valkey, upload ─────────────────────
+              # ── v1: generate, load into Valkey and Kvrocks, upload ─────────
               echo "=== Generating v1 test data ==="
               brr-testgen \
                 -o /data \
@@ -90,6 +93,90 @@ spec:
               fi
               {{- end }}
 
+              {{- if .Values.kvrocks.enabled }}
+              echo "=== Waiting for Kvrocks ==="
+              until valkey-cli -h "$KVROCKS_HOST" -p 6379 PING 2>/dev/null | grep -q PONG; do
+                echo "Waiting for Kvrocks at $KVROCKS_HOST:6379..."
+                sleep 2
+              done
+
+              # Print one field of Kvrocks' INFO; fail if it is missing.
+              kvrocks_info() {
+                valkey-cli -h "$KVROCKS_HOST" -p 6379 INFO | tr -d '\r' \
+                  | awk -v prefix="$1:" 'index($0, prefix) == 1 { print substr($0, length(prefix) + 1); found = 1 } END { exit !found }'
+              }
+
+              echo "=== Loading v1 data into Kvrocks ==="
+              brr-valkey-loader \
+                -m /data/manifests/${KEYSPACE}.json \
+                -r "redis://${KVROCKS_HOST}:6379" \
+                --flush | tee /tmp/kvrocks-load.txt
+              LOADED=$(awk '/^Total keys:/ { print $NF }' /tmp/kvrocks-load.txt)
+
+              # COMPACT returns at once and only logs a failure on the server,
+              # so wait for it to finish and then check the resulting layout.
+              echo "=== Compacting Kvrocks ==="
+              REPLY=$(valkey-cli -h "$KVROCKS_HOST" -p 6379 COMPACT)
+              if [ "$REPLY" != "OK" ]; then
+                echo "ERROR: Kvrocks COMPACT replied: $REPLY"
+                exit 1
+              fi
+              # Assign inside the loop body: in the condition, set -e would not
+              # stop the Job if Kvrocks died.
+              COMPACTING=yes
+              while [ "$COMPACTING" != "no" ]; do
+                sleep 2
+                COMPACTING=$(kvrocks_info is_compacting)
+              done
+
+              # Kvrocks stores strings in the metadata column family. Every SST
+              # must be in the last of its 7 levels, with no key lost or stale.
+              LEVELS=$(kvrocks_info 'num_files_at_level[metadata]')
+              KEYS=$(kvrocks_info 'estimate_keys[metadata]')
+              echo "Kvrocks files per level: $LEVELS, keys: $KEYS (loaded: $LOADED)"
+              if ! [[ "$LEVELS" =~ ^\[(0,){6}[1-9][0-9]*\]$ ]]; then
+                echo "ERROR: Kvrocks is not compacted to a single level — aborting"
+                exit 1
+              fi
+              if [ "$KEYS" != "$LOADED" ]; then
+                echo "ERROR: Kvrocks holds $KEYS keys, expected $LOADED — aborting"
+                exit 1
+              fi
+
+              # Compaction leaves the block cache cold. Read the benchmarked key
+              # range until a pass has no cache misses. GETs for absent keys stop
+              # at the bloom filter and never miss the cache, so also require
+              # hits; not from every GET, because brr-testgen places a few keys
+              # outside the range. After a Job retry, blocks of the previous load
+              # must be evicted first, which can take extra passes.
+              NUM_KEYS={{ .Values.setupJob.numKeys | int }}
+              echo "=== Warming Kvrocks block cache ==="
+              for PASS in 1 2 3 4 5 6; do
+                BEFORE=$(kvrocks_info block_cache_miss)
+                HITS_BEFORE=$(kvrocks_info keyspace_hits)
+                memtier_benchmark -s "$KVROCKS_HOST" -p 6379 \
+                  --key-prefix="${KEYSPACE}:" \
+                  --key-minimum=0 --key-maximum=$((NUM_KEYS - 1)) \
+                  --key-pattern=P:P --ratio=0:1 -n allkeys \
+                  -t 4 -c 4 --pipeline=50 --hide-histogram
+                AFTER=$(kvrocks_info block_cache_miss)
+                MISSES=$((AFTER - BEFORE))
+                HITS=$(($(kvrocks_info keyspace_hits) - HITS_BEFORE))
+                echo "Kvrocks warm-up pass $PASS: $HITS of $NUM_KEYS keys found, $MISSES block cache misses"
+                if [ "$HITS" -lt $((NUM_KEYS / 2)) ]; then
+                  echo "ERROR: warm-up found too few keys, so the cache is not warm — aborting"
+                  exit 1
+                fi
+                if [ "$PASS" -gt 1 ] && [ "$MISSES" -eq 0 ]; then
+                  break
+                fi
+              done
+              if [ "$MISSES" -ne 0 ]; then
+                echo "ERROR: dataset does not fit in Kvrocks' block cache; raise kvrocks.config.rocksdb.block_cache_size — aborting"
+                exit 1
+              fi
+              {{- end }}
+
               echo "=== Rewriting v1 manifest paths to S3 ==="
               for manifest in /data/manifests/*.json; do
                 sed -i "s|file:///data/${KEYSPACE}/|${DATA_ROOT}/v1/|g" "$manifest"
@@ -107,7 +194,7 @@ spec:
                 ${LATEST_ROOT}/${KEYSPACE}.json \
                 --endpoint-url "$MINIO_ENDPOINT"
 
-              # ── v2: generate, upload (skip Valkey) ─────────────────────────
+              # ── v2: generate, upload (BRR only) ────────────────────────────
               echo "=== Cleaning up v1 local data ==="
               rm -rf /data/"$KEYSPACE" /data/manifests
 
@@ -141,7 +228,7 @@ spec:
                 ${DATA_ROOT}/v2/${KEYSPACE}.json \
                 --endpoint-url "$MINIO_ENDPOINT"
 
-              # ── v3: generate no-bloom, page-sized, upload (skip Valkey) ────
+              # ── v3: generate no-bloom, page-sized, upload (BRR only) ───────
               echo "=== Cleaning up v2 local data ==="
               rm -rf /data/"$KEYSPACE" /data/manifests
 

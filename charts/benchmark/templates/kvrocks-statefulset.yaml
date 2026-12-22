@@ -1,0 +1,78 @@
+{{- if .Values.kvrocks.enabled }}
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: {{ include "benchmark.fullname" . }}-kvrocks
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "benchmark.labels" . | nindent 4 }}
+    app.kubernetes.io/component: kvrocks
+spec:
+  serviceName: {{ include "benchmark.fullname" . }}-kvrocks
+  replicas: 1
+  selector:
+    matchLabels:
+      {{- include "benchmark.selectorLabels" . | nindent 6 }}
+      app.kubernetes.io/component: kvrocks
+  template:
+    metadata:
+      labels:
+        {{- include "benchmark.selectorLabels" . | nindent 8 }}
+        app.kubernetes.io/component: kvrocks
+        benchmark-role: kvrocks
+    spec:
+      containers:
+        - name: kvrocks
+          image: "{{ .Values.kvrocks.image.repository }}:{{ .Values.kvrocks.image.tag }}"
+          imagePullPolicy: {{ .Values.kvrocks.image.pullPolicy }}
+          command: ["kvrocks"]
+          args:
+            # The image's stock config; the flags below override it.
+            - "-c"
+            - "/var/lib/kvrocks/kvrocks.conf"
+            - "--bind"
+            - "0.0.0.0"
+            - "--port"
+            - "6379"
+            - "--dir"
+            - "/data"
+            {{- range $key, $value := .Values.kvrocks.config }}
+            - {{ printf "--%s" $key | quote }}
+            - {{ $value | toString | quote }}
+            {{- end }}
+          ports:
+            - name: redis
+              containerPort: 6379
+              protocol: TCP
+          readinessProbe:
+            exec:
+              command: ["redis-cli", "-p", "6379", "PING"]
+            initialDelaySeconds: 5
+            periodSeconds: 5
+          livenessProbe:
+            exec:
+              command: ["redis-cli", "-p", "6379", "PING"]
+            initialDelaySeconds: 10
+            periodSeconds: 10
+            # A restart empties the block cache, so do not restart a server that
+            # is only slow to answer under load.
+            timeoutSeconds: 5
+          resources:
+            {{- toYaml .Values.kvrocks.resources | nindent 12 }}
+          volumeMounts:
+            - name: data
+              mountPath: /data
+      volumes:
+        - name: data
+          emptyDir: {}
+      {{- with .Values.kvrocks.nodeSelector }}
+      nodeSelector:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.kvrocks.tolerations }}
+      tolerations:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      affinity:
+        {{- include "benchmark.kvrocksAffinity" . | nindent 8 }}
+{{- end }}

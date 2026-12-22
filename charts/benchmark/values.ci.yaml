@@ -64,6 +64,19 @@ valkey:
     - "--appendonly"
     - "no"
 
+kvrocks:
+  enabled: true
+  image:
+    pullPolicy: Never
+  config:
+    workers: "2"
+    rocksdb.block_cache_size: "64"
+  resources:
+    requests:
+      memory: "256Mi"
+    limits:
+      memory: "512Mi"
+
 benchmarkPod:
   enabled: false
 

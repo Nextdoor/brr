@@ -12,6 +12,13 @@ Benchmark environment deployed!
   DISABLED
 {{- end }}
 
+=== Kvrocks ===
+{{- if .Values.kvrocks.enabled }}
+  Endpoint: {{ include "benchmark.fullname" . }}-kvrocks.{{ .Release.Namespace }}.svc:6379
+{{- else }}
+  DISABLED
+{{- end }}
+
 === Benchmark Pod ===
 {{- $totalKeys := .Values.setupJob.numKeys | int }}
 {{- if .Values.benchmarkPod.enabled }}
@@ -42,14 +49,24 @@ Benchmark environment deployed!
       --key-pattern=R:R --ratio=0:1 \
       -t 4 -c 4 --pipeline=10 \
       --test-time 30 --hide-histogram
+{{- if .Values.kvrocks.enabled }}
+
+  Run memtier against Kvrocks (read-only, 30s):
+
+    memtier_benchmark -s $KVROCKS_HOST -p $KVROCKS_PORT \
+      --key-prefix="bench:" --key-minimum=1 --key-maximum={{ $totalKeys }} \
+      --key-pattern=R:R --ratio=0:1 \
+      -t 4 -c 4 --pipeline=10 \
+      --test-time 30 --hide-histogram
+{{- end }}
 {{- else }}
   DISABLED
 {{- end }}
 
 === Placement ===
 {{- if .Values.azAffinity.enabled }}
-Valkey and the setup Job follow the benchmark pod's availability zone, and
-Valkey avoids BRR's node. BRR and MinIO are placed by their own values.
+Valkey, Kvrocks and the setup Job follow the benchmark pod's availability zone.
+Valkey avoids BRR's node, and Kvrocks avoids both. BRR and MinIO are placed by their own values.
 {{- else }}
 azAffinity is off: pods are not kept in one availability zone or on separate
 hosts. See the chart README's "Node placement" section.
