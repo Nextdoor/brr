@@ -65,7 +65,7 @@ Fast startup (~5s), used for local development and the primary CI path.
 
 ### Kubernetes
 
-Deploys BRR via the umbrella chart into a `kind` cluster using a locally built `brr:test` image. MinIO runs as a K8s pod. Shard addresses are resolved via headless Service DNS. Supports replica testing (StatefulSet failover, pod recreation, readiness probes).
+Deploys BRR via the umbrella chart into a `kind` cluster using a locally built `brr:test` image. MinIO runs as a K8s pod. Tests reach each shard through a NodePort; brr advertises pod IPs, which the harness maps back to shards by listing the pods. Supports replica testing (StatefulSet failover, pod recreation, readiness probes).
 
 Each test process takes an exclusive file lock on one of `BRR_IT_K8S_CLUSTERS` kind clusters (default 1, named `brr-integration-<n>`), so tests on different clusters run in parallel while tests sharing a cluster wait their turn. The first test to use a cluster creates it, loads the images, and installs the chart. Later tests reuse it until the `brr:test` image ID changes, which triggers a reload.
 
@@ -87,7 +87,7 @@ Per-test bundle of backend, S3 bucket, and working directory. `generate()` write
 
 ### Cluster
 
-Owns the shards and a node map from advertised `host:port` to shard, used to follow MOVED redirects and to resolve `CLUSTER SLOTS` primaries. `get()`/`exists()` try each shard and follow MOVED. Polling helpers (`wait_for_key`, `wait_for_value`, `wait_for_shard_alive`, `wait_for_keyspace_ready`, ...) print `CLUSTER INFO`, `BRR STATUS`, and recent shard logs on timeout. `classify_keys_by_shard()` reads key ownership from the live cluster rather than recomputing the server's assignment.
+Owns the shards and a node map from advertised `host:port` to shard, used to follow MOVED redirects and to resolve `CLUSTER SLOTS` primaries. On Kubernetes, pod IPs are looked up with `kubectl` and remembered until an unknown one appears. `get()`/`exists()` try each shard and follow MOVED. Polling helpers (`wait_for_key`, `wait_for_value`, `wait_for_shard_alive`, `wait_for_keyspace_ready`, ...) print `CLUSTER INFO`, `BRR STATUS`, and recent shard logs on timeout. `classify_keys_by_shard()` reads key ownership from the live cluster rather than recomputing the server's assignment.
 
 ### TestData
 
@@ -112,7 +112,7 @@ docker build -t brr:test .
 BRR_IT_BACKEND=k8s direnv exec . cargo nextest run -p brr-integration-tests --run-ignored only --test-threads 1
 ```
 
-`BRR_IT_PROTOCOL` picks the RESP version the harness's client connections negotiate: `resp2` (default) or `resp3`. With `resp3` every connection opens with `HELLO 3`, and the helpers that read text replies (`cluster_info`, `cluster_nodes`) require a `txt` verbatim string rather than accepting any string, so the whole suite runs as a RESP3 client would. `tests/resp3.rs` picks its protocol explicitly and checks what a RESP3 client sees: the HELLO map and client ID, map-shaped CLUSTER SHARDS and COMMAND DOCS, verbatim text replies, reads through MOVED, and the `redis` crate's cluster client routing reads on RESP3 (bare only, since k8s advertises pod addresses the test process cannot reach).
+`BRR_IT_PROTOCOL` picks the RESP version the harness's client connections negotiate: `resp2` (default) or `resp3`. With `resp3` every connection opens with `HELLO 3`, and the helpers that read text replies (`cluster_info`, `cluster_nodes`) require a `txt` verbatim string rather than accepting any string, so the whole suite runs as a RESP3 client would. `tests/resp3.rs` picks its protocol explicitly and checks what a RESP3 client sees: the HELLO map and client ID, map-shaped CLUSTER SHARDS, CLUSTER SLOTS node metadata and COMMAND DOCS, verbatim text replies, reads through MOVED, and the `redis` crate's cluster client routing reads on RESP3 (bare only, since k8s advertises pod addresses the test process cannot reach).
 
 ```bash
 BRR_IT_PROTOCOL=resp3 BRR_NUM_THREADS=1 direnv exec . cargo nextest run -p brr-integration-tests --run-ignored only -E 'not test(/^k8s_/) and not binary(resp3)'
@@ -155,8 +155,8 @@ brr-testgen          S3 (MinIO)              brr-server
 | Scenario | Expected Behavior |
 |----------|-------------------|
 | Single-shard GET/MGET/EXISTS | Returns correct values for all generated keys |
-| CLUSTER SLOTS | All 16384 slots covered; advertised primaries match the shards |
-| CLUSTER NODES | Exactly one `myself,master` entry, with the node's own address |
+| CLUSTER SLOTS | All 16384 slots covered; advertised primaries (pod IPs on K8s) match the shards |
+| CLUSTER NODES | Exactly one `myself,master` entry, with the node's own `ip:port@0` address, followed by its DNS name on K8s |
 | CLUSTER KEYSLOT | CRC16 hash matches Valkey specification |
 | Multi-shard GET with MOVED | Client follows redirect to correct shard |
 | Non-default slot-group counts (4, 128) | GET/EXISTS/SCAN return the full dataset; every shard owns keys |
@@ -200,6 +200,12 @@ too. After an intended change, rewrite that file and review its diff:
 ```bash
 BRR_VALKEY_GOLDEN_BLESS=1 cargo nextest run -p brr-server replies_match_recorded_valkey
 ```
+
+A script also says how the server advertises itself while it runs: by IP (the
+default), by IP with a hostname announced, or by hostname. The recorder sets
+Valkey's `cluster-announce-hostname` and `cluster-preferred-endpoint-type` to
+match before each script, and the golden test sets up brr's topology the same
+way.
 
 To record again, after adding a script or a Valkey release:
 

@@ -1,4 +1,5 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::net::IpAddr;
 use std::sync::Arc;
 
 use anyhow::{bail, Context, Result};
@@ -15,7 +16,7 @@ use tracing::{debug, info, warn};
 
 #[cfg(test)]
 use super::config::KubernetesConfig;
-use super::config::KubernetesTopologyConfig;
+use super::config::{IpFamily, KubernetesTopologyConfig, PreferredEndpointType};
 use super::types::{compute_slot_ranges, Node, NodeHealth, Shard, SlotMap, Topology};
 
 #[derive(Debug, Default)]
@@ -32,34 +33,55 @@ struct EndpointDiscovery {
 /// documented graceful close. With a pin, the watcher continues to apply
 /// updates (so other shards' state changes still propagate to clients
 /// being drained), but self is always present in our own shard. If self is
-/// already in the discovered set, the pin is a no-op against `id`; if
+/// already in the discovered set, the pin does not add it again; if
 /// present but marked `Failed` (e.g. via the `discovered.is_empty()`
 /// fallback that copies the previous shard with all-Failed health), the
-/// pin promotes self back to `Online`. If self is missing, it is appended
-/// as a replica with `Online` health.
+/// pin promotes self back to `Online`. A pin that knows its own IP replaces
+/// self's whole entry. If self is missing, it is appended as a replica with
+/// `Online` health.
 #[derive(Clone, Debug)]
 pub struct SelfPin {
     pub shard_id: u32,
     pub node: Node,
 }
 
-/// Ensure `self_node` is present and `Online` in `shard`.
-fn ensure_self_in_shard(shard: &mut Shard, self_node: &Node) {
+/// Ensure the local node is present and `Online` in `shard`.
+///
+/// A pin that knows its IP (from the downward API) supplies the whole entry:
+/// a pod keeps its IPs for its lifetime, while the shard may hold a bootstrap
+/// placeholder with no IP, or an EndpointSlice entry left over from the
+/// previous pod of the same StatefulSet ordinal, with that pod's IP.
+///
+/// Without an IP in the pin, the discovered entry is used, or, when self is
+/// missing from discovery, the entry `previous_shard` had, so self keeps
+/// advertising the endpoint it was last discovered with.
+fn ensure_self_in_shard(shard: &mut Shard, self_node: &Node, previous_shard: Option<&Shard>) {
+    let pinned = |known: Option<&Node>| Node {
+        health: NodeHealth::Online,
+        ..known
+            .filter(|_| self_node.ip.is_none())
+            .unwrap_or(self_node)
+            .clone()
+    };
     for node in shard.nodes_mut() {
         if node.id == self_node.id {
-            node.health = NodeHealth::Online;
+            *node = pinned(Some(node));
             return;
         }
     }
-    let mut pinned = self_node.clone();
-    pinned.health = NodeHealth::Online;
-    shard.replicas.push(pinned);
+    let previous =
+        previous_shard.and_then(|shard| shard.nodes().find(|node| node.id == self_node.id));
+    shard.replicas.push(pinned(previous));
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct DiscoveredEndpoint {
     hostname: String,
     dns_name: String,
+    /// IP addresses published for the pod, across every slice that lists it
+    /// (dual-stack Services publish one slice per address family). When some
+    /// of those entries are ready, only theirs.
+    addresses: Vec<IpAddr>,
     ready: bool,
 }
 
@@ -69,6 +91,8 @@ trait KubernetesTopologyView: Send + Sync {
     fn namespace(&self) -> &str;
     fn default_port(&self) -> u16;
     fn cluster_domain(&self) -> &str;
+    fn preferred_endpoint_type(&self) -> PreferredEndpointType;
+    fn ip_family(&self) -> IpFamily;
     fn shards(&self) -> &[super::config::KubernetesShardConfig];
 }
 
@@ -92,6 +116,14 @@ impl KubernetesTopologyView for KubernetesConfig {
 
     fn cluster_domain(&self) -> &str {
         &self.cluster_domain
+    }
+
+    fn preferred_endpoint_type(&self) -> PreferredEndpointType {
+        self.preferred_endpoint_type
+    }
+
+    fn ip_family(&self) -> IpFamily {
+        self.ip_family
     }
 
     fn shards(&self) -> &[super::config::KubernetesShardConfig] {
@@ -118,6 +150,14 @@ impl KubernetesTopologyView for KubernetesTopologyConfig {
 
     fn cluster_domain(&self) -> &str {
         &self.cluster_domain
+    }
+
+    fn preferred_endpoint_type(&self) -> PreferredEndpointType {
+        self.preferred_endpoint_type
+    }
+
+    fn ip_family(&self) -> IpFamily {
+        self.ip_family
     }
 
     fn shards(&self) -> &[super::config::KubernetesShardConfig] {
@@ -211,19 +251,7 @@ fn build_topology(
         } else {
             let mut nodes: Vec<Node> = discovered
                 .iter()
-                .map(|endpoint| {
-                    let id = format!("{}:{}", endpoint.dns_name, port);
-                    Node {
-                        id: id.clone(),
-                        host: endpoint.dns_name.clone(),
-                        port,
-                        health: if endpoint.ready {
-                            NodeHealth::Online
-                        } else {
-                            NodeHealth::Failed
-                        },
-                    }
-                })
+                .map(|endpoint| discovered_node(config, endpoint, port))
                 .collect();
 
             let primary_idx = nodes.iter().position(Node::is_online).unwrap_or(0);
@@ -241,13 +269,87 @@ fn build_topology(
         let mut shard = shard;
         if let Some(pin) = self_pin {
             if pin.shard_id as usize == idx {
-                ensure_self_in_shard(&mut shard, &pin.node);
+                let previous_shard = previous.and_then(|topology| topology.shards.get(idx));
+                ensure_self_in_shard(&mut shard, &pin.node, previous_shard);
             }
         }
         shards.push(shard);
     }
 
     Topology::try_with_slot_map(shards, slot_map)
+}
+
+/// Build the topology [`Node`] for a discovered endpoint.
+///
+/// The node ID is always the pod's DNS name and port: pod IPs change when a
+/// pod is rescheduled, and the ID must stay stable for self lookup and for
+/// clients that key on it. Only the advertised endpoint follows
+/// `preferred_endpoint_type`.
+fn discovered_node(
+    config: &dyn KubernetesTopologyView,
+    endpoint: &DiscoveredEndpoint,
+    port: u16,
+) -> Node {
+    let (host, ip) = pod_endpoint(
+        config.preferred_endpoint_type(),
+        config.ip_family(),
+        &endpoint.dns_name,
+        &endpoint.addresses,
+    );
+    Node {
+        id: format!("{}:{}", endpoint.dns_name, port),
+        host,
+        port,
+        health: if endpoint.ready {
+            NodeHealth::Online
+        } else {
+            NodeHealth::Failed
+        },
+        ip,
+        hostname: Some(endpoint.dns_name.clone()),
+    }
+}
+
+/// Choose the endpoint to advertise for a pod, and the IP to report for it.
+///
+/// The IP is the pod's address of the configured family, or else any address
+/// it has: the CLUSTER replies have an `ip` field to fill either way. In IP
+/// mode the endpoint is the address of the configured family. When the pod
+/// has none, it falls back to the DNS name, which still routes, and logs why.
+pub(crate) fn pod_endpoint(
+    preferred: PreferredEndpointType,
+    ip_family: IpFamily,
+    dns_name: &str,
+    addresses: &[IpAddr],
+) -> (String, Option<IpAddr>) {
+    let family_ip = addresses.iter().copied().find(|ip| ip_family.matches(*ip));
+    let host = match (preferred, family_ip) {
+        (PreferredEndpointType::Ip, Some(ip)) => ip.to_string(),
+        (PreferredEndpointType::Ip, None) => {
+            // This runs for every pod on every topology rebuild, and a family
+            // mismatch is usually cluster-wide, so only the first is a warning.
+            static WARNED: std::sync::Once = std::sync::Once::new();
+            let mut first = false;
+            WARNED.call_once(|| first = true);
+            if first {
+                warn!(
+                    pod = dns_name,
+                    ?ip_family,
+                    "pod has no address of the configured IP family; advertising its DNS \
+                     name instead (further occurrences are logged at debug level)"
+                );
+            } else {
+                debug!(
+                    pod = dns_name,
+                    ?ip_family,
+                    "pod has no address of the configured IP family; advertising its DNS name"
+                );
+            }
+            dns_name.to_string()
+        }
+        (PreferredEndpointType::Hostname, _) => dns_name.to_string(),
+    };
+    (host, family_ip.or_else(|| addresses.first().copied()))
 }
 
 /// Extract sorted hostname-based endpoint identities from EndpointSlices.
@@ -286,9 +388,16 @@ fn extract_endpoints<'a>(
             })?;
 
             let dns_name = format!("{hostname}.{service}.{namespace}.svc.{cluster_domain}");
+            // FQDN-typed slices carry names, not IPs; parsing skips them.
+            let addresses = endpoint
+                .addresses
+                .iter()
+                .filter_map(|address| address.parse::<IpAddr>().ok())
+                .collect();
             endpoints.push(DiscoveredEndpoint {
                 hostname: hostname.clone(),
                 dns_name,
+                addresses,
                 ready,
             });
         }
@@ -297,15 +406,26 @@ fn extract_endpoints<'a>(
     // Deduplicate by hostname. Kubernetes can split a service's endpoints
     // across multiple EndpointSlices, and the same pod may transiently
     // appear in more than one slice during controller reconciliation.
-    // When duplicates exist, prefer the ready copy.
+    // When duplicates exist, prefer the ready copy. Addresses are merged
+    // across copies of the same readiness: dual-stack Services list each pod
+    // once per family. An unready copy's addresses are dropped when a ready
+    // one exists, since they may belong to the replaced pod of that ordinal.
     {
         let mut seen: HashMap<String, usize> = HashMap::new();
         let mut deduped: Vec<DiscoveredEndpoint> = Vec::with_capacity(endpoints.len());
         for ep in endpoints {
             if let Some(&idx) = seen.get(&ep.hostname) {
-                // Keep the ready version if available.
-                if ep.ready && !deduped[idx].ready {
-                    deduped[idx] = ep;
+                let kept = &mut deduped[idx];
+                match (kept.ready, ep.ready) {
+                    (false, true) => *kept = ep,
+                    (true, false) => {}
+                    _ => {
+                        for address in ep.addresses {
+                            if !kept.addresses.contains(&address) {
+                                kept.addresses.push(address);
+                            }
+                        }
+                    }
                 }
             } else {
                 seen.insert(ep.hostname.clone(), deduped.len());
@@ -366,9 +486,11 @@ fn placeholder_shard(
         slots: slot_ranges,
         primary: Node {
             id,
-            host,
+            host: host.clone(),
             port,
             health: NodeHealth::Failed,
+            ip: None,
+            hostname: Some(host),
         },
         replicas: Vec::new(),
     }
@@ -653,6 +775,7 @@ fn log_topology_changes(prev: Option<&Topology>, next: &Topology) {
                 info!(
                     shard_id = id,
                     primary = %new.primary.id,
+                    primary_host = %new.primary.host,
                     primary_health = ?new.primary.health,
                     replicas = new.replicas.len(),
                     slots = %format_slot_ranges(&new.slots),
@@ -741,6 +864,24 @@ fn describe_shard_changes(old: &Shard, new: &Shard) -> String {
         .collect();
     health_flips.sort();
     parts.extend(health_flips);
+
+    // A replaced pod keeps its ID but gets a new IP, which clients are sent to.
+    for new_node in new.nodes() {
+        if let Some(old_node) = old.nodes().find(|node| node.id == new_node.id) {
+            if old_node.ip != new_node.ip && old_node.host == new_node.host {
+                parts.push(format!(
+                    "ip of {} {:?} → {:?}",
+                    new_node.id, old_node.ip, new_node.ip
+                ));
+            }
+            if old_node.host != new_node.host {
+                parts.push(format!(
+                    "endpoint of {} {} → {}",
+                    new_node.id, old_node.host, new_node.host
+                ));
+            }
+        }
+    }
 
     if old.slots != new.slots {
         parts.push(format!(

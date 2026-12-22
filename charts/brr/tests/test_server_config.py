@@ -229,5 +229,78 @@ class EnableMmapConfigTest(unittest.TestCase):
                 self.assertIn("enableMmap must be a YAML boolean", error)
 
 
+class AdvertisedEndpointConfigTest(unittest.TestCase):
+    def test_unset_leaves_the_server_defaults(self):
+        config, error = render_config({})
+        self.assertEqual(error, "")
+        kubernetes = config["topology"]["kubernetes"]
+        self.assertNotIn("preferred_endpoint_type", kubernetes)
+        self.assertNotIn("ip_family", kubernetes)
+
+    def test_valid_values_render(self):
+        for endpoint_type in ("ip", "hostname"):
+            for family in ("ipv4", "ipv6"):
+                with self.subTest(endpoint_type=endpoint_type, family=family):
+                    config, error = render_config(
+                        {
+                            "preferredEndpointType": endpoint_type,
+                            "ipFamily": family,
+                            "server": {"bind": "[::]:6379"},
+                        }
+                    )
+                    self.assertEqual(error, "")
+                    kubernetes = config["topology"]["kubernetes"]
+                    self.assertEqual(kubernetes["preferred_endpoint_type"], endpoint_type)
+                    self.assertEqual(kubernetes["ip_family"], family)
+
+    def test_invalid_values_fail(self):
+        for values, message in (
+            ({"preferredEndpointType": "dns"}, "config.preferredEndpointType must be"),
+            ({"ipFamily": "v4"}, "config.ipFamily must be"),
+        ):
+            with self.subTest(values=values):
+                config, error = render_config(values)
+                self.assertIsNone(config)
+                self.assertIn(message, error)
+
+    def test_advertising_ipv6_requires_an_ipv6_listener(self):
+        for server in (
+            {},
+            {"bind": "0.0.0.0:6379"},
+            {"bind": "[::1]:6379"},
+            {"bind": "[0:0:0:0:0:0:0:1]:6379"},
+            {"bind": "[::ffff:0.0.0.0]:6379"},
+        ):
+            with self.subTest(server=server):
+                config, error = render_config({"ipFamily": "ipv6", "server": server})
+                self.assertIsNone(config)
+                self.assertIn("config.server.bind must listen on IPv6", error)
+        # Hostname mode too: the dual-stack Services give pod names AAAA records.
+        config, error = render_config(
+            {"ipFamily": "ipv6", "preferredEndpointType": "hostname"}
+        )
+        self.assertIsNone(config)
+        self.assertIn("config.server.bind must listen on IPv6", error)
+
+    def test_ipv6_makes_the_headless_services_dual_stack(self):
+        template = "templates/service-headless.yaml"
+        for values, expected in (
+            ({}, False),
+            ({"ipFamily": "ipv4"}, False),
+            ({"ipFamily": "ipv6", "server": {"bind": "[::]:6379"}}, True),
+        ):
+            with self.subTest(values=values):
+                rendered, error = render_config(values, template=template)
+                self.assertEqual(error, "")
+                self.assertIn("  clusterIP: None\n", rendered)
+                self.assertEqual("\n  ipFamilyPolicy: PreferDualStack\n" in rendered, expected)
+
+    def test_pods_receive_their_own_ip(self):
+        rendered, error = render_config({}, template="templates/statefulset.yaml")
+        self.assertEqual(error, "")
+        self.assertIn("- name: BRR_POD_IPS", rendered)
+        self.assertIn("fieldPath: status.podIPs", rendered)
+
+
 if __name__ == "__main__":
     unittest.main()

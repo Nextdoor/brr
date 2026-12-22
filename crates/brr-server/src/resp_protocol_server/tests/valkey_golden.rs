@@ -72,7 +72,70 @@ struct Script {
     /// Also run the script after `HELLO 3`. Off for scripts that switch
     /// protocol themselves.
     resp3: bool,
+    /// How the server is set up to advertise itself while the script runs.
+    advertise: Advertise,
     commands: &'static [&'static str],
+}
+
+/// What a server advertises as its own endpoint: Valkey's
+/// `cluster-preferred-endpoint-type` and `cluster-announce-hostname`, brr's
+/// `preferred_endpoint_type` and a discovered pod's DNS name.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Advertise {
+    /// Its IP, with no hostname known.
+    Ip,
+    /// Its IP, with [`GOLDEN_HOSTNAME`] as metadata: brr on Kubernetes by
+    /// default.
+    IpWithHostname,
+    /// [`GOLDEN_HOSTNAME`], with the IP as metadata: brr on Kubernetes with
+    /// `preferred_endpoint_type = "hostname"`.
+    Hostname,
+}
+
+/// The hostname both servers announce in scripts that set one.
+const GOLDEN_HOSTNAME: &str = "brr-shard-0-0.example.test";
+
+impl Advertise {
+    fn hostname(self) -> Option<&'static str> {
+        match self {
+            Advertise::Ip => None,
+            Advertise::IpWithHostname | Advertise::Hostname => Some(GOLDEN_HOSTNAME),
+        }
+    }
+
+    /// The commands that set Valkey up this way. Both settings are always
+    /// sent, so nothing carries over from the script recorded before.
+    fn valkey_setup(self) -> [Vec<&'static str>; 2] {
+        let endpoint_type = match self {
+            Advertise::Ip | Advertise::IpWithHostname => "ip",
+            Advertise::Hostname => "hostname",
+        };
+        [
+            vec![
+                "CONFIG",
+                "SET",
+                "cluster-announce-hostname",
+                self.hostname().unwrap_or(""),
+            ],
+            vec![
+                "CONFIG",
+                "SET",
+                "cluster-preferred-endpoint-type",
+                endpoint_type,
+            ],
+        ]
+    }
+
+    /// Set brr's one-node topology up this way.
+    fn apply_to(self, node: &mut Node) {
+        node.hostname = self.hostname().map(str::to_string);
+        node.host = match self {
+            Advertise::Ip | Advertise::IpWithHostname => {
+                node.ip.expect("the golden node has an IP").to_string()
+            }
+            Advertise::Hostname => GOLDEN_HOSTNAME.to_string(),
+        };
+    }
 }
 
 /// The commands sent to both servers. Keys are `bench:<key>` from
@@ -84,6 +147,7 @@ const SCRIPTS: &[Script] = &[
     Script {
         name: "hello",
         resp3: false,
+        advertise: Advertise::Ip,
         commands: &[
             "HELLO",
             "HELLO 2",
@@ -99,6 +163,7 @@ const SCRIPTS: &[Script] = &[
     Script {
         name: "reads",
         resp3: true,
+        advertise: Advertise::Ip,
         commands: &[
             "GET bench:key1",
             "GET bench:missing",
@@ -123,6 +188,7 @@ const SCRIPTS: &[Script] = &[
     Script {
         name: "scan",
         resp3: true,
+        advertise: Advertise::Ip,
         commands: &[
             "SCAN 0",
             "SCAN 0 COUNT 100",
@@ -133,6 +199,7 @@ const SCRIPTS: &[Script] = &[
     Script {
         name: "cluster",
         resp3: true,
+        advertise: Advertise::Ip,
         commands: &[
             "CLUSTER SLOTS",
             "CLUSTER SHARDS",
@@ -141,8 +208,21 @@ const SCRIPTS: &[Script] = &[
         ],
     },
     Script {
+        name: "cluster-ip-hostname",
+        resp3: true,
+        advertise: Advertise::IpWithHostname,
+        commands: &["CLUSTER SLOTS", "CLUSTER SHARDS", "CLUSTER NODES"],
+    },
+    Script {
+        name: "cluster-hostname",
+        resp3: true,
+        advertise: Advertise::Hostname,
+        commands: &["CLUSTER SLOTS", "CLUSTER SHARDS", "CLUSTER NODES"],
+    },
+    Script {
         name: "info",
         resp3: true,
+        advertise: Advertise::Ip,
         commands: &[
             "INFO",
             "INFO server",
@@ -158,11 +238,13 @@ const SCRIPTS: &[Script] = &[
     Script {
         name: "command",
         resp3: true,
+        advertise: Advertise::Ip,
         commands: &["COMMAND DOCS get", "COMMAND DOCS nosuch"],
     },
     Script {
         name: "errors",
         resp3: true,
+        advertise: Advertise::Ip,
         commands: &[
             "FOO",
             "foo bar",
@@ -301,11 +383,14 @@ impl ServerFacts {
                     placeholder: CLIENT_ID,
                 },
             ],
-            // `[start, end, node, node...]`, each node `[ip, port, id, metadata]`.
+            // `[start, end, node, node...]`, each node
+            // `[endpoint, port, id, metadata]`; the metadata has the IP when
+            // the endpoint is the hostname.
             ["CLUSTER", "SLOTS"] => vec![
                 exact("[*][*][0]", &self.ip, IP),
                 exact("[*][*][1]", &self.port.to_string(), PORT),
                 exact("[*][*][2]", &self.node_id, NODE_ID),
+                exact("[*][*][3].ip", &self.ip, IP),
             ],
             ["CLUSTER", "SHARDS"] => vec![
                 exact("[*].nodes[*].id", &self.node_id, NODE_ID),
@@ -580,31 +665,71 @@ const DIVERGENCES: &[Divergence] = &[
         brr: "1",
         why: "brr has no config epochs; it reports its shard index + 1 as the config epoch",
     },
-    // ---- #60: CLUSTER SHARDS nodes lack the availability zone. ----
+    // ---- #60: CLUSTER SHARDS and SLOTS nodes lack the availability zone. ----
     Divergence {
         versions: "9.2*",
         command: "CLUSTER SHARDS",
         path: "[*].nodes[*]",
         kind: DiffKind::Keys,
         brr: "[\"id\", \"port\", \"ip\", \"endpoint\", \"role\", \"replication-offset\", \"health\"]",
-        why: "#60: node entries lack Valkey 9.2's availability-zone field",
+        why: "#60: node entries lack Valkey 9.2's availability zone",
     },
-    // ---- #52: CLUSTER SLOTS and NODES omit parts of Valkey's. ----
+    Divergence {
+        versions: "9.2*",
+        command: "CLUSTER SHARDS",
+        path: "[*].nodes[*]",
+        kind: DiffKind::Keys,
+        brr: "[\"id\", \"port\", \"ip\", \"endpoint\", \"hostname\", \"role\", \"replication-offset\", \"health\"]",
+        why: "#60: node entries lack Valkey 9.2's availability zone",
+    },
+    Divergence {
+        versions: "9.2*",
+        command: "CLUSTER SLOTS",
+        path: "[*][*][3]",
+        kind: DiffKind::Length,
+        brr: "0 elements: *0[]",
+        why: "#60: node entries lack Valkey 9.2's availability zone",
+    },
+    Divergence {
+        versions: "9.2*",
+        command: "CLUSTER SLOTS",
+        path: "[*][*][3]",
+        kind: DiffKind::Keys,
+        brr: "[]",
+        why: "#60: node entries lack Valkey 9.2's availability zone",
+    },
+    Divergence {
+        versions: "9.2*",
+        command: "CLUSTER SLOTS",
+        path: "[*][*][3]",
+        kind: DiffKind::Keys,
+        brr: "[\"hostname\"]",
+        why: "#60: node entries lack Valkey 9.2's availability zone",
+    },
+    Divergence {
+        versions: "9.2*",
+        command: "CLUSTER SLOTS",
+        path: "[*][*][3]",
+        kind: DiffKind::Keys,
+        brr: "[\"ip\"]",
+        why: "#60: node entries lack Valkey 9.2's availability zone",
+    },
+    // ---- Intended: no cluster bus port. ----
     Divergence {
         versions: "*",
-        command: "CLUSTER SLOTS",
-        path: "[*][*]",
-        kind: DiffKind::Length,
-        brr: "3 elements: *3[$\"<ip>\", :<port>, $\"<node-id>\"]",
-        why: "#52: node entries lack the networking-metadata map",
+        command: "CLUSTER NODES",
+        path: "line*.column1",
+        kind: DiffKind::Value,
+        brr: "<ip>:<port>@0",
+        why: "brr has no cluster bus, so it reports bus port 0, as Valkey does for a node without one",
     },
     Divergence {
         versions: "*",
         command: "CLUSTER NODES",
         path: "line*.column1",
         kind: DiffKind::Value,
-        brr: "<ip>:<port>",
-        why: "#52: the address has no @cport",
+        brr: "<ip>:<port>@0,brr-shard-0-0.example.test",
+        why: "brr has no cluster bus, so it reports bus port 0, as Valkey does for a node without one",
     },
     // ---- #53: INFO section selection. ----
     Divergence {
@@ -1273,8 +1398,21 @@ fn commands_file(dir: &Path, script: &Script, protocol: Protocol) -> PathBuf {
     dir.join(format!("{}.{}.commands", script.name, protocol.name()))
 }
 
-fn commands_text(commands: &[&str]) -> String {
-    commands.iter().map(|c| format!("{c}\n")).collect()
+fn commands_text(script: &Script, protocol: Protocol) -> String {
+    let setup = match script.advertise {
+        Advertise::Ip => String::new(),
+        // Not part of the recording, but a recording made with other
+        // settings is as stale as one of other commands.
+        advertise => advertise
+            .valkey_setup()
+            .iter()
+            .map(|argv| format!("# after {}\n", argv.join(" ")))
+            .collect(),
+    };
+    script
+        .commands(protocol)
+        .iter()
+        .fold(setup, |text, command| text + command + "\n")
 }
 
 /// The dataset loaded before each recording, one `key value` per line.
@@ -1341,7 +1479,7 @@ fn assert_recorded_inputs_current(dir: &Path) {
         for &protocol in script.protocols() {
             assert_eq!(
                 read(commands_file(dir, script, protocol)),
-                commands_text(&script.commands(protocol)),
+                commands_text(script, protocol),
                 "{} {}: recorded with other commands; re-record",
                 script.name,
                 protocol.name()
@@ -1352,10 +1490,17 @@ fn assert_recorded_inputs_current(dir: &Path) {
 
 /// brr's test state for the golden scripts: [`TEST_ENTRIES`] served by one
 /// node at [`BRR_ADDR`] owning every slot, which knows it is that node (so
-/// CLUSTER NODES marks it `myself`, as production does).
-async fn golden_state() -> (Arc<ServerState>, tempfile::TempDir) {
+/// CLUSTER NODES marks it `myself`, as production does) and advertises itself
+/// as `advertise` says.
+async fn golden_state(advertise: Advertise) -> (Arc<ServerState>, tempfile::TempDir) {
     let (mut state, tmp) = make_state_with_data().await;
-    state.topology_manager = TopologyManager::new(None, BRR_ADDR.parse().unwrap()).unwrap();
+    let manager = TopologyManager::new(None, BRR_ADDR.parse().unwrap()).unwrap();
+    let mut shards = manager.current().shards.clone();
+    advertise.apply_to(&mut shards[0].primary);
+    manager.topology_swap().store(Arc::new(
+        Topology::new(shards, crate::config::DEFAULT_NUM_SLOT_GROUPS).unwrap(),
+    ));
+    state.topology_manager = manager;
     state.local_node_id = Some(BRR_ADDR.to_string());
     state.availability_zone = Some(GOLDEN_ZONE.to_string());
     (Arc::new(state), tmp)
@@ -1980,13 +2125,13 @@ fn replies_match_recorded_valkey() {
     );
 
     let found = brr_testutil::uring::start(async move {
-        let (state, _tmp) = golden_state().await;
         let mut found = Vec::new();
         for dir in &versions {
             let version = dir.file_name().unwrap().to_string_lossy().into_owned();
             let valkey_facts = ServerFacts::read(dir);
             assert_recorded_inputs_current(dir);
             for script in SCRIPTS {
+                let (state, _tmp) = golden_state(script.advertise).await;
                 for &protocol in script.protocols() {
                     let commands = script.commands(protocol);
                     let path = golden_file(dir, script, protocol);
@@ -2296,19 +2441,20 @@ fn record_valkey_golden() {
             vec!["SET", key, value]
         }))
         .collect();
-    let load_dataset = || {
-        let replies = frame::parse_all(&request("dataset", &load)).unwrap();
-        for (command, reply) in load.iter().zip(&replies) {
+    let set_up = |phase: &str, commands: &[Vec<&str>]| {
+        let replies = frame::parse_all(&request(phase, commands)).unwrap();
+        for (command, reply) in commands.iter().zip(&replies) {
             assert_eq!(
                 reply,
                 &frame::Frame::Line(b'+', b"OK".to_vec()),
-                "dataset setup failed at {command:?}: {reply}"
+                "{phase} setup failed at {command:?}: {reply}"
             );
         }
     };
     for script in SCRIPTS {
         for &protocol in script.protocols() {
-            load_dataset();
+            set_up("dataset", &load);
+            set_up("endpoint", &script.advertise.valkey_setup());
             let data = request(
                 &format!("{} {}", script.name, protocol.name()),
                 &words(&script.commands(protocol)),
@@ -2316,7 +2462,7 @@ fn record_valkey_golden() {
             std::fs::write(golden_file(&dir, script, protocol), data).unwrap();
             std::fs::write(
                 commands_file(&dir, script, protocol),
-                commands_text(&script.commands(protocol)),
+                commands_text(script, protocol),
             )
             .unwrap();
         }

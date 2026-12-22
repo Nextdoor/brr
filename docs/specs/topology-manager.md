@@ -120,8 +120,8 @@ one block.
   topology; invalid shard identity is a startup error.
 - In both static and Kubernetes config, shard ordinal is defined by the
   explicit shard ID keys under `topology.*.shards`.
-- Node IDs are address-based and remain stable as long as the reported
-  `host:port` stays the same.
+- Node IDs are stable: the configured `host:port` in static mode, and the
+  pod's DNS name and port in Kubernetes mode, whatever endpoint is advertised.
 - In static mode, the first configured node is the primary identity and
   remaining nodes are replicas.
 - In static mode, runtime process liveness does not change topology metadata
@@ -212,23 +212,60 @@ shard_count = 2
 [topology.kubernetes]
 namespace = "brr"
 default_port = 6379
-# Optional: cluster DNS suffix for the FQDNs published in CLUSTER SLOTS /
+# Optional: cluster DNS suffix for the pod FQDNs reported in CLUSTER SLOTS /
 # SHARDS / NODES. Defaults to "cluster.local"; override when the cluster's
 # kubelet is configured with a non-default clusterDomain.
 # cluster_domain = "cluster.local"
+# Optional: what to advertise as each node's endpoint, "ip" (default) or
+# "hostname". Mirrors Valkey's cluster-preferred-endpoint-type.
+# preferred_endpoint_type = "ip"
+# Optional: address family advertised in ip mode, "ipv4" (default) or "ipv6".
+# ip_family = "ipv4"
 
 [topology.kubernetes.shards]
 0 = { service = "brr-shard0" }
 1 = { service = "brr-shard1", port = 7380 }
 ```
 
-Discovered hostnames are advertised as fully qualified DNS names of the form
+Each discovered pod has a fully qualified DNS name of the form
 `<pod>.<service>.<namespace>.svc.<cluster_domain>` (e.g.
-`brr-shard0-0.brr-shard0.brr.svc.cluster.local`). The trailing
-`<cluster_domain>` is required for layers above the resolver that do literal
-hostname matching — Istio sidecar `egress.hosts`, TLS SAN matching, and
-cross-cluster federation — even though the in-cluster RESP clients
-would also resolve the short form via `/etc/resolv.conf`'s search list.
+`brr-shard0-0.brr-shard0.brr.svc.cluster.local`) and an IP address taken from
+its EndpointSlice entry. The node ID is always `<dns name>:<port>`: pod IPs
+change when a pod is rescheduled, and the ID must stay stable for self lookup
+and for clients that key on it.
+
+What brr advertises as the node's endpoint — in `MOVED` redirects and the
+endpoint fields of `CLUSTER SLOTS` and `CLUSTER SHARDS` — follows
+`preferred_endpoint_type`, matching Valkey 7+:
+
+- `ip` (default) advertises the pod's address of `ip_family` (IPv4 by
+  default), the Valkey default. Clients connect without a DNS lookup, so
+  reconnects after a failover do not depend on cluster DNS, and clients
+  outside the cluster's DNS domain can still route. The DNS name is reported
+  as `hostname` metadata. A client that prefers that metadata over the
+  endpoint, as Lettuce does when it reads `CLUSTER SHARDS` or `CLUSTER NODES`,
+  still resolves the DNS name. A pod with no address of the configured family
+  is advertised by its DNS name instead, and a warning is logged once per
+  process; an address of the other family is still reported as its `ip`.
+- `hostname` advertises the DNS name and reports the IP as `ip` metadata. The
+  trailing `<cluster_domain>` is required for layers above the resolver that do
+  literal hostname matching — Istio sidecar `egress.hosts`, TLS SAN matching,
+  and cross-cluster federation — so such deployments must opt in to this mode;
+  a bare IP will not match there.
+
+Dual-stack Services publish one EndpointSlice per address family; a pod's
+addresses are merged across them before the family is chosen. When a pod is
+listed both ready and unready, only the ready entries' addresses count: the
+unready one can be the replaced pod of the same StatefulSet ordinal.
+
+The self pin (see Behavior) advertises the pod IP of the configured family from
+the `BRR_POD_IPS` environment variable, a comma-separated list the chart sets
+from the downward API (`status.podIPs`). That address takes precedence over the
+bootstrap placeholder and over EndpointSlice entries for the local pod, which
+can still name the previous pod of its ordinal. When the variable is set but
+has no address of the family, the local pod is advertised by DNS name. When it
+is unset, the local pod is advertised by DNS name until the watcher discovers
+its address, and then keeps the address it was last discovered with.
 
 Behavior:
 - `topology.type` selects the mode, and `topology.shard_count` must match the
@@ -298,7 +335,7 @@ Behavior:
 | A previously discovered shard has zero ready endpoints but still has discovered pods | The shard keeps its node identities with failed health, the lowest ordinal remains primary, and shard routing is unavailable |
 | A previously discovered shard disappears from discovery entirely | The last known nodes remain in topology with failed health and no synthetic replacement address |
 | A rolling update temporarily reduces the replica set | Topology reflects the new discovered membership set and recovers automatically when pods return |
-| Kubernetes EndpointSlices contain duplicate entries for the same pod | Endpoints are deduplicated by hostname; when a pod appears in multiple slices with conflicting readiness, the ready copy is preferred |
+| Kubernetes EndpointSlices contain duplicate entries for the same pod | Endpoints are deduplicated by hostname; when a pod appears in multiple slices with conflicting readiness, the ready copy, with its addresses, is preferred |
 | A Kubernetes shard has more than 9 replicas | Endpoints are sorted by numeric StatefulSet ordinal, not lexicographically, so pod-10 sorts after pod-9 |
 | Two configured Kubernetes shards reference the same headless Service | Startup fails with a descriptive configuration error identifying the conflicting shards |
 

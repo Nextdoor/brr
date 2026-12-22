@@ -5,8 +5,9 @@
 //! (default 1) for its whole run, so tests on different clusters run in
 //! parallel while tests sharing a cluster serialize.
 
+use std::collections::HashMap;
 use std::fs::File;
-use std::net::{SocketAddr, TcpStream};
+use std::net::{IpAddr, SocketAddr, TcpStream};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 use std::time::{Duration, Instant};
@@ -21,6 +22,8 @@ use crate::s3::{MINIO_DIGEST, MINIO_IMAGE};
 use crate::Backend;
 
 const LABEL_INSTANCE: &str = "app.kubernetes.io/instance=brr";
+/// The port every BRR pod serves RESP on, and advertises.
+pub(crate) const POD_RESP_PORT: &str = "6379";
 const HELM_RELEASE: &str = "brr";
 /// Bucket baked into the umbrella chart's `manifestPath`.
 pub const BUCKET: &str = "test-bucket";
@@ -407,7 +410,9 @@ pub(crate) fn start_cluster(
         Some(env.clone()),
     );
     // Advertised addresses, so MOVED and CLUSTER SLOTS resolve to NodePorts.
-    // The topology watcher builds "{pod}.{service}.{namespace}.svc.{domain}".
+    // brr advertises pod IPs by default, which `Cluster::shard_for_address`
+    // resolves through `pod_shards`; the DNS names below cover the
+    // `hostname` endpoint type ("{pod}.{service}.{namespace}.svc.{domain}").
     for (i, spec) in topology.shards.iter().enumerate() {
         cluster.alias(format!("brr-shard-{i}:6379"), i);
         for ordinal in 0..=spec.num_replicas {
@@ -418,6 +423,41 @@ pub(crate) fn start_cluster(
         }
     }
     Ok(cluster)
+}
+
+/// Every BRR pod's IP and shard index, the latter from its `brr.dev/shard`
+/// label. `None` if the pods could not be listed, with the reason printed.
+/// Runs kubectl, so it blocks, for at most about 11 s.
+pub(crate) fn pod_shards(env: &K8sEnv) -> Option<HashMap<IpAddr, usize>> {
+    let out = kubectl(
+        &env.context,
+        &[
+            "get",
+            "pods",
+            "-l",
+            LABEL_INSTANCE,
+            "-o",
+            r#"jsonpath={range .items[*]}{.status.podIP} {.metadata.labels.brr\.dev/shard}{'\n'}{end}"#,
+            "--request-timeout=5s",
+        ],
+        1,
+    );
+    if !out.status.success() {
+        eprintln!(
+            "[k8s] could not list pods: {}",
+            String::from_utf8_lossy(&out.stderr).trim()
+        );
+        return None;
+    }
+    let pods = String::from_utf8_lossy(&out.stdout)
+        .lines()
+        .filter_map(|line| {
+            // A pod that is not scheduled yet has no IP.
+            let (ip, shard) = line.split_once(' ')?;
+            Some((ip.parse().ok()?, shard.trim().parse().ok()?))
+        })
+        .collect();
+    Some(pods)
 }
 
 fn brr_pod_lines(env: &K8sEnv) -> usize {

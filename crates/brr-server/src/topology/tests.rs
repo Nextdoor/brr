@@ -214,6 +214,8 @@ fn test_kubernetes_mode_uses_default_topology_until_watcher_starts() {
             namespace: "brr".to_string(),
             port: 6379,
             cluster_domain: "cluster.local".to_string(),
+            preferred_endpoint_type: PreferredEndpointType::default(),
+            ip_family: IpFamily::default(),
             shards: vec![KubernetesShardConfig {
                 service: "brr-shard0".to_string(),
                 port: None,
@@ -318,12 +320,16 @@ fn test_self_node_matches_k8s_hostname() {
                 host: "brr-shard0-0.brr-shard0.brr.svc.cluster.local".to_string(),
                 port: 6379,
                 health: NodeHealth::Online,
+                ip: None,
+                hostname: None,
             },
             replicas: vec![Node {
                 id: "brr-shard0-1.brr-shard0.brr.svc.cluster.local:6379".to_string(),
                 host: "brr-shard0-1.brr-shard0.brr.svc.cluster.local".to_string(),
                 port: 6379,
                 health: NodeHealth::Online,
+                ip: None,
+                hostname: None,
             }],
         }],
         1,
@@ -351,6 +357,8 @@ fn test_self_node_matches_bind_address_fallback() {
                 host: "127.0.0.1".to_string(),
                 port: 6379,
                 health: NodeHealth::Online,
+                ip: None,
+                hostname: None,
             },
             replicas: vec![],
         }],
@@ -374,6 +382,8 @@ fn test_self_node_returns_none_when_unresolved() {
                 host: "node-a".to_string(),
                 port: 6379,
                 health: NodeHealth::Online,
+                ip: None,
+                hostname: None,
             },
             replicas: vec![],
         }],
@@ -398,6 +408,8 @@ fn test_self_node_short_hostname_remains_shard_scoped() {
                     host: "shared.ns-a".to_string(),
                     port: 6379,
                     health: NodeHealth::Online,
+                    ip: None,
+                    hostname: None,
                 },
                 replicas: vec![],
             },
@@ -409,6 +421,8 @@ fn test_self_node_short_hostname_remains_shard_scoped() {
                     host: "shared.ns-b".to_string(),
                     port: 6379,
                     health: NodeHealth::Online,
+                    ip: None,
+                    hostname: None,
                 },
                 replicas: vec![],
             },
@@ -438,6 +452,8 @@ fn test_self_node_does_not_fallback_to_bind_when_hostname_present() {
                 host: "127.0.0.1".to_string(),
                 port: 6379,
                 health: NodeHealth::Online,
+                ip: None,
+                hostname: None,
             },
             replicas: vec![],
         }],
@@ -465,12 +481,16 @@ fn test_self_node_rejects_ambiguous_short_hostname_within_shard() {
                 host: "shared.ns-a".to_string(),
                 port: 6379,
                 health: NodeHealth::Online,
+                ip: None,
+                hostname: None,
             },
             replicas: vec![Node {
                 id: "shared.ns-b:6379".to_string(),
                 host: "shared.ns-b".to_string(),
                 port: 6379,
                 health: NodeHealth::Online,
+                ip: None,
+                hostname: None,
             }],
         }],
         1,
@@ -484,4 +504,43 @@ fn test_self_node_rejects_ambiguous_short_hostname_within_shard() {
         "0.0.0.0:6379".parse().unwrap(),
     )
     .is_none());
+}
+
+/// With pod IPs advertised, a node's `host` says nothing about its name, so
+/// self lookup must match the pod's hostname against the DNS-based node ID.
+#[test]
+fn spec_self_node_matches_the_hostname_of_a_node_advertised_by_ip() {
+    let node = |ordinal: u8| Node {
+        id: format!("brr-shard0-{ordinal}.brr-shard0.brr.svc.cluster.local:6379"),
+        host: format!("10.0.0.{ordinal}"),
+        port: 6379,
+        health: NodeHealth::Online,
+        ip: Some(format!("10.0.0.{ordinal}").parse().unwrap()),
+        hostname: None,
+    };
+    let topology = Topology::new(
+        vec![Shard {
+            id: 0,
+            slots: vec![(0, 16383)],
+            primary: node(0),
+            replicas: vec![node(1)],
+        }],
+        crate::config::DEFAULT_NUM_SLOT_GROUPS,
+    )
+    .unwrap();
+    let found = |hostname: &str| {
+        TopologyManager::self_node(
+            &topology,
+            0,
+            Some(hostname),
+            "0.0.0.0:6379".parse().unwrap(),
+        )
+        .map(|node| node.host.as_str())
+    };
+    assert_eq!(found("brr-shard0-1"), Some("10.0.0.1"));
+    assert_eq!(
+        found("brr-shard0-1.brr-shard0.brr.svc.cluster.local"),
+        Some("10.0.0.1")
+    );
+    assert_eq!(found("brr-shard0-2"), None);
 }

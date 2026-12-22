@@ -121,7 +121,7 @@ fn test_resp_case_insensitivity() {
 #[test]
 fn test_resp_cluster_slots_response_structure() {
     // CLUSTER SLOTS returns nested arrays
-    // Format: [[start, end, [host, port, id], [host, port, id], ...], ...]
+    // Format: [[start, end, [host, port, id, metadata], ...], ...]
     let slot_info = RespValue::array(vec![RespValue::array(vec![
         RespValue::Integer(0),
         RespValue::Integer(5460),
@@ -129,6 +129,7 @@ fn test_resp_cluster_slots_response_structure() {
             RespValue::bulk(b"127.0.0.1".to_vec()),
             RespValue::Integer(7000),
             RespValue::bulk(b"node-0".to_vec()),
+            RespValue::Map(vec![]),
         ]),
     ])]);
 

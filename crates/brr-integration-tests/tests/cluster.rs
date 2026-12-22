@@ -1,6 +1,7 @@
 //! Cluster protocol: CLUSTER SLOTS, NODES, KEYSLOT, and MOVED redirects.
 
 use std::collections::BTreeSet;
+use std::net::IpAddr;
 
 use brr_integration_tests::cluster::{covered_slots, is_moved};
 use brr_integration_tests::{secs, Backend, GenOpts, TestEnv, TopologySpec, TOTAL_SLOTS};
@@ -14,12 +15,10 @@ fn opts() -> GenOpts {
     }
 }
 
-/// Address each shard's primary advertises in k8s (pod FQDN).
-fn k8s_pod_addr(shard_id: usize) -> (String, u16) {
-    (
-        format!("brr-shard-{shard_id}-0.brr-shard-{shard_id}.default.svc.cluster.local"),
-        6379,
-    )
+/// DNS name of each shard's primary pod in k8s. brr advertises the pod IP
+/// and reports this name as `hostname` metadata.
+fn k8s_pod_dns(shard_id: usize) -> String {
+    format!("brr-shard-{shard_id}-0.brr-shard-{shard_id}.default.svc.cluster.local")
 }
 
 /// Valkey cluster key slot (CRC16/XMODEM of the hash tag, mod 16384),
@@ -57,15 +56,31 @@ async fn cluster_slots() -> anyhow::Result<()> {
     assert_eq!(covered_slots(&slots).len(), TOTAL_SLOTS);
 
     let reported: BTreeSet<(String, u16)> = slots.iter().map(|r| r.primary.clone()).collect();
-    let expected: BTreeSet<(String, u16)> = match env.backend {
-        Backend::K8s => (0..SHARDS).map(k8s_pod_addr).collect(),
-        Backend::Bare => cluster
-            .shards
-            .iter()
-            .map(|s| (s.host.clone(), s.port))
-            .collect(),
-    };
-    assert_eq!(reported, expected);
+    match env.backend {
+        // Each primary is advertised by pod IP; together they cover every
+        // shard.
+        Backend::K8s => {
+            let mut shard_ids = BTreeSet::new();
+            for (host, port) in &reported {
+                assert!(host.parse::<IpAddr>().is_ok(), "not an IP: {host}");
+                assert_eq!(*port, 6379);
+                let shard = cluster
+                    .shard_for_address(&format!("{host}:{port}"))
+                    .await
+                    .unwrap_or_else(|| panic!("{host} is not a brr pod IP"));
+                shard_ids.insert(shard.shard_id);
+            }
+            assert_eq!(shard_ids, (0..SHARDS).collect(), "{reported:?}");
+        }
+        Backend::Bare => {
+            let expected: BTreeSet<(String, u16)> = cluster
+                .shards
+                .iter()
+                .map(|s| (s.host.clone(), s.port))
+                .collect();
+            assert_eq!(reported, expected);
+        }
+    }
     Ok(())
 }
 
@@ -93,14 +108,39 @@ async fn cluster_nodes_marks_myself() -> anyhow::Result<()> {
         let id = shard.shard_id;
         assert_eq!(myself.len(), 1, "shard {id}: {text}");
         assert_eq!(myself[0][2], "myself,master", "shard {id}: {text}");
-        let expected = match env.backend {
-            Backend::K8s => {
-                let (host, port) = k8s_pod_addr(id);
-                format!("{host}:{port}")
-            }
-            Backend::Bare => format!("{}:{}", shard.host, shard.port),
+        // Valkey's address field: `ip:port@cport[,hostname]`. brr has no
+        // cluster bus, so cport is 0.
+        let (ip_port, bus_and_hostname) = myself[0][1]
+            .split_once('@')
+            .unwrap_or_else(|| panic!("shard {id}: no @cport in {text}"));
+        let (cport, hostname) = match bus_and_hostname.split_once(',') {
+            Some((cport, hostname)) => (cport, Some(hostname)),
+            None => (bus_and_hostname, None),
         };
-        assert_eq!(myself[0][1], expected, "shard {id}: {text}");
+        assert_eq!(cport, "0", "shard {id}: {text}");
+        match env.backend {
+            Backend::K8s => {
+                let (ip, port) = ip_port.rsplit_once(':').unwrap();
+                assert!(ip.parse::<IpAddr>().is_ok(), "shard {id}: {text}");
+                assert_eq!(port, "6379", "shard {id}: {text}");
+                // Its own pod's IP, not a peer's: each shard runs one pod.
+                let owner = cluster.shard_for_address(ip_port).await;
+                assert_eq!(owner.map(|s| s.shard_id), Some(id), "{text}");
+                assert_eq!(
+                    hostname,
+                    Some(k8s_pod_dns(id).as_str()),
+                    "shard {id}: {text}"
+                );
+            }
+            Backend::Bare => {
+                assert_eq!(
+                    ip_port,
+                    format!("{}:{}", shard.host, shard.port),
+                    "shard {id}: {text}"
+                );
+                assert_eq!(hostname, None, "shard {id}: {text}");
+            }
+        }
     }
     Ok(())
 }

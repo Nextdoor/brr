@@ -1,6 +1,7 @@
 //! Cluster topology types: Node, Shard, SlotMap, Topology.
 
 use std::fmt;
+use std::net::IpAddr;
 use std::sync::Arc;
 
 use anyhow::{anyhow, bail, Result};
@@ -26,19 +27,53 @@ pub enum NodeHealth {
 pub struct Node {
     /// Unique node ID.
     pub id: String,
-    /// Host address.
+    /// Advertised endpoint: the address clients connect to, as written into
+    /// `MOVED` redirects and the endpoint fields of `CLUSTER SLOTS` and
+    /// `CLUSTER SHARDS`. An IP address or a DNS name, depending on the
+    /// topology's preferred endpoint type.
     pub host: String,
     /// Port number.
     pub port: u16,
     /// Current node health.
     #[serde(default)]
     pub health: NodeHealth,
+    /// The node's IP address, when known. Reported as `ip` in the CLUSTER
+    /// replies whichever endpoint type is advertised, as Valkey does.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ip: Option<IpAddr>,
+    /// The node's DNS name, when known. Reported as `hostname` metadata in
+    /// the CLUSTER replies, as Valkey does.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hostname: Option<String>,
 }
 
 impl Node {
     /// Returns the address as "host:port".
     pub fn address(&self) -> String {
         format!("{}:{}", self.host, self.port)
+    }
+
+    /// IP to report in the `ip` fields of CLUSTER replies: the known IP, or
+    /// the advertised endpoint when no IP is known (Valkey always has one).
+    pub fn reported_ip(&self) -> String {
+        self.ip
+            .map_or_else(|| self.host.clone(), |ip| ip.to_string())
+    }
+
+    /// Networking metadata Valkey reports beside the preferred endpoint:
+    /// whichever of the IP and the hostname is not the advertised `host`.
+    pub fn endpoint_metadata(&self) -> impl Iterator<Item = (&'static str, String)> + '_ {
+        let ip = self
+            .ip
+            .map(|ip| ip.to_string())
+            .filter(|ip| *ip != self.host)
+            .map(|ip| ("ip", ip));
+        let hostname = self
+            .hostname
+            .as_ref()
+            .filter(|hostname| **hostname != self.host)
+            .map(|hostname| ("hostname", hostname.clone()));
+        ip.into_iter().chain(hostname)
     }
 
     /// Returns true when the node can currently serve traffic.
@@ -427,6 +462,8 @@ impl Default for Topology {
                     host: "unknown".to_string(),
                     port: 0,
                     health: NodeHealth::Failed,
+                    ip: None,
+                    hostname: None,
                 },
                 replicas: vec![],
             }],

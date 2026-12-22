@@ -15,11 +15,21 @@ fn label(bytes: &'static [u8]) -> RespValue {
     RespValue::bulk(Bytes::from_static(bytes))
 }
 
+/// One node entry of a `CLUSTER SLOTS` slot range, in Valkey's shape:
+/// `[endpoint, port, id, metadata]`. The metadata is always present, possibly
+/// empty, and carries whichever of `ip` and `hostname` is not the advertised
+/// endpoint. It is a map, as Valkey sends it (a flat array on RESP2).
 fn cluster_node_array(node: AdvertisedNode<'_>) -> RespValue {
+    let metadata = node
+        .node
+        .endpoint_metadata()
+        .map(|(key, value)| (label(key.as_bytes()), RespValue::bulk(value.into_bytes())))
+        .collect();
     RespValue::array(vec![
         RespValue::bulk(node.node.host.as_bytes().to_vec()),
         RespValue::Integer(i64::from(node.node.port)),
         RespValue::bulk(node.node.id.as_bytes().to_vec()),
+        RespValue::Map(metadata),
     ])
 }
 
@@ -51,15 +61,15 @@ fn cluster_nodes_link_state(node: AdvertisedNode<'_>) -> &'static str {
 
 /// One CLUSTER SHARDS node entry: a map, as Valkey's
 /// `addNodeDetailsToShardReply` builds it (a flat array on RESP2), with its
-/// keys in Valkey's order: `id`, `port`, `ip`, `endpoint`, `role`,
-/// `replication-offset`, `health`.
+/// keys in Valkey's order: `id`, `port`, `ip`, `endpoint`, `hostname` (only
+/// when known), `role`, `replication-offset`, `health`.
 fn cluster_shards_node_map(node: AdvertisedNode<'_>) -> RespValue {
     let health: &'static [u8] = if node.state == AdvertisedNodeState::Online {
         b"online"
     } else {
         b"fail"
     };
-    RespValue::Map(vec![
+    let mut fields = vec![
         (
             label(b"id"),
             RespValue::bulk(node.node.id.as_bytes().to_vec()),
@@ -70,19 +80,28 @@ fn cluster_shards_node_map(node: AdvertisedNode<'_>) -> RespValue {
         ),
         (
             label(b"ip"),
-            RespValue::bulk(node.node.host.as_bytes().to_vec()),
+            RespValue::bulk(node.node.reported_ip().into_bytes()),
         ),
         (
             label(b"endpoint"),
             RespValue::bulk(node.node.host.as_bytes().to_vec()),
         ),
+    ];
+    if let Some(hostname) = &node.node.hostname {
+        fields.push((
+            label(b"hostname"),
+            RespValue::bulk(hostname.as_bytes().to_vec()),
+        ));
+    }
+    fields.extend([
         (
             label(b"role"),
             label(node.role.cluster_shards_role().as_bytes()),
         ),
         (label(b"replication-offset"), RespValue::Integer(0)),
         (label(b"health"), label(health)),
-    ])
+    ]);
+    RespValue::Map(fields)
 }
 
 pub(super) fn execute_cluster_slots(view: &AdvertisedClusterView<'_>) -> RespValue {
@@ -152,9 +171,25 @@ fn push_node_line(
 ) {
     out.push_str(&node.node.id);
     out.push(' ');
-    out.push_str(&node.node.host);
+    // Valkey's address field: `ip:port@cport[,hostname]`. It always carries
+    // the IP, whatever endpoint type is advertised. brr runs no cluster bus,
+    // so the bus port is reported as 0; clients only parse past the `@` to
+    // find the hostname.
+    match node.node.ip {
+        Some(ip) => {
+            use std::fmt::Write as _;
+            // Writing to a String cannot fail.
+            write!(out, "{ip}").expect("formatting into a String");
+        }
+        None => out.push_str(&node.node.host),
+    }
     out.push(':');
     out.push_str(num.format(node.node.port));
+    out.push_str("@0");
+    if let Some(hostname) = &node.node.hostname {
+        out.push(',');
+        out.push_str(hostname);
+    }
     out.push(' ');
     out.push_str(cluster_nodes_flags(node, myself));
     out.push(' ');

@@ -7,7 +7,7 @@ $10
 172.17.0.2
 :6379
 $40
-f1addfa5b75cd736b567986aa44ae7af7ddf0db5
+a582707b3bc9cb86fd72a8ce6bb388e4c2b3f187
 *2
 $17
 availability-zone
@@ -27,7 +27,7 @@ nodes
 $2
 id
 $40
-f1addfa5b75cd736b567986aa44ae7af7ddf0db5
+a582707b3bc9cb86fd72a8ce6bb388e4c2b3f187
 $4
 port
 :6379
@@ -57,9 +57,9 @@ golden-az
 $2
 id
 $40
-71120d682a8f995b8e0421a24ff6c233c897a071
+e8e069af14838b7eafab6980f02fd209c55b5479
 $103
-f1addfa5b75cd736b567986aa44ae7af7ddf0db5 172.17.0.2:6379@16379 myself,master - 0 0 0 connected 0-16383
+a582707b3bc9cb86fd72a8ce6bb388e4c2b3f187 172.17.0.2:6379@16379 myself,master - 0 0 0 connected 0-16383
 
 $940
 cluster_state:ok
@@ -76,7 +76,7 @@ cluster_size:1
 cluster_current_epoch:0
 cluster_my_epoch:0
 cluster_config_save_status:ok
-cluster_config_last_save_time:1797833723
+cluster_config_last_save_time:1797957263
 cluster_stats_messages_sent:0
 cluster_stats_messages_received:0
 cluster_stats_bytes_sent:0

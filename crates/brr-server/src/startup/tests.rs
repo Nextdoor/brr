@@ -426,3 +426,114 @@ fn apply_zerocopy_env_leaves_field_when_var_unset_or_unrecognized() {
 
     std::env::remove_var("BRR_ZEROCOPY");
 }
+
+fn self_pin_config(
+    preferred: crate::topology::PreferredEndpointType,
+) -> crate::topology::KubernetesTopologyConfig {
+    crate::topology::KubernetesTopologyConfig::from_parts(
+        1,
+        crate::config::DEFAULT_NUM_SLOT_GROUPS,
+        crate::topology::KubernetesConfig {
+            namespace: "brr".to_string(),
+            port: 6379,
+            cluster_domain: "cluster.local".to_string(),
+            preferred_endpoint_type: preferred,
+            ip_family: crate::topology::IpFamily::Ipv4,
+            shards: vec![crate::topology::KubernetesShardConfig {
+                service: "brr-shard-0".to_string(),
+                port: None,
+            }],
+        },
+    )
+}
+
+fn pod_identity() -> SelfIdentity {
+    SelfIdentity {
+        hostname: Some("brr-shard-0-1".to_string()),
+        source: crate::self_identity::IdentitySource::EnvVar,
+    }
+}
+
+const POD_DNS: &str = "brr-shard-0-1.brr-shard-0.brr.svc.cluster.local";
+
+#[test]
+fn spec_self_pin_advertises_the_pod_ip_in_ip_mode() {
+    let pin = build_k8s_self_pin(
+        &self_pin_config(crate::topology::PreferredEndpointType::Ip),
+        0,
+        &pod_identity(),
+        &["fd00::7".parse().unwrap(), "10.0.0.7".parse().unwrap()],
+    )
+    .unwrap();
+    assert_eq!(pin.node.id, format!("{POD_DNS}:6379"));
+    assert_eq!(pin.node.host, "10.0.0.7");
+    assert_eq!(pin.node.ip, Some("10.0.0.7".parse().unwrap()));
+    assert_eq!(pin.node.hostname.as_deref(), Some(POD_DNS));
+}
+
+#[test]
+fn spec_self_pin_uses_the_dns_name_without_a_usable_pod_ip() {
+    // No pod IP, an IP of the wrong family, and hostname mode all advertise
+    // the DNS name; the ID stays DNS-based throughout, and an IP that is
+    // known is still recorded.
+    let v4: IpAddr = "10.0.0.7".parse().unwrap();
+    let v6: IpAddr = "fd00::7".parse().unwrap();
+    for (preferred, pod_ips, ip) in [
+        (crate::topology::PreferredEndpointType::Ip, vec![], None),
+        (
+            crate::topology::PreferredEndpointType::Ip,
+            vec![v6],
+            Some(v6),
+        ),
+        (
+            crate::topology::PreferredEndpointType::Hostname,
+            vec![v6, v4],
+            Some(v4),
+        ),
+    ] {
+        let pin =
+            build_k8s_self_pin(&self_pin_config(preferred), 0, &pod_identity(), &pod_ips).unwrap();
+        assert_eq!(pin.node.host, POD_DNS, "{preferred:?} {pod_ips:?}");
+        assert_eq!(pin.node.ip, ip, "{preferred:?} {pod_ips:?}");
+        assert_eq!(pin.node.id, format!("{POD_DNS}:6379"));
+    }
+}
+
+#[test]
+fn spec_pod_ips_parse_from_the_downward_api_list() {
+    assert_eq!(
+        parse_pod_ips("10.0.0.7,fd00::7"),
+        [
+            "10.0.0.7".parse::<IpAddr>().unwrap(),
+            "fd00::7".parse().unwrap()
+        ]
+    );
+    assert_eq!(
+        parse_pod_ips(" 10.0.0.7 , not-an-ip,"),
+        ["10.0.0.7".parse::<IpAddr>().unwrap()]
+    );
+    assert!(parse_pod_ips("").is_empty());
+}
+
+/// The chart sets `BRR_POD_IPS`; the name is spelled out here because the two
+/// must agree.
+#[test]
+fn spec_self_pin_reads_the_pod_ips_from_the_environment() {
+    let _guard = env_guard();
+    let pin_ip = || {
+        k8s_self_pin_from_env(
+            &self_pin_config(crate::topology::PreferredEndpointType::Ip),
+            0,
+            &pod_identity(),
+        )
+        .unwrap()
+        .node
+        .ip
+    };
+    std::env::set_var("BRR_POD_IPS", "10.0.0.7,fd00::7");
+    let set = pin_ip();
+    std::env::remove_var("BRR_POD_IPS");
+    let unset = pin_ip();
+    assert_eq!(set, Some("10.0.0.7".parse().unwrap()));
+    assert_eq!(unset, None);
+}

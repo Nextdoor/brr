@@ -31,7 +31,7 @@ Brr supports Valkey hash tags for co-locating related keys on the same shard. If
 | `SCAN cursor [MATCH pattern] [COUNT count]` | Local key iteration | Cursor and array of full keys | Node-local; COUNT is a hint |
 | `PING [message]` | Health check | "PONG" or echo of message | Connection test |
 | `ECHO message` | Echo back | Bulk string | Testing |
-| `CLUSTER SLOTS` | Slot mapping | Nested array | Client routing |
+| `CLUSTER SLOTS` | Slot mapping | Nested array; each node ends with a metadata map (flat array on RESP2) | Client routing |
 | `CLUSTER SHARDS` | Shard membership | Array of shard maps (flat arrays on RESP2) | Roles, health (`online` or `fail`), and slot ranges |
 | `CLUSTER NODES` | Cluster state | Verbatim string on RESP3, bulk string on RESP2 (space-separated lines) | Admin/debugging |
 | `CLUSTER INFO` | Cluster stats | Verbatim string on RESP3, bulk string on RESP2 | Health monitoring |

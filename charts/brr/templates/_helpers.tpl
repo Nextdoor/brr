@@ -271,6 +271,21 @@ num_slot_groups = {{ $root.Values.config.numSlotGroups | int }}
 namespace = {{ $root.Release.Namespace | quote }}
 default_port = 6379
 cluster_domain = {{ default "cluster.local" $root.Values.config.clusterDomain | quote }}
+{{- with $root.Values.config.preferredEndpointType }}
+{{- if not (has . (list "ip" "hostname")) }}
+{{- fail (printf "config.preferredEndpointType must be \"ip\" or \"hostname\", got %v" .) }}
+{{- end }}
+preferred_endpoint_type = {{ . | quote }}
+{{- end }}
+{{- with $root.Values.config.ipFamily }}
+{{- if not (has . (list "ipv4" "ipv6")) }}
+{{- fail (printf "config.ipFamily must be \"ipv4\" or \"ipv6\", got %v" .) }}
+{{- end }}
+{{- if and (eq . "ipv6") (not (hasPrefix "[::]:" ($server.bind | default ""))) }}
+{{- fail "config.ipFamily ipv6 sends clients to pod IPv6 addresses, so config.server.bind must listen on IPv6: set it to \"[::]:6379\"" }}
+{{- end }}
+ip_family = {{ . | quote }}
+{{- end }}
 
 [topology.kubernetes.shards]
 {{- range $j, $_ := until $shardCount }}

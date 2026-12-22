@@ -12,6 +12,11 @@ metadata:
 spec:
   type: ClusterIP
   clusterIP: None
+  {{- if eq ($.Values.config.ipFamily | default "ipv4") "ipv6" }}
+  {{- /* Without this, an IPv4-primary cluster publishes only IPv4 endpoints,
+         and brr never learns its peers' IPv6 addresses. */}}
+  ipFamilyPolicy: PreferDualStack
+  {{- end }}
   selector:
     {{- include "brr.shardSelectorLabels" (dict "root" $ "shardIndex" $i) | nindent 4 }}
   ports:

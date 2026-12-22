@@ -474,7 +474,7 @@ async fn k8s_primary_kill_failover() -> anyhow::Result<()> {
     cluster.wait_for_key(&td.keys[0].key, secs(60)).await?;
 
     let before = cluster.shard(0).cluster_slots().await?;
-    let (primary_before, replicas_before) = cluster.endpoints_for_shard(&before, 1)?;
+    let (primary_before, replicas_before) = cluster.endpoints_for_shard(&before, 1).await?;
 
     // Keep the recreated pod Not Ready, then kill the primary (ordinal 0).
     cluster.shard(1).disable_readiness()?;
@@ -485,7 +485,7 @@ async fn k8s_primary_kill_failover() -> anyhow::Result<()> {
         // Connections through the NodePort can drop and shard 1 can vanish
         // from CLUSTER SLOTS mid-failover; both just mean "not yet".
         if let Ok(ranges) = cluster.shard(0).cluster_slots().await {
-            if let Ok((primary, _)) = cluster.endpoints_for_shard(&ranges, 1) {
+            if let Ok((primary, _)) = cluster.endpoints_for_shard(&ranges, 1).await {
                 if primary != primary_before {
                     break primary;
                 }
@@ -535,7 +535,7 @@ async fn k8s_replica_kill() -> anyhow::Result<()> {
     cluster.wait_for_key(&td.keys[0].key, secs(60)).await?;
 
     let before = cluster.shard(0).cluster_slots().await?;
-    let (primary_before, replicas_before) = cluster.endpoints_for_shard(&before, 1)?;
+    let (primary_before, replicas_before) = cluster.endpoints_for_shard(&before, 1).await?;
     assert_eq!(replicas_before.len(), 2);
 
     cluster.shard(1).disable_readiness()?;
@@ -545,7 +545,7 @@ async fn k8s_replica_kill() -> anyhow::Result<()> {
     let primary_after = loop {
         // Transient NodePort errors just mean "not yet".
         if let Ok(ranges) = cluster.shard(0).cluster_slots().await {
-            if let Ok((primary, replicas)) = cluster.endpoints_for_shard(&ranges, 1) {
+            if let Ok((primary, replicas)) = cluster.endpoints_for_shard(&ranges, 1).await {
                 if replicas.len() < replicas_before.len() {
                     break primary;
                 }

@@ -1,0 +1,5 @@
+# after CONFIG SET cluster-announce-hostname brr-shard-0-0.example.test
+# after CONFIG SET cluster-preferred-endpoint-type ip
+CLUSTER SLOTS
+CLUSTER SHARDS
+CLUSTER NODES
