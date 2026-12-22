@@ -17,6 +17,7 @@ pub mod cluster;
 pub mod config;
 pub mod data;
 mod k8s;
+mod ports;
 pub mod s3;
 
 use std::path::{Path, PathBuf};
