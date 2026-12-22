@@ -29,6 +29,9 @@ name: Docker
 #                             (+ <semver>, <major.minor>, `latest`)
 #
 # `latest` is the newest release (what public users pull), never a main build.
+#
+# ghcr-cleanup.yml deletes old main-* and test-* images. It recognises release
+# images by their release-* tag, so keep the two in step.
 
 on:
     workflow_call:

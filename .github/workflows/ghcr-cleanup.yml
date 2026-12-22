@@ -1,0 +1,69 @@
+name: GHCR Cleanup
+
+# Deletes old non-release images from GHCR. Every push to main publishes a
+# main-<sha8> image of brr and brr-tools (see component-docker.yml), and
+# nothing else ever removes them.
+#
+# Deleted, once older than 30 days:
+#   - images tagged only main-<sha8> or test-<sha8>, with their per-arch
+#     images, except the 10 newest of those
+#   - untagged images no tag refers to (left by failed or repeated builds)
+#
+# Kept: every release image, with all of its tags. A release retags the
+# main-<sha8> image instead of rebuilding, so one image can carry both kinds
+# of tag; its release-* tag protects it. The charts/brr package holds only
+# releases and is not touched.
+#
+# The per-arch images behind a multi-arch tag are themselves untagged in
+# GHCR, so deleting every untagged version (as actions/delete-package-versions
+# does) would break the images we keep. This action reads the manifests and
+# treats a per-arch image as part of its parent.
+
+on:
+    schedule:
+        # 09:00 UTC daily.
+        - cron: "0 9 * * *"
+    workflow_dispatch:
+        inputs:
+            dry-run:
+                description: "Only log what would be deleted"
+                type: boolean
+                default: true
+
+# The action must not run twice at once against the same package.
+concurrency:
+    group: ghcr-cleanup
+    cancel-in-progress: false
+
+permissions: {}
+
+jobs:
+    cleanup:
+        name: Clean up ${{ matrix.package }}
+        runs-on: ubuntu-latest
+        timeout-minutes: 30
+        permissions:
+            packages: write # delete package versions
+        strategy:
+            # A failure on one package must not skip the other.
+            fail-fast: false
+            matrix:
+                package: [brr, brr-tools]
+        steps:
+            # Pinned by commit: this third-party code can delete our images.
+            - uses: dataaxiom/ghcr-cleanup-action@ac45a8c04b1eb4b27974ca79a0a74f344c93664b # v1.3.0
+              with:
+                  package: ${{ matrix.package }}
+                  use-regex: true
+                  delete-tags: '^(main|test)-[0-9a-f]{8}$'
+                  exclude-tags: '^release-'
+                  delete-untagged: true
+                  # Also covers untagged images, so a build that has pushed its
+                  # per-arch images but not yet its tag is safe.
+                  older-than: 30 days
+                  # Counts only images past the age limit. Publishing a release
+                  # needs main's current image, which may be older than that
+                  # when main is quiet. test-* images share the 10.
+                  keep-n-tagged: 10
+                  # Empty on schedule, which means a real run.
+                  dry-run: ${{ inputs.dry-run || false }}
