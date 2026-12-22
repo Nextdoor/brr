@@ -29,20 +29,20 @@ brr is **22× cheaper per GB** than self-managed Valkey on EC2 and **36× cheape
 
 ## Latency comparison
 
-brr vs Valkey 9.2 on identical hardware (i8g.2xlarge nodes, each server pinned to 6 vCPU; 12.5M keys, 1 KiB values), uniform random GETs.
+brr vs Valkey 9.2 and Kvrocks 2.17 on identical hardware (i8g.2xlarge nodes, each server pinned to 6 vCPU; 12.5M keys, 1 KiB values), uniform random GETs.
 
 *Fixed load: 32 connections × pipeline 10 (320 requests in flight). This compares latency at equal load; it does not measure peak throughput.*
 
-|  | Valkey (in-memory) | brr (page cache) | brr (`O_DIRECT`, NVMe) |
-|---|---|---|---|
-| Throughput | 923K ops/s | 888K ops/s | 311K ops/s |
-| p50 latency | 0.34 ms | 0.35 ms | 1.05 ms |
-| p99 latency | 0.57 ms | 0.61 ms | 1.46 ms |
-| p99.9 latency | 0.69 ms | 0.75 ms | 1.71 ms |
+|  | Valkey (in-memory) | brr (page cache) | Kvrocks (block cache) | brr (`O_DIRECT`, NVMe) |
+|---|---|---|---|---|
+| Throughput | 923K ops/s | 888K ops/s | 551K ops/s | 311K ops/s |
+| p50 latency | 0.34 ms | 0.35 ms | 0.57 ms | 1.05 ms |
+| p99 latency | 0.57 ms | 0.61 ms | 0.94 ms | 1.46 ms |
+| p99.9 latency | 0.69 ms | 0.75 ms | 1.15 ms | 1.71 ms |
 
-![GET latency by percentile for Valkey, brr with page cache, and brr with O_DIRECT](/benchmarks/2026-11/get-latency-percentiles.svg)
+![GET latency by percentile for Valkey, brr with page cache, Kvrocks, and brr with O_DIRECT](/benchmarks/2026-11/get-latency-percentiles.svg)
 
-When the working set fits in memory, brr's latency tracks Valkey's within 0.06 ms through p99.9. When every read goes to disk (`O_DIRECT`), brr saturates the node's NVMe throughput at 311K ops/s with sub-2 ms p99.9 — and the dataset no longer has to fit in RAM. See [Benchmarking](/development/benchmarking#latest-results-november-2026) for the full methodology.
+When the working set fits in memory, brr's latency tracks Valkey's within 0.06 ms through p99.9; Kvrocks, also serving from memory, reaches 1.15 ms at p99.9. When every read goes to disk (`O_DIRECT`), brr saturates the node's NVMe throughput at 311K ops/s with sub-2 ms p99.9 — and the dataset no longer has to fit in RAM. See [Benchmarking](/development/benchmarking#latest-results-november-2026) for the full methodology.
 
 The figures above are illustrative workload measurements and cost estimates,
 not implementation guarantees or current pricing. See [Benchmarking](/development/benchmarking)

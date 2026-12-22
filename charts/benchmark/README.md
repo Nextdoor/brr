@@ -15,8 +15,8 @@ This chart deploys:
   Valkey and Kvrocks
 - MinIO as a self-contained S3 backend (`minio.enabled`, on by default)
 
-The published results use i8g.2xlarge nodes for BRR and Valkey and a
-c8g.2xlarge node for the benchmark pod, all in one availability zone. The
+The published results use i8g.2xlarge nodes for BRR, Valkey and Kvrocks and a
+c8g node for the benchmark pod, all in one availability zone. The
 chart does not enforce that layout; see [Node placement](#node-placement).
 
 The setup Job stages three BRR datasets under `s3://<bucket>/data/<keyspace>/`:
