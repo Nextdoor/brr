@@ -173,7 +173,7 @@ jobs:
                   BEFORE=$(misses)
                   FOUND=$(seq -f 'STRLEN bench:%.0f' 0 999 \
                     | kubectl --context "$CTX" exec -i "$KVROCKS_POD" -- redis-cli -p 6379 \
-                    | awk '$1 > 0 { n++ } END { print n + 0 }')
+                    | awk '/^[1-9][0-9]*$/ { n++ } END { print n + 0 }')
                   AFTER=$(misses)
                   echo "Kvrocks: $FOUND of 1000 keys found, block cache misses $BEFORE -> $AFTER"
                   [ "$FOUND" -ge 900 ] || { echo "ERROR: Kvrocks is missing keys"; exit 1; }
