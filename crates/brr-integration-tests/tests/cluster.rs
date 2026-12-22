@@ -66,6 +66,7 @@ async fn cluster_slots() -> anyhow::Result<()> {
                 assert_eq!(*port, 6379);
                 let shard = cluster
                     .shard_for_address(&format!("{host}:{port}"))
+                    .await
                     .unwrap_or_else(|| panic!("{host} is not a brr pod IP"));
                 shard_ids.insert(shard.shard_id);
             }

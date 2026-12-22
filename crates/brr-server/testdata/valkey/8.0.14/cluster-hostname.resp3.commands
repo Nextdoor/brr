@@ -1,0 +1,6 @@
+# after CONFIG SET cluster-announce-hostname brr-shard-0-0.example.test
+# after CONFIG SET cluster-preferred-endpoint-type hostname
+HELLO 3
+CLUSTER SLOTS
+CLUSTER SHARDS
+CLUSTER NODES

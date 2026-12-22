@@ -12,7 +12,7 @@ proto
 :3
 $2
 id
-:31
+:38
 $4
 mode
 $7
@@ -33,7 +33,7 @@ $10
 172.17.0.2
 :6379
 $40
-7b9e56ec082e037a9e5e2884828d5158001e7481
+6e87eb390ae75fc1dba03856d9eaec893863da3f
 %0
 *1
 %2
@@ -49,7 +49,7 @@ nodes
 $2
 id
 $40
-7b9e56ec082e037a9e5e2884828d5158001e7481
+6e87eb390ae75fc1dba03856d9eaec893863da3f
 $4
 port
 :6379
@@ -73,7 +73,7 @@ health
 $6
 online
 =107
-txt:7b9e56ec082e037a9e5e2884828d5158001e7481 172.17.0.2:6379@16379 myself,master - 0 0 0 connected 0-16383
+txt:6e87eb390ae75fc1dba03856d9eaec893863da3f 172.17.0.2:6379@16379 myself,master - 0 0 0 connected 0-16383
 
 =316
 txt:cluster_state:ok

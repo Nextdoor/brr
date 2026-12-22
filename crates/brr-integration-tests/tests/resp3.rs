@@ -13,7 +13,7 @@
 
 use brr_integration_tests::cluster::{is_moved, text_reply};
 use brr_integration_tests::{
-    secs, skip_unless_bare, Cluster, GenOpts, Protocol, TestData, TestEnv, TopologySpec,
+    secs, skip_unless_bare, Backend, Cluster, GenOpts, Protocol, TestData, TestEnv, TopologySpec,
 };
 use redis::cluster_routing::{RoutingInfo, SingleNodeRoutingInfo};
 use redis::Value;
@@ -37,7 +37,8 @@ const HELLO_FIELDS: [(&str, &str); 7] = [
 const SHARDS_ENTRY_FIELDS: [(&str, &str); 2] = [("slots", "array"), ("nodes", "array")];
 
 /// The fields of a CLUSTER SHARDS node entry and the RESP type of each, in
-/// Valkey's order.
+/// Valkey's order. `hostname` follows `endpoint` where a hostname is known
+/// ([`shards_node_fields`]).
 const SHARDS_NODE_FIELDS: [(&str, &str); 7] = [
     ("id", "bulk"),
     ("port", "int"),
@@ -47,6 +48,16 @@ const SHARDS_NODE_FIELDS: [(&str, &str); 7] = [
     ("replication-offset", "int"),
     ("health", "bulk"),
 ];
+
+/// [`SHARDS_NODE_FIELDS`] as `backend`'s nodes send them: Kubernetes nodes
+/// have a DNS name, which they report as `hostname`; bare ones do not.
+fn shards_node_fields(backend: Backend) -> Vec<(String, &'static str)> {
+    let mut fields = expect_fields(&SHARDS_NODE_FIELDS);
+    if backend == Backend::K8s {
+        fields.insert(4, ("hostname".to_string(), "bulk"));
+    }
+    fields
+}
 
 async fn start(name: &str) -> anyhow::Result<(TestEnv, Cluster, TestData)> {
     let env = TestEnv::new(name).await?;
@@ -186,13 +197,13 @@ async fn resp3_hello() -> anyhow::Result<()> {
     Ok(())
 }
 
-/// CLUSTER SHARDS and COMMAND DOCS are maps on RESP3 and flat arrays on
+/// CLUSTER SHARDS, CLUSTER SLOTS node metadata and COMMAND DOCS are maps on RESP3 and flat arrays on
 /// RESP2; INFO, CLUSTER INFO and CLUSTER NODES are `txt` verbatim strings on
 /// RESP3 and bulk strings on RESP2.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 #[ignore = "integration: run via BRR_IT_BACKEND, see docs/development/testing.md"]
 async fn resp3_reply_shapes() -> anyhow::Result<()> {
-    let (_env, cluster, _td) = start("resp3_reply_shapes").await?;
+    let (env, cluster, _td) = start("resp3_reply_shapes").await?;
     let shard = cluster.shard(0);
 
     let shards: Value = shard
@@ -215,22 +226,21 @@ async fn resp3_reply_shapes() -> anyhow::Result<()> {
         let Value::Array(nodes) = get(&entry, "nodes") else {
             unreachable!("checked above");
         };
-        let owners: Vec<usize> = nodes
-            .iter()
-            .map(|node| {
-                let node = map(node);
-                let (Value::BulkString(endpoint), Value::Int(port)) =
-                    (get(&node, "endpoint"), get(&node, "port"))
-                else {
-                    panic!("node endpoint and port: {node:?}");
-                };
-                let addr = format!("{}:{port}", String::from_utf8_lossy(endpoint));
-                cluster
-                    .shard_for_address(&addr)
-                    .unwrap_or_else(|| panic!("CLUSTER SHARDS names unknown node {addr}"))
-                    .shard_id
-            })
-            .collect();
+        let mut owners: Vec<usize> = Vec::new();
+        for node in nodes {
+            let node = map(node);
+            let (Value::BulkString(endpoint), Value::Int(port)) =
+                (get(&node, "endpoint"), get(&node, "port"))
+            else {
+                panic!("node endpoint and port: {node:?}");
+            };
+            let addr = format!("{}:{port}", String::from_utf8_lossy(endpoint));
+            let shard = cluster
+                .shard_for_address(&addr)
+                .await
+                .unwrap_or_else(|| panic!("CLUSTER SHARDS names unknown node {addr}"));
+            owners.push(shard.shard_id);
+        }
         assert!(
             !owners.is_empty() && owners.iter().all(|&owner| owner == owners[0]),
             "{entry:?}"
@@ -256,7 +266,7 @@ async fn resp3_reply_shapes() -> anyhow::Result<()> {
         assert_eq!(nodes.len(), 1, "{entry:?}");
         for node in nodes {
             let node = map(node);
-            assert_eq!(fields(&node), expect_fields(&SHARDS_NODE_FIELDS));
+            assert_eq!(fields(&node), shards_node_fields(env.backend));
             assert_eq!(get(&node, "role"), &bulk("master"));
             assert_eq!(get(&node, "health"), &bulk("online"));
         }
@@ -274,6 +284,42 @@ async fn resp3_reply_shapes() -> anyhow::Result<()> {
         .query_on(Protocol::Resp2, redis::cmd("CLUSTER").arg("SHARDS"))
         .await?;
     assert_eq!(resp2_shards, flatten_maps(Value::Array(shards.clone())));
+
+    // CLUSTER SLOTS: each node is `[endpoint, port, id, metadata]`, the
+    // metadata a map that holds the hostname in k8s, where the endpoint is
+    // the pod IP, and nothing on bare, where no hostname is known.
+    let slots: Value = shard
+        .query_on(Protocol::Resp3, redis::cmd("CLUSTER").arg("SLOTS"))
+        .await?;
+    let Value::Array(ranges) = &slots else {
+        panic!("CLUSTER SLOTS must be an array: {slots:?}");
+    };
+    assert!(!ranges.is_empty());
+    for range in ranges {
+        let Value::Array(range) = range else {
+            panic!("a slot range must be an array: {range:?}");
+        };
+        // One node per shard, so one node per range.
+        let [Value::Int(_), Value::Int(_), Value::Array(node)] = &range[..] else {
+            panic!("a slot range must be [start, end, node]: {range:?}");
+        };
+        let [Value::BulkString(_), Value::Int(_), Value::BulkString(id), metadata] = &node[..]
+        else {
+            panic!("a node must be [endpoint, port, id, metadata]: {node:?}");
+        };
+        // A k8s node's ID is its DNS name and port.
+        let id = String::from_utf8_lossy(id);
+        let hostname = bulk(id.rsplit_once(':').expect("host:port node ID").0);
+        let expected = match env.backend {
+            Backend::K8s => vec![("hostname".to_string(), &hostname)],
+            Backend::Bare => vec![],
+        };
+        assert_eq!(map(metadata), expected, "{node:?}");
+    }
+    let resp2_slots: Value = shard
+        .query_on(Protocol::Resp2, redis::cmd("CLUSTER").arg("SLOTS"))
+        .await?;
+    assert_eq!(resp2_slots, flatten_maps(slots));
 
     let docs: Value = shard
         .query_on(Protocol::Resp3, redis::cmd("COMMAND").arg("DOCS"))
@@ -327,6 +373,7 @@ async fn resp3_reads_follow_moved() -> anyhow::Result<()> {
                 let (addr, _) = err.redirect_node().expect("MOVED names a node");
                 let target = cluster
                     .shard_for_address(addr)
+                    .await
                     .unwrap_or_else(|| panic!("MOVED to unknown node {addr}"));
                 target.query_on(Protocol::Resp3, &cmd).await?
             }
@@ -377,6 +424,7 @@ async fn resp3_reads_follow_moved() -> anyhow::Result<()> {
         assert_eq!(moved_slot, slot, "{err:?}");
         let target = cluster
             .shard_for_address(addr)
+            .await
             .unwrap_or_else(|| panic!("MOVED to unknown node {addr}"));
         assert_eq!(target.shard_id, owner, "MOVED to {addr}, not the owner");
         let reply: Value = target.query_on(Protocol::Resp3, &cmd).await?;

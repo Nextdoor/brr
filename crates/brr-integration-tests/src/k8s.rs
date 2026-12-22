@@ -5,8 +5,9 @@
 //! (default 1) for its whole run, so tests on different clusters run in
 //! parallel while tests sharing a cluster serialize.
 
+use std::collections::HashMap;
 use std::fs::File;
-use std::net::{SocketAddr, TcpStream};
+use std::net::{IpAddr, SocketAddr, TcpStream};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 use std::time::{Duration, Instant};
@@ -408,7 +409,7 @@ pub(crate) fn start_cluster(
     );
     // Advertised addresses, so MOVED and CLUSTER SLOTS resolve to NodePorts.
     // brr advertises pod IPs by default, which `Cluster::shard_for_address`
-    // resolves through `shard_for_pod_ip`; the DNS names below cover the
+    // resolves through `pod_shards`; the DNS names below cover the
     // `hostname` endpoint type ("{pod}.{service}.{namespace}.svc.{domain}").
     for (i, spec) in topology.shards.iter().enumerate() {
         cluster.alias(format!("brr-shard-{i}:6379"), i);
@@ -422,11 +423,9 @@ pub(crate) fn start_cluster(
     Ok(cluster)
 }
 
-/// Shard index of the BRR pod whose IP is `ip`, read from the pod's
-/// `brr.dev/shard` label. brr advertises pod IPs by default, and pods get new
-/// IPs when tests delete them, so this is looked up per call rather than
-/// cached.
-pub(crate) fn shard_for_pod_ip(env: &K8sEnv, ip: &str) -> Option<usize> {
+/// Every BRR pod's IP and shard index, the latter from its `brr.dev/shard`
+/// label. Empty if the pods could not be listed. Runs kubectl, so it blocks.
+pub(crate) fn pod_shards(env: &K8sEnv) -> HashMap<IpAddr, usize> {
     let out = kubectl(
         &env.context,
         &[
@@ -441,10 +440,12 @@ pub(crate) fn shard_for_pod_ip(env: &K8sEnv, ip: &str) -> Option<usize> {
     );
     String::from_utf8_lossy(&out.stdout)
         .lines()
-        .find_map(|line| {
-            let (pod_ip, shard) = line.split_once(' ')?;
-            (pod_ip == ip).then(|| shard.trim().parse().ok()).flatten()
+        .filter_map(|line| {
+            // A pod that is not scheduled yet has no IP.
+            let (ip, shard) = line.split_once(' ')?;
+            Some((ip.parse().ok()?, shard.trim().parse().ok()?))
         })
+        .collect()
 }
 
 fn brr_pod_lines(env: &K8sEnv) -> usize {

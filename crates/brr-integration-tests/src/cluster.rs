@@ -1,6 +1,7 @@
 //! Shards, clusters, MOVED-following reads, and polling helpers.
 
 use std::collections::{BTreeSet, HashMap};
+use std::net::IpAddr;
 use std::path::PathBuf;
 use std::process::{Child, Command, Stdio};
 use std::sync::Mutex;
@@ -508,6 +509,9 @@ pub struct Cluster {
     /// Advertised `host:port` -> (shard id, replica index or `None` for the
     /// primary). Resolves MOVED targets and CLUSTER SLOTS primaries.
     node_map: HashMap<String, (usize, Option<usize>)>,
+    /// Pod IP -> shard id (k8s), as last listed. Reloaded when an advertised
+    /// IP is not in it, since a recreated pod gets a new IP.
+    pod_shards: tokio::sync::Mutex<HashMap<IpAddr, usize>>,
     k8s: Option<K8sEnv>,
 }
 
@@ -534,6 +538,7 @@ impl Cluster {
             shards,
             replicas,
             node_map,
+            pod_shards: tokio::sync::Mutex::default(),
             k8s,
         }
     }
@@ -551,7 +556,7 @@ impl Cluster {
     ///
     /// In k8s, an address not registered up front is taken to be a pod IP
     /// (brr's default advertised endpoint) and resolved to that pod's shard.
-    pub fn shard_for_address(&self, addr: &str) -> Option<&Shard> {
+    pub async fn shard_for_address(&self, addr: &str) -> Option<&Shard> {
         if let Some(&(shard_id, replica)) = self.node_map.get(addr) {
             return Some(match replica {
                 None => &self.shards[shard_id],
@@ -559,9 +564,16 @@ impl Cluster {
             });
         }
         let env = self.k8s.as_ref()?;
-        let (ip, _port) = addr.rsplit_once(':')?;
-        let shard_id = k8s::shard_for_pod_ip(env, ip)?;
-        self.shards.get(shard_id)
+        let ip: IpAddr = addr.rsplit_once(':')?.0.parse().ok()?;
+        let mut pod_shards = self.pod_shards.lock().await;
+        if !pod_shards.contains_key(&ip) {
+            let env = env.clone();
+            // kubectl blocks, so keep it off the runtime's workers.
+            *pod_shards = tokio::task::spawn_blocking(move || k8s::pod_shards(&env))
+                .await
+                .expect("listing pods panicked");
+        }
+        self.shards.get(*pod_shards.get(&ip)?)
     }
 
     /// Run a single-key command against the cluster, following MOVED.
@@ -578,10 +590,10 @@ impl Cluster {
             let err = match shard.query(cmd).await {
                 Ok(v) => return Ok(Some(v)),
                 Err(err) if is_moved(&err) => {
-                    let Some(target) = err
-                        .redirect_node()
-                        .and_then(|(addr, _)| self.shard_for_address(addr))
-                    else {
+                    let Some((addr, _)) = err.redirect_node() else {
+                        return Ok(None);
+                    };
+                    let Some(target) = self.shard_for_address(addr).await else {
                         return Ok(None);
                     };
                     match target.query(cmd).await {
@@ -832,6 +844,7 @@ impl Cluster {
             let addr = format!("{}:{}", range.primary.0, range.primary.1);
             let owner = self
                 .shard_for_address(&addr)
+                .await
                 .ok_or_else(|| anyhow!("CLUSTER SLOTS advertised unknown primary {addr}"))?;
             for slot in range.start..=range.end {
                 map.insert(slot, owner.shard_id);
@@ -877,19 +890,22 @@ impl Cluster {
     }
 
     /// The (primary, replicas) that `CLUSTER SLOTS` advertises for a shard.
-    pub fn endpoints_for_shard(
+    pub async fn endpoints_for_shard(
         &self,
         ranges: &[SlotRange],
         shard_id: usize,
     ) -> anyhow::Result<(Addr, Vec<Addr>)> {
-        ranges
-            .iter()
-            .find(|r| {
-                self.shard_for_address(&format!("{}:{}", r.primary.0, r.primary.1))
-                    .is_some_and(|s| s.shard_id == shard_id)
-            })
-            .map(|r| (r.primary.clone(), r.replicas.clone()))
-            .ok_or_else(|| anyhow!("shard {shard_id} not present in CLUSTER SLOTS"))
+        for r in ranges {
+            let addr = format!("{}:{}", r.primary.0, r.primary.1);
+            if self
+                .shard_for_address(&addr)
+                .await
+                .is_some_and(|s| s.shard_id == shard_id)
+            {
+                return Ok((r.primary.clone(), r.replicas.clone()));
+            }
+        }
+        bail!("shard {shard_id} not present in CLUSTER SLOTS")
     }
 
     pub fn kill_shard(&self, shard_id: usize) {
