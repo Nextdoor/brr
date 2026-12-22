@@ -257,6 +257,15 @@ fn parse_pod_ips(raw: &str) -> Vec<IpAddr> {
         .collect()
 }
 
+/// The self pin for this process, with its pod IPs read from the environment.
+fn k8s_self_pin_from_env(
+    k8s_cfg: &crate::topology::KubernetesTopologyConfig,
+    shard_id: u32,
+    self_identity: &SelfIdentity,
+) -> Option<crate::topology::k8s::SelfPin> {
+    build_k8s_self_pin(k8s_cfg, shard_id, self_identity, &pod_ips_from_env())
+}
+
 /// Build a [`crate::topology::k8s::SelfPin`] for the K8s topology watcher,
 /// matching the same `host:port` identity the watcher would derive from the
 /// EndpointSlice.
@@ -472,12 +481,7 @@ pub async fn setup_normal_with_config(
 
     let k8s_watcher = if let Some(ref topo_cfg) = config.topology {
         if let Some(k8s_cfg) = topo_cfg.kubernetes_topology() {
-            let self_pin = build_k8s_self_pin(
-                &k8s_cfg,
-                config.shard_id,
-                &self_identity,
-                &pod_ips_from_env(),
-            );
+            let self_pin = k8s_self_pin_from_env(&k8s_cfg, config.shard_id, &self_identity);
             Some(
                 crate::topology::k8s::start_k8s_watcher(
                     k8s_cfg,

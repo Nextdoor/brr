@@ -514,3 +514,26 @@ fn spec_pod_ips_parse_from_the_downward_api_list() {
     );
     assert!(parse_pod_ips("").is_empty());
 }
+
+/// The chart sets `BRR_POD_IPS`; the name is spelled out here because the two
+/// must agree.
+#[test]
+fn spec_self_pin_reads_the_pod_ips_from_the_environment() {
+    let _guard = env_guard();
+    let pin_ip = || {
+        k8s_self_pin_from_env(
+            &self_pin_config(crate::topology::PreferredEndpointType::Ip),
+            0,
+            &pod_identity(),
+        )
+        .unwrap()
+        .node
+        .ip
+    };
+    std::env::set_var("BRR_POD_IPS", "10.0.0.7,fd00::7");
+    let set = pin_ip();
+    std::env::remove_var("BRR_POD_IPS");
+    let unset = pin_ip();
+    assert_eq!(set, Some("10.0.0.7".parse().unwrap()));
+    assert_eq!(unset, None);
+}

@@ -78,7 +78,7 @@ deployment wrapper charts that consume `charts/brr` as a subchart.
 - That clients can reach pods by IP. brr advertises pod IPs by default
   (`preferredEndpointType: ip`); deployments that match on names, such as TLS
   SAN checks or Istio egress allowlists, set `preferredEndpointType: hostname`.
-- With `ipFamily: ipv6`, that `config.server.bind` is an IPv6 address: rendering
+- With `ipFamily: ipv6`, that `config.server.bind` is the IPv6 wildcard, `[::]`: rendering
   fails otherwise, since clients would be sent to an address nothing listens
   on. The headless Services then use
   `ipFamilyPolicy: PreferDualStack`, so peers' IPv6 addresses are published on

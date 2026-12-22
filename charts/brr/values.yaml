@@ -59,7 +59,7 @@ config:
   # -- Address family advertised when preferredEndpointType is `ip`: `ipv4`
   # (the server default) or `ipv6`. A pod with no address of this family is
   # advertised by DNS name instead. `ipv6` needs pods with IPv6 addresses and
-  # `server.bind` set to an IPv6 address such as "[::]:6379" (the default
+  # `server.bind` set to the IPv6 wildcard, "[::]:6379" (the default
   # listens on IPv4 only); the chart then also makes the headless Services
   # dual-stack where the cluster is, so that brr sees its peers' IPv6 addresses.
   # ipFamily: "ipv4"
@@ -460,7 +460,7 @@ pdb:
   maxUnavailable: 1
 
 # Bootstrap entrypoint for cluster discovery. Clients connect here first,
-# then use CLUSTER SLOTS to discover per-shard headless endpoints.
+# then use CLUSTER SLOTS to discover the endpoint of each shard.
 # Equivalent to ElastiCache "configuration endpoint".
 service:
   # -- Create the client service

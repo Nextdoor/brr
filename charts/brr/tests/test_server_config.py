@@ -264,7 +264,13 @@ class AdvertisedEndpointConfigTest(unittest.TestCase):
                 self.assertIn(message, error)
 
     def test_advertising_ipv6_requires_an_ipv6_listener(self):
-        for server in ({}, {"bind": "0.0.0.0:6379"}, {"bind": "[::1]:6379"}):
+        for server in (
+            {},
+            {"bind": "0.0.0.0:6379"},
+            {"bind": "[::1]:6379"},
+            {"bind": "[0:0:0:0:0:0:0:1]:6379"},
+            {"bind": "[::ffff:0.0.0.0]:6379"},
+        ):
             with self.subTest(server=server):
                 config, error = render_config({"ipFamily": "ipv6", "server": server})
                 self.assertIsNone(config)

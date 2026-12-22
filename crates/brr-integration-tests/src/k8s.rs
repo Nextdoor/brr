@@ -22,6 +22,8 @@ use crate::s3::{MINIO_DIGEST, MINIO_IMAGE};
 use crate::Backend;
 
 const LABEL_INSTANCE: &str = "app.kubernetes.io/instance=brr";
+/// The port every BRR pod serves RESP on, and advertises.
+pub(crate) const POD_RESP_PORT: &str = "6379";
 const HELM_RELEASE: &str = "brr";
 /// Bucket baked into the umbrella chart's `manifestPath`.
 pub const BUCKET: &str = "test-bucket";
@@ -424,8 +426,9 @@ pub(crate) fn start_cluster(
 }
 
 /// Every BRR pod's IP and shard index, the latter from its `brr.dev/shard`
-/// label. Empty if the pods could not be listed. Runs kubectl, so it blocks.
-pub(crate) fn pod_shards(env: &K8sEnv) -> HashMap<IpAddr, usize> {
+/// label. `None` if the pods could not be listed, with the reason printed.
+/// Runs kubectl, so it blocks, for at most about 11 s.
+pub(crate) fn pod_shards(env: &K8sEnv) -> Option<HashMap<IpAddr, usize>> {
     let out = kubectl(
         &env.context,
         &[
@@ -435,17 +438,26 @@ pub(crate) fn pod_shards(env: &K8sEnv) -> HashMap<IpAddr, usize> {
             LABEL_INSTANCE,
             "-o",
             r#"jsonpath={range .items[*]}{.status.podIP} {.metadata.labels.brr\.dev/shard}{'\n'}{end}"#,
+            "--request-timeout=5s",
         ],
-        2,
+        1,
     );
-    String::from_utf8_lossy(&out.stdout)
+    if !out.status.success() {
+        eprintln!(
+            "[k8s] could not list pods: {}",
+            String::from_utf8_lossy(&out.stderr).trim()
+        );
+        return None;
+    }
+    let pods = String::from_utf8_lossy(&out.stdout)
         .lines()
         .filter_map(|line| {
             // A pod that is not scheduled yet has no IP.
             let (ip, shard) = line.split_once(' ')?;
             Some((ip.parse().ok()?, shard.trim().parse().ok()?))
         })
-        .collect()
+        .collect();
+    Some(pods)
 }
 
 fn brr_pod_lines(env: &K8sEnv) -> usize {

@@ -120,8 +120,8 @@ one block.
   topology; invalid shard identity is a startup error.
 - In both static and Kubernetes config, shard ordinal is defined by the
   explicit shard ID keys under `topology.*.shards`.
-- Node IDs are address-based and remain stable as long as the reported
-  `host:port` stays the same.
+- Node IDs are stable: the configured `host:port` in static mode, and the
+  pod's DNS name and port in Kubernetes mode, whatever endpoint is advertised.
 - In static mode, the first configured node is the primary identity and
   remaining nodes are replicas.
 - In static mode, runtime process liveness does not change topology metadata
@@ -245,8 +245,8 @@ endpoint fields of `CLUSTER SLOTS` and `CLUSTER SHARDS` — follows
   as `hostname` metadata. A client that prefers that metadata over the
   endpoint, as Lettuce does when it reads `CLUSTER SHARDS` or `CLUSTER NODES`,
   still resolves the DNS name. A pod with no address of the configured family
-  is advertised by its DNS name instead, and a warning is logged; an address of
-  the other family is still reported as its `ip`.
+  is advertised by its DNS name instead, and a warning is logged once per
+  process; an address of the other family is still reported as its `ip`.
 - `hostname` advertises the DNS name and reports the IP as `ip` metadata. The
   trailing `<cluster_domain>` is required for layers above the resolver that do
   literal hostname matching — Istio sidecar `egress.hosts`, TLS SAN matching,

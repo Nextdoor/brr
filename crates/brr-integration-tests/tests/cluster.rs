@@ -123,6 +123,9 @@ async fn cluster_nodes_marks_myself() -> anyhow::Result<()> {
                 let (ip, port) = ip_port.rsplit_once(':').unwrap();
                 assert!(ip.parse::<IpAddr>().is_ok(), "shard {id}: {text}");
                 assert_eq!(port, "6379", "shard {id}: {text}");
+                // Its own pod's IP, not a peer's: each shard runs one pod.
+                let owner = cluster.shard_for_address(ip_port).await;
+                assert_eq!(owner.map(|s| s.shard_id), Some(id), "{text}");
                 assert_eq!(
                     hostname,
                     Some(k8s_pod_dns(id).as_str()),

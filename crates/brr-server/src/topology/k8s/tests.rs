@@ -1616,6 +1616,14 @@ fn test_describe_shard_changes_covers_each_diff_kind() {
          endpoint of shard-0-1:6379 shard-0-1 → 10.0.0.9"
     );
 
+    // Pod replaced while DNS names are advertised: only its IP changes.
+    let mut new_ip = old.clone();
+    new_ip.primary.ip = Some("10.0.0.8".parse().unwrap());
+    assert_eq!(
+        describe_shard_changes(&old, &new_ip),
+        "ip of shard-0-0:6379 None → Some(10.0.0.8)"
+    );
+
     // Slots rebalanced.
     let new_slots = Shard {
         slots: vec![(0, 8191)],

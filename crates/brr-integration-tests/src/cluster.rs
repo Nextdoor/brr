@@ -483,6 +483,14 @@ fn parse_node(node: &Value) -> anyhow::Result<Addr> {
     Ok((host, port))
 }
 
+/// The pod IP in an advertised `ip:port`, if the port is the one pods serve
+/// RESP on. The harness connects through NodePorts, so a wrong port has to be
+/// rejected here: no connection would fail on it.
+fn pod_ip(addr: &str) -> Option<IpAddr> {
+    let (ip, port) = addr.rsplit_once(':')?;
+    (port == k8s::POD_RESP_PORT).then(|| ip.parse().ok())?
+}
+
 /// Set of slots covered by a `CLUSTER SLOTS` response.
 pub fn covered_slots(ranges: &[SlotRange]) -> BTreeSet<u16> {
     ranges.iter().flat_map(|r| r.start..=r.end).collect()
@@ -564,14 +572,14 @@ impl Cluster {
             });
         }
         let env = self.k8s.as_ref()?;
-        let ip: IpAddr = addr.rsplit_once(':')?.0.parse().ok()?;
+        let ip = pod_ip(addr)?;
         let mut pod_shards = self.pod_shards.lock().await;
         if !pod_shards.contains_key(&ip) {
             let env = env.clone();
             // kubectl blocks, so keep it off the runtime's workers.
             *pod_shards = tokio::task::spawn_blocking(move || k8s::pod_shards(&env))
                 .await
-                .expect("listing pods panicked");
+                .expect("listing pods panicked")?;
         }
         self.shards.get(*pod_shards.get(&ip)?)
     }
@@ -1003,3 +1011,6 @@ impl Drop for Cluster {
         }
     }
 }
+
+#[cfg(test)]
+mod tests;

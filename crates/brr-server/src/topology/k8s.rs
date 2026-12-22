@@ -868,6 +868,12 @@ fn describe_shard_changes(old: &Shard, new: &Shard) -> String {
     // A replaced pod keeps its ID but gets a new IP, which clients are sent to.
     for new_node in new.nodes() {
         if let Some(old_node) = old.nodes().find(|node| node.id == new_node.id) {
+            if old_node.ip != new_node.ip && old_node.host == new_node.host {
+                parts.push(format!(
+                    "ip of {} {:?} → {:?}",
+                    new_node.id, old_node.ip, new_node.ip
+                ));
+            }
             if old_node.host != new_node.host {
                 parts.push(format!(
                     "endpoint of {} {} → {}",
