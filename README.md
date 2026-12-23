@@ -9,7 +9,7 @@ BRR
 Make slowly changing data go brr
 ```
 
-BRR serves large amounts of data computed offline in batch processes with Valkey-like performance at a fraction of the cost.
+BRR is a read-only distributed key-value store that serves large, batch-computed datasets with Valkey-like performance at a fraction of the cost.
 
 ### Key Characteristics
 
