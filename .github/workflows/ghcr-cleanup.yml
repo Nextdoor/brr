@@ -1,0 +1,99 @@
+name: GHCR Cleanup
+
+# Deletes old non-release images from GHCR. Every push to main publishes a
+# main-<sha8> image of brr and brr-tools (see component-docker.yml), and
+# nothing else ever removes them.
+#
+# Deleted, once older than 30 days:
+#   - images tagged only main-<sha8> or test-<sha8>, with their per-arch
+#     images
+#   - untagged images no tag refers to (left by failed or repeated builds)
+#
+# Kept: every release image, with all of its tags. A release retags the
+# main-<sha8> image instead of rebuilding, so one image can carry both kinds
+# of tag; its release-* tag protects it. The charts/brr package holds only
+# releases and is not touched.
+#
+# Also kept, at any age: the latest main-<sha8> image. The next release is
+# retagged from it, and it can be old when main is quiet.
+#
+# The per-arch images behind a multi-arch tag are themselves untagged in
+# GHCR, so deleting every untagged version (as actions/delete-package-versions
+# does) would break the images we keep. This action reads the manifests and
+# treats a per-arch image as part of its parent.
+
+on:
+    schedule:
+        # 09:00 UTC daily.
+        - cron: "0 9 * * *"
+    workflow_dispatch:
+        inputs:
+            dry-run:
+                description: "Only log what would be deleted"
+                type: boolean
+                default: true
+            older-than:
+                description: "Age limit; a shorter one previews more candidates"
+                type: string
+                default: 30 days
+
+# The action must not run twice at once against the same package.
+concurrency:
+    group: ghcr-cleanup
+    cancel-in-progress: false
+
+permissions: {}
+
+jobs:
+    cleanup:
+        name: Clean up ${{ matrix.package }}
+        runs-on: ubuntu-latest
+        timeout-minutes: 30
+        permissions:
+            contents: read # list main's commits
+            packages: write # delete package versions
+        strategy:
+            # A failure on one package must not skip the other.
+            fail-fast: false
+            matrix:
+                package: [brr, brr-tools]
+        steps:
+            # Walk back from main's tip instead of assuming the tip has an
+            # image: a push cancels the build of the commit before it, and a
+            # build can fail. Finding no image fails the job before anything
+            # is deleted.
+            - name: Find the latest main image
+              id: latest
+              env:
+                  GH_TOKEN: ${{ github.token }}
+                  OWNER: ${{ github.repository_owner }}
+                  PACKAGE: ${{ matrix.package }}
+              run: |
+                  set -euo pipefail
+                  tags="$(gh api --paginate "orgs/$OWNER/packages/container/$PACKAGE/versions?per_page=100" \
+                      --jq '.[].metadata.container.tags[]')"
+                  commits="$(gh api "repos/$GITHUB_REPOSITORY/commits?sha=main&per_page=100" --jq '.[].sha')"
+                  for sha in $commits; do
+                      tag="main-${sha:0:8}"
+                      if grep -qxF "$tag" <<< "$tags"; then
+                          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+                          echo "::notice::keeping $PACKAGE:$tag, the latest main image"
+                          exit 0
+                      fi
+                  done
+                  echo "::error::none of main's last 100 commits has a $PACKAGE image"
+                  exit 1
+
+            # Pinned by commit: this third-party code can delete our images.
+            - uses: dataaxiom/ghcr-cleanup-action@ac45a8c04b1eb4b27974ca79a0a74f344c93664b # v1.3.0
+              with:
+                  package: ${{ matrix.package }}
+                  use-regex: true
+                  delete-tags: '^(main|test)-[0-9a-f]{8}$'
+                  exclude-tags: '^(release-.*|${{ steps.latest.outputs.tag }})$'
+                  delete-untagged: true
+                  # Also covers untagged images, so a build that has pushed its
+                  # per-arch images but not yet its tag is safe.
+                  older-than: ${{ inputs.older-than || '30 days' }}
+                  # Empty on schedule, which means a real run.
+                  dry-run: ${{ inputs.dry-run || false }}
