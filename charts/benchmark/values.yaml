@@ -56,6 +56,39 @@ valkey:
     - "--appendonly"
     - "no"
 
+# ---- Kvrocks ----
+# Off by default. Kvrocks has no direct I/O mode, so it is only benchmarked in
+# memory: the setup Job loads it, compacts it to a single level and warms the
+# block cache, and fails if the dataset does not fit in the cache.
+kvrocks:
+  enabled: false
+  image:
+    repository: apache/kvrocks
+    tag: "2.17.0"
+    pullPolicy: IfNotPresent
+  # kvrocks.conf settings, passed as --<key> <value>. Overlays merge into this
+  # map key by key. Quote yes/no, or YAML turns them into booleans.
+  config:
+    # One per vCPU the pod gets. More only adds tail latency.
+    workers: "6"
+    # In MB. Must hold the whole dataset uncompressed; allow about 1.4 KB per
+    # key for 1 KB values. The default suits small test datasets only: 12.5M
+    # keys need about 17500.
+    rocksdb.block_cache_size: "1024"
+    # Same data block size as brr-testgen's default.
+    rocksdb.block_size: "4096"
+    rocksdb.compression: "no"
+    # Keep every SST open, with its index and filter on the heap, so a GET
+    # looks up only its data block in the cache.
+    rocksdb.max_open_files: "-1"
+    rocksdb.cache_index_and_filter_blocks: "no"
+    rocksdb.partition_filters: "no"
+    # Delete WAL files once flushed; nothing replicates from this instance.
+    rocksdb.wal_ttl_seconds: "0"
+    rocksdb.wal_size_limit_mb: "0"
+    # The stock config rewrites old SSTs every night from 00:00 to 07:59.
+    compaction-checker-cron: ""
+
 # ---- Benchmark pod (memtier) ----
 benchmarkPod:
   enabled: false
@@ -64,7 +97,7 @@ benchmarkPod:
     tag: "latest"
     pullPolicy: IfNotPresent
 
-# ---- Setup Job (data generation + Valkey loading) ----
+# ---- Setup Job (data generation + Valkey and Kvrocks loading) ----
 setupJob:
   enabled: true
   backoffLimit: 6

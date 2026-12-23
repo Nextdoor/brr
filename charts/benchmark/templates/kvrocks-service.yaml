@@ -1,0 +1,21 @@
+{{- if .Values.kvrocks.enabled }}
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ include "benchmark.fullname" . }}-kvrocks
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "benchmark.labels" . | nindent 4 }}
+    app.kubernetes.io/component: kvrocks
+spec:
+  type: ClusterIP
+  clusterIP: None
+  selector:
+    {{- include "benchmark.selectorLabels" . | nindent 4 }}
+    app.kubernetes.io/component: kvrocks
+  ports:
+    - name: redis
+      port: 6379
+      targetPort: redis
+      protocol: TCP
+{{- end }}

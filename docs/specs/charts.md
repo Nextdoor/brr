@@ -129,8 +129,8 @@ cluster.
 
 ### `charts/benchmark` — Benchmarking environment
 
-The environment for running BRR vs Valkey comparison benchmarks inside a
-Kubernetes cluster.
+The environment for running BRR vs Valkey (and optionally Kvrocks) comparison
+benchmarks inside a Kubernetes cluster.
 
 **Audience.** Engineers running side-by-side performance comparisons, plus CI
 workflows that exercise BRR-only bottleneck-hunting and regression tracking.
@@ -141,18 +141,23 @@ workflows that exercise BRR-only bottleneck-hunting and regression tracking.
   cluster and on the upstream `minio` chart for the manifest backend when
   the test environment doesn't have S3 access.
 - Provisions a parallel Valkey StatefulSet and a benchmarking pod running
-  `memtier_benchmark`. With `azAffinity.enabled`, Valkey and the setup Job
-  follow the benchmark pod's zone and Valkey stays off brr's node; it is off
-  by default.
+  `memtier_benchmark`. With `azAffinity.enabled`, Valkey, Kvrocks and the
+  setup Job follow the benchmark pod's zone, Valkey stays off brr's node and
+  Kvrocks stays off both; it is off by default.
+- Provisions a Kvrocks StatefulSet when `kvrocks.enabled` is set (off by
+  default). Kvrocks has no direct I/O mode, so it is measured in memory only.
 - Provisions a setup Job that generates synthetic test data, uploads it to
-  the bundled MinIO, and primes Valkey with the same dataset so the two
+  the bundled MinIO, and primes Valkey with the same dataset so the
   systems serve identical traffic.
+- Leaves Kvrocks fully compacted and cached: the setup Job fails unless every
+  SST is in the last level, the key count matches the load, and a full read
+  of the key range causes no block cache misses.
 - Does not place pods by default: nothing keeps them in one availability
   zone or on separate hosts. Placement is the operator's job, through
   `brr.nodeSelector`/`brr.tolerations`/`brr.affinity` for brr,
   `minio.nodeSelector`/`minio.affinity` for MinIO, `nodeSelector` and
-  `tolerations` on `valkey`, `benchmarkPod` and `setupJob`, and the opt-in
-  `azAffinity` above (see `charts/benchmark/README.md`).
+  `tolerations` on `valkey`, `kvrocks`, `benchmarkPod` and `setupJob`, and the
+  opt-in `azAffinity` above (see `charts/benchmark/README.md`).
 
 **What it must not assume.**
 

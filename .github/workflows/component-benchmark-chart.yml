@@ -67,13 +67,14 @@ jobs:
                       docker tag "$image" "$name:test"
                   done
 
-            - name: Pull MinIO and Valkey images
+            - name: Pull MinIO, Valkey and Kvrocks images
               env:
                   MINIO_IMAGE: public.ecr.aws/chainguard/minio@sha256:a05a4497e8dce3cb7a7a1bf1872ba5d30ea988f1e8c22c9e0920503761c4b5f1
               run: |
                   docker pull "$MINIO_IMAGE"
                   docker tag "$MINIO_IMAGE" minio:test
                   docker pull valkey/valkey:9
+                  docker pull apache/kvrocks:2.17.0
 
             - name: Create Kind cluster
               run: |
@@ -85,6 +86,7 @@ jobs:
                   kind load docker-image brr-tools:test --name benchmark-ci
                   kind load docker-image minio:test --name benchmark-ci
                   kind load docker-image valkey/valkey:9 --name benchmark-ci
+                  kind load docker-image apache/kvrocks:2.17.0 --name benchmark-ci
 
             - name: Prepare Helm dependencies
               run: |
@@ -113,9 +115,20 @@ jobs:
                   kubectl --context "$CTX" wait pod -l app.kubernetes.io/component=valkey \
                     --for=condition=Ready --timeout=120s
 
+                  echo "Waiting for Kvrocks..."
+                  kubectl --context "$CTX" wait pod -l app.kubernetes.io/component=kvrocks \
+                    --for=condition=Ready --timeout=120s
+
                   echo "Waiting for BRR (data must be uploaded by setup hook first)..."
                   kubectl --context "$CTX" wait pod -l app.kubernetes.io/name=brr \
                     --for=condition=Ready --timeout=300s
+
+            - name: Wait for the setup Job to complete
+              run: |
+                  # BRR turns ready after the first dataset is uploaded; the Job
+                  # still has to stage the other two.
+                  kubectl --context kind-benchmark-ci wait job/benchmark-setup \
+                    --for=condition=Complete --timeout=300s
 
             - name: Verify BRR responds to PING
               run: |
@@ -146,6 +159,30 @@ jobs:
                   echo "Valkey DBSIZE: $DBSIZE"
                   echo "$DBSIZE" | grep -qE '[1-9]' || { echo "ERROR: Valkey has no keys"; exit 1; }
 
+            - name: Verify Kvrocks is loaded, fully compacted and cached
+              run: |
+                  CTX="kind-benchmark-ci"
+                  KVROCKS_POD=$(kubectl --context "$CTX" \
+                    get pod -l app.kubernetes.io/component=kvrocks -o jsonpath='{.items[0].metadata.name}')
+                  misses() {
+                      kubectl --context "$CTX" exec "$KVROCKS_POD" -- redis-cli -p 6379 INFO rocksdb \
+                        | tr -d '\r' | awk -F: '$1 == "block_cache_miss" { print $2; found = 1 } END { exit !found }'
+                  }
+                  # Read the 1000-key range of values.ci.yaml. A few keys are
+                  # legitimately absent, because brr-testgen places them outside it.
+                  BEFORE=$(misses)
+                  FOUND=$(seq -f 'STRLEN bench:%.0f' 0 999 \
+                    | kubectl --context "$CTX" exec -i "$KVROCKS_POD" -- redis-cli -p 6379 \
+                    | awk '/^[1-9][0-9]*$/ { n++ } END { print n + 0 }')
+                  AFTER=$(misses)
+                  echo "Kvrocks: $FOUND of 1000 keys found, block cache misses $BEFORE -> $AFTER"
+                  [ "$FOUND" -ge 900 ] || { echo "ERROR: Kvrocks is missing keys"; exit 1; }
+                  [ "$AFTER" -eq "$BEFORE" ] || { echo "ERROR: Kvrocks block cache is cold"; exit 1; }
+                  LEVELS=$(kubectl --context "$CTX" exec "$KVROCKS_POD" -- redis-cli -p 6379 INFO rocksdb \
+                    | tr -d '\r' | grep -F 'num_files_at_level[metadata]:')
+                  echo "Kvrocks $LEVELS"
+                  echo "$LEVELS" | grep -qE ':\[(0,){6}[1-9][0-9]*\]$' || { echo "ERROR: Kvrocks is not compacted to one level"; exit 1; }
+
             - name: Collect diagnostics on failure
               if: failure()
               run: |
@@ -164,6 +201,12 @@ jobs:
                   echo ""
                   echo "=== Valkey Logs ==="
                   kubectl --context "$CTX" logs -l app.kubernetes.io/component=valkey --tail=50 || true
+                  echo ""
+                  echo "=== Kvrocks Logs ==="
+                  kubectl --context "$CTX" logs -l app.kubernetes.io/component=kvrocks --tail=50 || true
+                  echo ""
+                  echo "=== Setup Job Logs ==="
+                  kubectl --context "$CTX" logs -l app.kubernetes.io/component=setup --tail=100 || true
                   echo ""
                   echo "=== Helm Status ==="
                   helm status benchmark --kube-context "$CTX" || true

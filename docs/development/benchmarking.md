@@ -10,6 +10,7 @@ This keeps the benchmark client-visible, reproducible, and simple to reason abou
 
 The benchmark chart remains the canonical BRR-vs-Valkey comparison environment.
 Use the chart when you want both systems deployed side-by-side in Kubernetes.
+It can also deploy Kvrocks (`kvrocks.enabled`), measured in memory only.
 Use the local scripts and CI workflow when you want fast BRR-only iteration,
 regression checks, and bottleneck hunting.
 

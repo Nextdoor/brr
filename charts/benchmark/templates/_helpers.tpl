@@ -72,8 +72,25 @@ podAntiAffinity:
   requiredDuringSchedulingIgnoredDuringExecution:
     - labelSelector:
         matchLabels:
-          app.kubernetes.io/name: brr
+          benchmark-role: brr
           app.kubernetes.io/instance: {{ .Release.Name }}
+      topologyKey: kubernetes.io/hostname
+{{- end }}
+{{- end }}
+
+{{/*
+AZ affinity + anti-affinity to the BRR and Valkey nodes.
+Used by Kvrocks to land in the same AZ as the benchmark pod but on a node of
+its own. Kubernetes enforces required anti-affinity both ways, so BRR and
+Valkey also stay off a node Kvrocks already runs on.
+*/}}
+{{- define "benchmark.kvrocksAffinity" -}}
+{{- if .Values.azAffinity.enabled }}
+{{- include "benchmark.azAffinityAntiNode" . }}
+    - labelSelector:
+        matchLabels:
+          {{- include "benchmark.selectorLabels" . | nindent 10 }}
+          app.kubernetes.io/component: valkey
       topologyKey: kubernetes.io/hostname
 {{- end }}
 {{- end }}

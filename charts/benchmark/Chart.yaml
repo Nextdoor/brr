@@ -1,6 +1,6 @@
 apiVersion: v2
 name: benchmark
-description: BRR vs Valkey benchmark environment
+description: BRR vs Valkey and Kvrocks benchmark environment
 type: application
 version: 0.1.0
 
