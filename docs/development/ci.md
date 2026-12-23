@@ -63,5 +63,9 @@ draft release targets the tip of `main`, whose image is kept once its build
 has succeeded.
 
 A manual run (Actions → GHCR Cleanup → Run workflow) is a dry run unless you
-clear the `dry-run` box. The workflow's repository needs the Admin role on both
-packages (package settings → Manage Actions access).
+clear the `dry-run` box. Set `older-than` to something shorter, such as
+`1 day`, to preview candidates when nothing has reached 30 days yet.
+
+The workflow's repository needs the Admin role on both packages (package
+settings → Manage Actions access). A dry run does not check this. Without it
+the job fails, and may first leave some expired tags pointing at an empty image.

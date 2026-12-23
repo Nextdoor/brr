@@ -32,6 +32,10 @@ on:
                 description: "Only log what would be deleted"
                 type: boolean
                 default: true
+            older-than:
+                description: "Age limit; a shorter one previews more candidates"
+                type: string
+                default: 30 days
 
 # The action must not run twice at once against the same package.
 concurrency:
@@ -90,6 +94,6 @@ jobs:
                   delete-untagged: true
                   # Also covers untagged images, so a build that has pushed its
                   # per-arch images but not yet its tag is safe.
-                  older-than: 30 days
+                  older-than: ${{ inputs.older-than || '30 days' }}
                   # Empty on schedule, which means a real run.
                   dry-run: ${{ inputs.dry-run || false }}
