@@ -1,13 +1,7 @@
-```
-██████╗ ██████╗ ██████╗
-██╔══██╗██╔══██╗██╔══██╗
-██████╔╝██████╔╝██████╔╝
-██╔══██╗██╔══██╗██╔══██╗
-██████╔╝██║  ██║██║  ██║
-╚═════╝ ╚═╝  ╚═╝╚═╝  ╚═╝
-BRR
-Make slowly changing data go brr
-```
+<p align="center"><img src="assets/images/brr.svg" width="240" alt="BRR"></p>
+<p align="center">Make slowly changing data go brr</p>
+
+---
 
 BRR is a read-only distributed key-value store that serves large, batch-computed datasets with Valkey-like performance at a fraction of the cost.
 
