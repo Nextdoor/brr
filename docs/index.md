@@ -5,6 +5,9 @@ hero:
   name: "BRR"
   text: ""
   tagline: "Fast, read-only Valkey-compatible serving for large batch-computed datasets at 10× lower costs."
+  image:
+    src: /logo.svg
+    alt: BRR logo
   actions:
     - theme: brand
       text: Quickstart
