@@ -19,19 +19,21 @@ For the opt-in reactor fairness controls and comparison matrix, see
 
 ## Latest Results (November 2026)
 
-BRR and Valkey were deployed side by side with the
+BRR, Valkey and Kvrocks were deployed with the
 [benchmark chart](https://github.com/Nextdoor/brr/tree/main/charts/benchmark)
 on dedicated i8g.2xlarge nodes, using the settings listed under
 [Benchmark Setup](#benchmark-setup) below, and driven with an identical read-only
-`memtier_benchmark` workload.
+`memtier_benchmark` workload. The Kvrocks run was added in December 2026; the
+brr and Valkey rows are the November runs and were not repeated alongside it.
 
 | Server | Throughput | p50 | p90 | p99 | p99.9 | p99.99 | max |
 |--------|-----------:|----:|----:|----:|------:|-------:|----:|
 | Valkey 9.2 (in-memory) | 923K ops/s | 0.34 ms | 0.44 ms | 0.57 ms | 0.69 ms | 0.84 ms | 3.18 ms |
 | brr, buffered I/O (page cache) | 888K ops/s | 0.35 ms | 0.47 ms | 0.61 ms | 0.75 ms | 0.97 ms | 4.58 ms |
+| Kvrocks 2.17 (block cache) | 551K ops/s | 0.57 ms | 0.75 ms | 0.94 ms | 1.15 ms | 3.10 ms | 7.52 ms |
 | brr, `O_DIRECT` (every GET reads NVMe) | 311K ops/s | 1.05 ms | 1.25 ms | 1.46 ms | 1.71 ms | 3.12 ms | 5.73 ms |
 
-![GET latency by percentile for Valkey, brr with page cache, and brr with O_DIRECT](/benchmarks/2026-11/get-latency-percentiles.svg)
+![GET latency by percentile for Valkey, brr with page cache, Kvrocks, and brr with O_DIRECT](/benchmarks/2026-11/get-latency-percentiles.svg)
 
 - **Fixed load, not peak:** memtier keeps 320 requests in flight
   (32 connections × pipeline 10), so throughput here is roughly
@@ -41,6 +43,11 @@ on dedicated i8g.2xlarge nodes, using the settings listed under
 - **Page cache:** the ~13 GB dataset fits in the kernel page cache, so brr
   serves every GET from memory. Its latency tracks Valkey's within 0.06 ms
   through p99.9.
+- **Kvrocks:** measured in memory only, because it has no direct I/O mode. The
+  dataset is fully compacted and held uncompressed in the RocksDB block cache,
+  so this is a memory-to-memory comparison with page-cache brr: at the same
+  320 requests in flight, brr serves 1.6× the throughput, with a p99.9 of
+  0.75 ms against 1.15 ms. We did not measure Kvrocks' peak throughput.
 - **`O_DIRECT`:** every GET bypasses the page cache and reads from NVMe (brr
   has no userspace block cache). At 311K ops/s brr saturates the node's NVMe
   throughput: AWS rates the i8g.2xlarge local SSD at roughly 300K random-read
@@ -51,14 +58,18 @@ on dedicated i8g.2xlarge nodes, using the settings listed under
 
 ### Benchmark Setup
 
-- **Servers:** brr and Valkey each on a dedicated **i8g.2xlarge** (8 vCPU
+- **Servers:** brr, Valkey and Kvrocks each on a dedicated **i8g.2xlarge** (8 vCPU
   Graviton4, 64 GiB RAM, local NVMe), pinned to 6 vCPU / 48 GiB with
   Guaranteed QoS.
 - **brr:** checksums skipped, CPU pinning on. The two
   brr runs differ only in `storage.directIo` (`false` for page cache, `true`
   for `O_DIRECT`).
 - **Valkey:** 9.2.0, `--io-threads 5`, `--maxmemory 40gb`, persistence off.
-- **Dataset:** 12.5M keys, 1 KiB `ycsb-compressible` values, block-aligned
+- **Kvrocks:** 2.17.0, `workers 6`, `rocksdb.block_cache_size 32768` (32 GiB),
+  otherwise the chart's `kvrocks.config` defaults (4 KiB blocks, no
+  compression). The setup Job compacts it and warms the block cache until a
+  pass has no misses.
+- **Dataset:** 12.5M keys, 1 KiB `ycsb-compressible` values; brr reads block-aligned
   SSTs (`setupJob.blockAlign: true`).
 - **Client:** `memtier_benchmark` on a separate c8g pod in the same AZ.
 - **Workload:** 100% GET, uniform random keys across the full keyspace,
@@ -72,12 +83,13 @@ memtier_benchmark -s $HOST -p $PORT \
   --distinct-client-seed \
   --randomize \
   --test-time 30 --hide-histogram \
-  --hdr-file-prefix=<brr|valkey|brr-directio>
+  --hdr-file-prefix=<brr|valkey|kvrocks|brr-directio>
 ```
 
 Raw HDR percentile distributions:
 [Valkey](/benchmarks/2026-11/valkey-latency-percentiles.txt),
 [brr (page cache)](/benchmarks/2026-11/brr-latency-percentiles.txt),
+[Kvrocks](/benchmarks/2026-11/kvrocks-latency-percentiles.txt),
 [brr (`O_DIRECT`)](/benchmarks/2026-11/brr-directio-latency-percentiles.txt).
 
 ## Setup

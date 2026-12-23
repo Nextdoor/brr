@@ -22,7 +22,7 @@ BRR is a read-only distributed key-value store that serves large, batch-computed
 
 ### Benchmark Highlights
 
-brr and Valkey 9.2 benchmarked side by side, each on a dedicated **i8g.2xlarge** ($0.69/hr on-demand; 8 vCPU Graviton4, 64 GiB RAM, local NVMe), with the same read-only `memtier_benchmark` workload (12.5M keys, 1 KiB values, uniform random GETs).
+brr, Valkey 9.2 and Kvrocks 2.17 benchmarked with each server on a dedicated **i8g.2xlarge** ($0.69/hr on-demand; 8 vCPU Graviton4, 64 GiB RAM, local NVMe), with the same read-only `memtier_benchmark` workload (12.5M keys, 1 KiB values, uniform random GETs).
 
 *Fixed load: 32 connections × pipeline 10 (320 requests in flight). This compares latency at equal load; it does not measure peak throughput.*
 
@@ -30,19 +30,21 @@ brr and Valkey 9.2 benchmarked side by side, each on a dedicated **i8g.2xlarge**
 |--------|-----------:|----:|----:|------:|
 | Valkey 9.2 (in-memory) | 923K ops/s | 0.34 ms | 0.57 ms | 0.69 ms |
 | brr, buffered I/O (page cache) | 888K ops/s | 0.35 ms | 0.61 ms | 0.75 ms |
+| Kvrocks 2.17 (block cache) | 551K ops/s | 0.57 ms | 0.94 ms | 1.15 ms |
 | brr, `O_DIRECT` (every GET reads NVMe) | 311K ops/s | 1.05 ms | 1.46 ms | 1.71 ms |
 
-![GET latency by percentile for Valkey, brr with page cache, and brr with O_DIRECT](docs/public/benchmarks/2026-11/get-latency-percentiles.svg)
+![GET latency by percentile for Valkey, brr with page cache, Kvrocks, and brr with O_DIRECT](docs/public/benchmarks/2026-11/get-latency-percentiles.svg)
 
-When the data fits in memory, brr's latency tracks Valkey's within 0.06 ms through p99.9. With `O_DIRECT`, every GET is a random read from NVMe, and brr saturates the node's NVMe throughput: the drive, not brr, sets the ceiling.
+When the data fits in memory, brr's latency tracks Valkey's within 0.06 ms through p99.9. Kvrocks, an on-disk (RocksDB) server that also had the whole dataset in memory, had a p99.9 of 1.15 ms against brr's 0.75 ms. With `O_DIRECT`, every GET is a random read from NVMe, and brr saturates the node's NVMe throughput: the drive, not brr, sets the ceiling.
 
 <details>
 <summary>Methodology</summary>
 
-- **Servers**: brr and Valkey on separate i8g.2xlarge nodes, each pinned to 6 vCPU / 48 GiB (Guaranteed QoS)
+- **Servers**: brr, Valkey and Kvrocks on separate i8g.2xlarge nodes, each pinned to 6 vCPU / 48 GiB (Guaranteed QoS)
 - **brr**: the two runs differ only in `storage.directIo`
 - **Valkey**: 9.2.0, `--io-threads 5`, persistence off
-- **Dataset**: 12.5M keys, 1 KiB `ycsb-compressible` values, block-aligned SSTs
+- **Kvrocks**: 2.17.0, 6 workers, 32 GiB block cache, no compression; fully compacted and warmed before the run. Measured in December 2026, the others in November
+- **Dataset**: 12.5M keys, 1 KiB `ycsb-compressible` values; brr reads block-aligned SSTs
 - **Client**: `memtier_benchmark` on a separate c8g pod in the same AZ; 8 threads × 4 connections, pipeline 10, 30 s, `--key-pattern=R:R --ratio=0:1`
 
 Deployed with the [benchmark chart](charts/benchmark/). See [Benchmarking](docs/development/benchmarking.md) for the full percentile breakdown, exact commands, and raw HDR data.
