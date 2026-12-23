@@ -33,7 +33,7 @@ brr and Valkey rows are the November runs and were not repeated alongside it.
 | Kvrocks 2.17 (block cache) | 551K ops/s | 0.57 ms | 0.75 ms | 0.94 ms | 1.15 ms | 3.10 ms | 7.52 ms |
 | brr, `O_DIRECT` (every GET reads NVMe) | 311K ops/s | 1.05 ms | 1.25 ms | 1.46 ms | 1.71 ms | 3.12 ms | 5.73 ms |
 
-![GET latency by percentile for Valkey, brr with page cache, Kvrocks, and brr with O_DIRECT](/benchmarks/2026-11/get-latency-percentiles.svg)
+![GET latency by percentile for Valkey, brr with page cache, Kvrocks, and brr with O_DIRECT](/benchmarks/2026-12/get-latency-percentiles.svg)
 
 - **Fixed load, not peak:** memtier keeps 320 requests in flight
   (32 connections × pipeline 10), so throughput here is roughly
@@ -47,7 +47,9 @@ brr and Valkey rows are the November runs and were not repeated alongside it.
   dataset is fully compacted and held uncompressed in the RocksDB block cache,
   so this is a memory-to-memory comparison with page-cache brr: at the same
   320 requests in flight, brr serves 1.6× the throughput, with a p99.9 of
-  0.75 ms against 1.15 ms. We did not measure Kvrocks' peak throughput.
+  0.75 ms against 1.15 ms and a p99.99 of 0.97 ms against 3.10 ms. Each row is
+  a single 30-second run, so expect the p99.99 to vary more between runs than
+  the lower percentiles. We did not measure Kvrocks' peak throughput.
 - **`O_DIRECT`:** every GET bypasses the page cache and reads from NVMe (brr
   has no userspace block cache). At 311K ops/s brr saturates the node's NVMe
   throughput: AWS rates the i8g.2xlarge local SSD at roughly 300K random-read

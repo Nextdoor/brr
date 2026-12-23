@@ -39,10 +39,11 @@ brr vs Valkey 9.2 and Kvrocks 2.17 on identical hardware (i8g.2xlarge nodes, eac
 | p50 latency | 0.34 ms | 0.35 ms | 0.57 ms | 1.05 ms |
 | p99 latency | 0.57 ms | 0.61 ms | 0.94 ms | 1.46 ms |
 | p99.9 latency | 0.69 ms | 0.75 ms | 1.15 ms | 1.71 ms |
+| p99.99 latency | 0.84 ms | 0.97 ms | 3.10 ms | 3.12 ms |
 
-![GET latency by percentile for Valkey, brr with page cache, Kvrocks, and brr with O_DIRECT](/benchmarks/2026-11/get-latency-percentiles.svg)
+![GET latency by percentile for Valkey, brr with page cache, Kvrocks, and brr with O_DIRECT](/benchmarks/2026-12/get-latency-percentiles.svg)
 
-When the working set fits in memory, brr's latency tracks Valkey's within 0.06 ms through p99.9; Kvrocks, also serving from memory, reaches 1.15 ms at p99.9. When every read goes to disk (`O_DIRECT`), brr saturates the node's NVMe throughput at 311K ops/s with sub-2 ms p99.9 — and the dataset no longer has to fit in RAM. See [Benchmarking](/development/benchmarking#latest-results-november-2026) for the full methodology.
+When the working set fits in memory, brr's latency tracks Valkey's within 0.06 ms through p99.9; Kvrocks, also serving from memory, reaches 1.15 ms at p99.9 and 3.10 ms at p99.99, where brr stays under 1 ms. When every read goes to disk (`O_DIRECT`), brr saturates the node's NVMe throughput at 311K ops/s with sub-2 ms p99.9 — and the dataset no longer has to fit in RAM. See [Benchmarking](/development/benchmarking#latest-results-november-2026) for the full methodology.
 
 The figures above are illustrative workload measurements and cost estimates,
 not implementation guarantees or current pricing. See [Benchmarking](/development/benchmarking)

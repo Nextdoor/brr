@@ -26,16 +26,16 @@ brr, Valkey 9.2 and Kvrocks 2.17 benchmarked with each server on a dedicated **i
 
 *Fixed load: 32 connections × pipeline 10 (320 requests in flight). This compares latency at equal load; it does not measure peak throughput.*
 
-| Server | Throughput | p50 | p99 | p99.9 |
-|--------|-----------:|----:|----:|------:|
-| Valkey 9.2 (in-memory) | 923K ops/s | 0.34 ms | 0.57 ms | 0.69 ms |
-| brr, buffered I/O (page cache) | 888K ops/s | 0.35 ms | 0.61 ms | 0.75 ms |
-| Kvrocks 2.17 (block cache) | 551K ops/s | 0.57 ms | 0.94 ms | 1.15 ms |
-| brr, `O_DIRECT` (every GET reads NVMe) | 311K ops/s | 1.05 ms | 1.46 ms | 1.71 ms |
+| Server | Throughput | p50 | p99 | p99.9 | p99.99 |
+|--------|-----------:|----:|----:|------:|-------:|
+| Valkey 9.2 (in-memory) | 923K ops/s | 0.34 ms | 0.57 ms | 0.69 ms | 0.84 ms |
+| brr, buffered I/O (page cache) | 888K ops/s | 0.35 ms | 0.61 ms | 0.75 ms | 0.97 ms |
+| Kvrocks 2.17 (block cache) | 551K ops/s | 0.57 ms | 0.94 ms | 1.15 ms | 3.10 ms |
+| brr, `O_DIRECT` (every GET reads NVMe) | 311K ops/s | 1.05 ms | 1.46 ms | 1.71 ms | 3.12 ms |
 
-![GET latency by percentile for Valkey, brr with page cache, Kvrocks, and brr with O_DIRECT](docs/public/benchmarks/2026-11/get-latency-percentiles.svg)
+![GET latency by percentile for Valkey, brr with page cache, Kvrocks, and brr with O_DIRECT](docs/public/benchmarks/2026-12/get-latency-percentiles.svg)
 
-When the data fits in memory, brr's latency tracks Valkey's within 0.06 ms through p99.9. Kvrocks, an on-disk (RocksDB) server that also had the whole dataset in memory, had a p99.9 of 1.15 ms against brr's 0.75 ms. With `O_DIRECT`, every GET is a random read from NVMe, and brr saturates the node's NVMe throughput: the drive, not brr, sets the ceiling.
+When the data fits in memory, brr's latency tracks Valkey's within 0.06 ms through p99.9. Kvrocks, an on-disk (RocksDB) server that also had the whole dataset in memory, had a p99.9 of 1.15 ms against brr's 0.75 ms, and a p99.99 of 3.10 ms against 0.97 ms. With `O_DIRECT`, every GET is a random read from NVMe, and brr saturates the node's NVMe throughput: the drive, not brr, sets the ceiling.
 
 <details>
 <summary>Methodology</summary>
