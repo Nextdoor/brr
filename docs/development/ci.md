@@ -54,12 +54,13 @@ review job is skipped.
 `ghcr-cleanup.yml` runs daily and deletes `main-<sha8>` and `test-<sha8>`
 images of `brr` and `brr-tools` from GHCR once they are more than 30 days old,
 along with untagged images that no tag refers to. It always keeps release
-images and the 10 newest non-release images past the age limit. Don't pin a
+images and the latest `main-<sha8>` image, whatever its age. Don't pin a
 long-lived deployment to a `main-<sha8>` tag; use a release.
 
 Publishing a release retags the `main-<sha8>` image of the tagged commit
 without rebuilding it, so release only commits whose image still exists. The
-draft release targets the tip of `main`, whose image is kept.
+draft release targets the tip of `main`, whose image is kept once its build
+has succeeded.
 
 A manual run (Actions → GHCR Cleanup → Run workflow) is a dry run unless you
 clear the `dry-run` box. The workflow's repository needs the Admin role on both
