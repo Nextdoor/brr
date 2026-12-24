@@ -81,12 +81,29 @@ pub(crate) fn build_uncompressed_full_filter_sst(
     name: &str,
     entries: &[(&[u8], &[u8])],
 ) -> PathBuf {
+    build_full_filter_sst(dir, name, entries, ChecksumType::NoChecksum)
+}
+
+pub(crate) fn build_crc32c_full_filter_sst(
+    dir: &Path,
+    name: &str,
+    entries: &[(&[u8], &[u8])],
+) -> PathBuf {
+    build_full_filter_sst(dir, name, entries, ChecksumType::CRC32c)
+}
+
+fn build_full_filter_sst(
+    dir: &Path,
+    name: &str,
+    entries: &[(&[u8], &[u8])],
+    checksum_type: ChecksumType,
+) -> PathBuf {
     let path = dir.join(name);
     let mut options = Options::default();
     let mut block_options = BlockBasedOptions::default();
     block_options.set_index_type(rocksdb::BlockBasedIndexType::BinarySearch);
     block_options.set_bloom_filter(10.0, false);
-    block_options.set_checksum_type(ChecksumType::NoChecksum);
+    block_options.set_checksum_type(checksum_type);
     options.set_block_based_table_factory(&block_options);
     options.set_compression_type(DBCompressionType::None);
 

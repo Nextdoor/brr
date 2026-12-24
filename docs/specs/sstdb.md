@@ -117,6 +117,9 @@ positives (~1% at 10 bits/key) pay both the probe and the lookup it failed to
 skip.
 
 Results are identical under either ordering; only the work performed differs.
+The exception is an SST whose full filter block holds no filter bits (see
+[sstfile](sstfile.md#compatibility-principles)): its filter rejects keys that
+are present, so the default ordering still finds them in resident blocks.
 The flag has no effect when `use_bloom_filters` is false, and like that flag it
 is read at store-open time. For `serve-in-place` benchmarks, which do not read
 the TOML config, `BRR_BLOOM_FIRST=1` enables the ordering the same way
