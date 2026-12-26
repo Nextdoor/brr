@@ -221,7 +221,7 @@ pub struct StorageConfig {
     /// Probe the bloom filter before the resident mmap check instead of only
     /// before the disk read.
     ///
-    /// A bloom negative is definitive, so probing first lets absent-key
+    /// A bloom negative is treated as definitive, so probing first lets absent-key
     /// lookups skip the residency-probe syscall entirely (benchmarked warm
     /// absent-key GETs drop ~5-9x), at the cost of one probe (~14-17% on
     /// warm present-key GETs). Wins for keyspaces

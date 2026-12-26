@@ -276,13 +276,13 @@ impl<R: BlockReader> SstReader<R> {
                                             .push((sep_key, PartitionBloomFilter::Parsed(filter)));
                                     }
                                     CompatBloomFilter::AlwaysFalse(reason) => {
-                                        // A too-short filter block means we
-                                        // cannot determine membership — be
-                                        // conservative to avoid false negatives.
+                                        // RocksDB treats this partition as having
+                                        // no keys. We deliberately differ: an empty
+                                        // or damaged partition must not hide keys.
                                         warn!(
                                         file_id = reader.file_id(),
                                         reason,
-                                        "partitioned bloom block too short; using always-true bloom filter for this partition"
+                                        "partitioned bloom block has no filter bits; using always-true bloom filter for this partition"
                                     );
                                         partitions
                                             .push((sep_key, PartitionBloomFilter::AlwaysTrue));
@@ -357,7 +357,7 @@ impl<R: BlockReader> SstReader<R> {
                     warn!(
                         file_id = reader.file_id(),
                         reason,
-                        "full bloom block too short; falling back to always-false bloom filter"
+                        "full bloom block has no filter bits; falling back to always-false bloom filter"
                     );
                     Some(SstBloomFilter::always_false())
                 }
