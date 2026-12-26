@@ -1762,3 +1762,37 @@ async fn test_shared_verify_budget_gates_verification_stage() {
     assert!(harness_a.contains(&file_a));
     assert!(harness_b.contains(&file_b));
 }
+
+/// A file waiting to be verified must not hold its fetch permit: with room for
+/// one fetch at a time, the next file still starts downloading.
+#[tokio::test]
+async fn test_file_waiting_for_verification_does_not_block_the_next_fetch() {
+    let temp = TempDir::new().unwrap();
+    let (mut harness, inner) = create_object_store_test(&temp);
+    let verify_budget = Arc::new(tokio::sync::Semaphore::new(0));
+    harness.set_verify_budget(verify_budget.clone());
+    let first = put_object(&inner, "data/first.sst", b"the larger file goes first").await;
+    let second = put_object(&inner, "data/second.sst", b"the smaller one").await;
+
+    let files = [&first, &second];
+    let download = harness.ensure_files(&files, 1);
+    tokio::pin!(download);
+    let both_staged = async {
+        while !files
+            .iter()
+            .all(|file| harness.staging_dir().join(file.store_filename()).exists())
+        {
+            tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+        }
+    };
+    tokio::select! {
+        result = &mut download => panic!("finished without verifying: {result:?}"),
+        staged = tokio::time::timeout(std::time::Duration::from_secs(10), both_staged) => {
+            staged.expect("the second fetch must start while the first file waits");
+        }
+    }
+
+    verify_budget.add_permits(1);
+    assert_eq!(download.await.unwrap(), 2);
+    assert!(files.iter().all(|file| harness.contains(file)));
+}

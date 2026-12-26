@@ -1,11 +1,9 @@
 use super::*;
 
-/// Create a snapshot where all groups are None (no SST data).
-async fn empty_snapshot(num_groups: u32) -> KeyspaceEngineSnapshot {
-    let groups: Vec<Option<SlotGroupPaths>> = (0..num_groups).map(|_| None).collect();
+async fn open_snapshot(groups: Vec<Option<SlotGroupPaths>>) -> KeyspaceEngineSnapshot {
     KeyspaceEngineSnapshot::open_sstdb_grouped(
         "test_ks".to_string(),
-        num_groups,
+        groups.len() as u32,
         groups,
         &SnapshotOpenOptions {
             direct_io: false,
@@ -18,6 +16,49 @@ async fn empty_snapshot(num_groups: u32) -> KeyspaceEngineSnapshot {
     )
     .await
     .unwrap()
+}
+
+/// Create a snapshot where all groups are None (no SST data).
+async fn empty_snapshot(num_groups: u32) -> KeyspaceEngineSnapshot {
+    open_snapshot((0..num_groups).map(|_| None).collect()).await
+}
+
+#[tokio::test]
+async fn memory_usage_sums_every_group() {
+    let dir = tempfile::TempDir::new().unwrap();
+    let mut table = rocksdb::BlockBasedOptions::default();
+    table.set_bloom_filter(10.0, false);
+    let mut opts = rocksdb::Options::default();
+    opts.set_block_based_table_factory(&table);
+    let group = |name: &str, keys: usize| {
+        let path = dir.path().join(name);
+        let mut writer = brr_testutil::sst::SstBuilder::new(path, &opts).unwrap();
+        for i in 0..keys {
+            writer
+                .put(format!("{i:08}").as_bytes(), &[b'v'; 64])
+                .unwrap();
+        }
+        Some(SlotGroupPaths {
+            base_paths: vec![writer.finish().unwrap()],
+        })
+    };
+    let small = open_snapshot(vec![group("a.sst", 100)])
+        .await
+        .memory_usage();
+    let large = open_snapshot(vec![group("b.sst", 5_000)])
+        .await
+        .memory_usage();
+    assert!(small.index_bytes > 0 && small.bloom_filter_bytes > 0);
+    assert!(large.index_bytes > 0 && large.bloom_filter_bytes > 0);
+
+    let both = open_snapshot(vec![group("c.sst", 100), None, group("d.sst", 5_000)])
+        .await
+        .memory_usage();
+    assert_eq!(both.index_bytes, small.index_bytes + large.index_bytes);
+    assert_eq!(
+        both.bloom_filter_bytes,
+        small.bloom_filter_bytes + large.bloom_filter_bytes
+    );
 }
 
 #[tokio::test]

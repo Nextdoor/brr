@@ -346,7 +346,7 @@ fn make_bad_file_info() -> FileInfo {
     .unwrap()
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)] // Skips the download retry delays.
 async fn test_update_download_failure_causes_degraded_after_threshold() {
     let tmp = TempDir::new().unwrap();
     let src = TempDir::new().unwrap();
@@ -359,6 +359,13 @@ async fn test_update_download_failure_causes_degraded_after_threshold() {
         .await
         .unwrap();
     verify_data_queryable(&store, &data_v1).await;
+
+    // A leftover partial download must be gone after every update, whether it
+    // fails or succeeds.
+    let plant_leftover = || {
+        std::fs::create_dir_all(store.test_staging_dir()).unwrap();
+        std::fs::write(store.test_staging_dir().join("leftover.sst"), b"partial").unwrap();
+    };
 
     // Build a bad fileset that will fail to download
     let bad_fileset = VersionedFileSet::single_group("v2".to_string(), vec![make_bad_file_info()]);
@@ -382,6 +389,7 @@ async fn test_update_download_failure_causes_degraded_after_threshold() {
     assert_eq!(store.update_state().consecutive_failures, 2);
 
     // Failure 3: state transitions to Degraded
+    plant_leftover();
     let err = store.update(&bad_fileset, DownloadMode::Startup).await;
     assert!(err.is_err());
     assert_eq!(
@@ -390,21 +398,10 @@ async fn test_update_download_failure_causes_degraded_after_threshold() {
     );
     assert_eq!(store.update_state().consecutive_failures, 3);
 
-    // Staging should be cleaned up after each failure — either removed entirely
-    // or empty (cleanup_staging removes the directory).
-    let staging_dir = tmp.path().join("staging");
-    let staging_files_remain = staging_dir.exists()
-        && std::fs::read_dir(&staging_dir)
-            .unwrap()
-            .filter_map(Result::ok)
-            .count()
-            > 0;
-    assert!(
-        !staging_files_remain,
-        "staging directory should be empty or absent after cleanup"
-    );
+    assert!(!store.test_staging_dir().exists());
 
     // Successful update recovers to Ready
+    plant_leftover();
     let (fileset_v2, data_v2) = generate_versioned_fileset(&src.path().join("v2"), "v2", 200, 20);
     store
         .update(&fileset_v2, DownloadMode::Startup)
@@ -415,6 +412,7 @@ async fn test_update_download_failure_causes_degraded_after_threshold() {
         crate::keyspace_store::KeyspaceLifecycleState::Ready
     );
     assert_eq!(store.update_state().consecutive_failures, 0);
+    assert!(!store.test_staging_dir().exists());
     verify_data_queryable(&store, &data_v2).await;
 }
 

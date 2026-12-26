@@ -64,36 +64,21 @@ fn test_compute_sha256_empty_file() {
 }
 
 #[test]
-fn test_compute_sha256_large_content() {
-    let mut file = NamedTempFile::new().unwrap();
+fn test_compute_sha256_covers_the_whole_file() {
+    // Around the 64 KiB read buffer. The data is not uniform, so hashing the
+    // wrong part of the file changes the digest too.
+    let data: Vec<u8> = (0..200_000u32).map(|i| (i % 251) as u8).collect();
+    for len in [0, 65_536, 65_537, 200_000] {
+        let mut file = NamedTempFile::new().unwrap();
+        file.write_all(&data[..len]).unwrap();
+        file.flush().unwrap();
 
-    // Write 100KB of data
-    let data = vec![b'a'; 100 * 1024];
-    file.write_all(&data).unwrap();
-    file.flush().unwrap();
-
-    // This should work with streaming (not load entire file into memory)
-    let result = compute_sha256(file.path());
-    assert!(result.is_ok());
-
-    let digest = result.unwrap();
-    assert_eq!(digest.hex().len(), 64);
-}
-
-#[test]
-fn test_verify_streaming_works() {
-    let mut file = NamedTempFile::new().unwrap();
-
-    // Write multi-buffer content (more than 64KB buffer size)
-    let data = vec![b'x'; 200 * 1024]; // 200KB
-    file.write_all(&data).unwrap();
-    file.flush().unwrap();
-
-    // Compute expected checksum
-    let expected = compute_sha256(file.path()).unwrap();
-
-    // Verify it works
-    assert!(verify_checksum(file.path(), &expected).is_ok());
+        assert_eq!(
+            compute_sha256(file.path()).unwrap(),
+            Sha256Digest::from_hash(sha2::Sha256::digest(&data[..len])),
+            "{len} bytes"
+        );
+    }
 }
 
 // ========================================================================
