@@ -443,6 +443,11 @@ fn test_zstd_clears_dictionary_between_calls() {
     let dict = PreparedDict::new(MISMATCH_DICT);
     // The frame needs its dictionary; otherwise the checks below prove nothing.
     assert_decompression_error(&block, CompressionType::Zstd, None, "zstd: ");
+    // And clearing must leave the decoder usable for frames without one.
+    let plain = size_prefixed(
+        MISMATCH_DATA.len(),
+        &zstd::encode_all(MISMATCH_DATA, 3).unwrap(),
+    );
 
     let mut ctx = DecompressContext::new().unwrap();
     let decoded = ctx
@@ -454,6 +459,12 @@ fn test_zstd_clears_dictionary_between_calls() {
         matches!(result, Err(Error::Decompression(_))),
         "buffered: {result:?}"
     );
+    ctx.decompress_into_buf(&block, CompressionType::Zstd, Some(&dict))
+        .unwrap();
+    let decoded = ctx
+        .decompress_into_buf(&plain, CompressionType::Zstd, None)
+        .unwrap();
+    assert_eq!(decoded, MISMATCH_DATA);
 
     let decoded = ctx
         .decompress(&block, CompressionType::Zstd, Some(&dict))
@@ -464,6 +475,10 @@ fn test_zstd_clears_dictionary_between_calls() {
         matches!(result, Err(Error::Decompression(_))),
         "owned: {result:?}"
     );
+    ctx.decompress(&block, CompressionType::Zstd, Some(&dict))
+        .unwrap();
+    let decoded = ctx.decompress(&plain, CompressionType::Zstd, None).unwrap();
+    assert_eq!(decoded, MISMATCH_DATA);
 }
 
 #[test]
