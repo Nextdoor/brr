@@ -524,41 +524,36 @@ async fn test_range_too_few_bytes_is_retryable() {
 async fn test_range_too_many_bytes_is_refused_before_writing() {
     use std::os::unix::fs::FileExt;
 
-    use super::directio::{DIO_ALIGN, DIO_BLOCK};
+    use super::directio::DIO_BLOCK;
 
-    // The second chunk runs past the range by more than a direct-I/O block, so
-    // a writer that accepted it would reach the file in either mode.
-    let range = DIO_ALIGN..2 * DIO_ALIGN;
-    let overrun = 2 * DIO_BLOCK;
+    // Like a full-object response: each chunk fits in the range, but together
+    // they run past it. Whole blocks, so that a writer that accepted the second
+    // one would reach the file in direct mode too.
+    let len = DIO_BLOCK as u64;
+    let range = len..2 * len;
     let untouched = vec![0xEE; 4 * DIO_BLOCK];
 
     for direct_io in [false, true] {
         let temp = TempDir::new().unwrap();
         let staging = open_staging(&temp, untouched.len() as u64);
         staging.write_all_at(&untouched, 0).unwrap();
-        let store = ScriptedRangeStore::new(
-            DIO_ALIGN,
-            vec![vec![
-                bytes::Bytes::from_static(b"0123"),
-                bytes::Bytes::from(vec![0x11; overrun]),
-            ]],
-        );
+        let chunk = bytes::Bytes::from(vec![0x11; DIO_BLOCK]);
+        let store = ScriptedRangeStore::new(len, vec![vec![chunk.clone(), chunk]]);
 
         let url = Url::parse("s3://bucket/path/test.sst").unwrap();
         let path = ObjPath::from("/path/test.sst");
         let mut ctx = test_range_fetch(&store, &url, &path, staging.clone());
         ctx.direct_io = direct_io;
         let err = ctx
-            .stream_attempt(range.start, DIO_ALIGN)
+            .stream_attempt(range.start, len)
             .await
             .expect_err("over-long range delivery must error");
 
-        let delivered = 4 + overrun as u64;
         assert!(
             matches!(
                 err,
-                DownloadError::IncompleteRange { expected: DIO_ALIGN, actual, .. }
-                    if actual == delivered
+                DownloadError::IncompleteRange { expected, actual, .. }
+                    if expected == len && actual == 2 * len
             ),
             "direct_io={direct_io}: {err:?}"
         );
