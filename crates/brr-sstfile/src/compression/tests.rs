@@ -1,10 +1,86 @@
 use super::*;
 
+/// Size of the block that [`dirty_context`] leaves in the reusable buffer.
+const DIRTY_LEN: usize = 4096;
+
+/// A context whose reusable buffer already holds a larger decoded block, as on
+/// the serving path. A decoder that leaks stale bytes or depends on leftover
+/// capacity behaves differently here than on a fresh context.
+fn dirty_context() -> DecompressContext {
+    let previous = vec![b'S'; DIRTY_LEN];
+    let block = size_prefixed(DIRTY_LEN, &lz4_flex::compress(&previous));
+    let mut ctx = DecompressContext::new().unwrap();
+    assert_eq!(
+        ctx.decompress_into_buf(&block, CompressionType::Lz4, None)
+            .unwrap(),
+        previous
+    );
+    ctx
+}
+
+/// Decompress through the owned function and through the buffered serving
+/// path, the latter on a fresh context and on a [`dirty_context`], passing
+/// each result to `check` along with a label for failure messages.
+fn check_every_path(
+    data: &[u8],
+    compression: CompressionType,
+    dict: Option<&PreparedDict>,
+    check: impl Fn(&str, Result<Vec<u8>>),
+) {
+    check("owned", decompress(data, compression, dict));
+    for (path, mut ctx) in [
+        ("buffered, fresh", DecompressContext::new().unwrap()),
+        ("buffered, dirty", dirty_context()),
+    ] {
+        let result = ctx.decompress_into_buf(data, compression, dict);
+        check(path, result.map(<[u8]>::to_vec));
+    }
+}
+
+fn assert_decodes_to(
+    data: &[u8],
+    compression: CompressionType,
+    dict: Option<&PreparedDict>,
+    expected: &[u8],
+) {
+    check_every_path(data, compression, dict, |path, result| {
+        assert_eq!(result.unwrap(), expected, "{path}");
+    });
+}
+
+/// Every path must fail with an `Error::Decompression` containing `needle`.
+fn assert_decompression_error(
+    data: &[u8],
+    compression: CompressionType,
+    dict: Option<&PreparedDict>,
+    needle: &str,
+) {
+    check_every_path(data, compression, dict, |path, result| {
+        assert!(
+            matches!(result, Err(Error::Decompression(ref message)) if message.contains(needle)),
+            "{path}: expected a decompression error containing {needle:?}, got {result:?}"
+        );
+    });
+}
+
+/// A block body as RocksDB writes it for Zstd and LZ4: size prefix, payload.
+fn size_prefixed(size: usize, payload: &[u8]) -> Vec<u8> {
+    let mut block = Vec::new();
+    encode_varint32(&mut block, size as u32);
+    block.extend_from_slice(payload);
+    block
+}
+
+fn zstd_compress_with_dict(data: &[u8], dict: &[u8]) -> Vec<u8> {
+    let dict = zstd::dict::EncoderDictionary::copy(dict, 3);
+    let mut compressor = zstd::bulk::Compressor::with_prepared_dictionary(&dict).unwrap();
+    compressor.compress(data).unwrap()
+}
+
 #[test]
 fn test_no_compression() {
     let data = b"hello world";
-    let result = decompress(data, CompressionType::None, None).unwrap();
-    assert_eq!(result, data);
+    assert_decodes_to(data, CompressionType::None, None, data);
 }
 
 #[test]
@@ -125,8 +201,7 @@ fn test_zstd_roundtrip() {
     let mut rocksdb_format = Vec::new();
     encode_varint32(&mut rocksdb_format, original.len() as u32);
     rocksdb_format.extend_from_slice(&compressed);
-    let decompressed = decompress(&rocksdb_format, CompressionType::Zstd, None).unwrap();
-    assert_eq!(decompressed, original);
+    assert_decodes_to(&rocksdb_format, CompressionType::Zstd, None, original);
 }
 
 #[test]
@@ -136,7 +211,7 @@ fn test_zstd_invalid_data() {
     let mut bad_data = Vec::new();
     encode_varint32(&mut bad_data, 100);
     bad_data.extend_from_slice(b"not valid zstd");
-    assert!(decompress(&bad_data, CompressionType::Zstd, None).is_err());
+    assert_decompression_error(&bad_data, CompressionType::Zstd, None, "zstd: ");
 }
 
 #[test]
@@ -181,8 +256,7 @@ fn test_snappy_roundtrip() {
     let original = b"hello world, this is test data for snappy compression";
     let mut encoder = snap::raw::Encoder::new();
     let compressed = encoder.compress_vec(original).unwrap();
-    let decompressed = decompress(&compressed, CompressionType::Snappy, None).unwrap();
-    assert_eq!(decompressed, original);
+    assert_decodes_to(&compressed, CompressionType::Snappy, None, original);
 }
 
 #[test]
@@ -202,11 +276,7 @@ fn test_snappy_rejects_oversized_decompressed_len() {
         }
     }
 
-    let err = decompress(&encoded, CompressionType::Snappy, None).unwrap_err();
-    assert!(
-        matches!(err, Error::Decompression(ref message) if message.contains("size too large")),
-        "unexpected error: {err:?}"
-    );
+    assert_decompression_error(&encoded, CompressionType::Snappy, None, "size too large");
 }
 
 #[test]
@@ -217,8 +287,7 @@ fn test_lz4_roundtrip() {
     let mut rocksdb_format = Vec::new();
     encode_varint32(&mut rocksdb_format, original.len() as u32);
     rocksdb_format.extend_from_slice(&compressed);
-    let decompressed = decompress(&rocksdb_format, CompressionType::Lz4, None).unwrap();
-    assert_eq!(decompressed, original);
+    assert_decodes_to(&rocksdb_format, CompressionType::Lz4, None, original);
 }
 
 #[test]
@@ -242,11 +311,7 @@ fn test_zstd_rejects_oversized_size_prefix() {
     }
     oversized.extend_from_slice(b"not-used");
 
-    let err = decompress(&oversized, CompressionType::Zstd, None).unwrap_err();
-    assert!(
-        matches!(err, Error::Decompression(ref message) if message.contains("size too large")),
-        "unexpected error: {err:?}"
-    );
+    assert_decompression_error(&oversized, CompressionType::Zstd, None, "size too large");
 }
 
 #[test]
@@ -267,11 +332,7 @@ fn test_lz4_rejects_oversized_size_prefix() {
     }
     oversized.extend_from_slice(b"not-used");
 
-    let err = decompress(&oversized, CompressionType::Lz4, None).unwrap_err();
-    assert!(
-        matches!(err, Error::Decompression(ref message) if message.contains("size too large")),
-        "unexpected error: {err:?}"
-    );
+    assert_decompression_error(&oversized, CompressionType::Lz4, None, "size too large");
 }
 
 #[test]
@@ -282,8 +343,7 @@ fn test_lz4hc_roundtrip() {
     let mut rocksdb_format = Vec::new();
     encode_varint32(&mut rocksdb_format, original.len() as u32);
     rocksdb_format.extend_from_slice(&compressed);
-    let decompressed = decompress(&rocksdb_format, CompressionType::Lz4hc, None).unwrap();
-    assert_eq!(decompressed, original);
+    assert_decodes_to(&rocksdb_format, CompressionType::Lz4hc, None, original);
 }
 
 #[test]
@@ -300,16 +360,138 @@ fn test_lz4_dict_roundtrip() {
     encode_varint32(&mut rocksdb_format, original.len() as u32);
     rocksdb_format.extend_from_slice(&compressed);
 
-    // Decompress with dictionary via our decompress() function
     let prepared = PreparedDict::new(dict);
-    let decompressed = decompress(&rocksdb_format, CompressionType::Lz4, Some(&prepared)).unwrap();
-    assert_eq!(decompressed, original);
+    assert_decodes_to(
+        &rocksdb_format,
+        CompressionType::Lz4,
+        Some(&prepared),
+        original,
+    );
+}
+
+#[test]
+#[cfg_attr(miri, ignore = "exercises the zstd C library")]
+fn test_zstd_dict_roundtrip() {
+    let original = b"hello world field_id field_id this is test data for zstd dict compression";
+    let dict = b"hello world field_id this is common prefix data used as dictionary bytes";
+    let block = size_prefixed(original.len(), &zstd_compress_with_dict(original, dict));
+    let prepared = PreparedDict::new(dict);
+    assert_decodes_to(&block, CompressionType::Zstd, Some(&prepared), original);
+}
+
+/// The size prefix must equal the decoded length, as in RocksDB. A payload
+/// that decodes to fewer bytes used to be returned padded with the previous
+/// block's bytes (LZ4, buffered) or silently short (every other path), and a
+/// longer Zstd frame was accepted when the reused buffer had spare capacity.
+fn check_size_prefix_mismatch(
+    compression: CompressionType,
+    payload: &[u8],
+    dict: Option<&PreparedDict>,
+    original: &[u8],
+) {
+    let len = original.len();
+    // Control: the payload itself is valid.
+    assert_decodes_to(&size_prefixed(len, payload), compression, dict, original);
+    // All prefixes are below DIRTY_LEN, so the dirty buffer has both stale
+    // bytes to leak and capacity to spare.
+    for prefix in [0, len - 1, len + 1, 1000] {
+        check_every_path(
+            &size_prefixed(prefix, payload),
+            compression,
+            dict,
+            |path, result| {
+                assert!(
+                    matches!(result, Err(Error::Decompression(_))),
+                    "{path}: prefix {prefix} for {len} bytes: {result:?}"
+                );
+            },
+        );
+    }
+}
+
+const MISMATCH_DATA: &[u8] = b"hello world field_id 0123456789 field_id";
+const MISMATCH_DICT: &[u8] = b"hello world field_id common prefix bytes used as a dictionary";
+
+#[test]
+fn test_lz4_rejects_size_prefix_mismatch() {
+    let payload = lz4_flex::compress(MISMATCH_DATA);
+    for compression in [CompressionType::Lz4, CompressionType::Lz4hc] {
+        check_size_prefix_mismatch(compression, &payload, None, MISMATCH_DATA);
+    }
+    let payload = lz4_flex::block::compress_with_dict(MISMATCH_DATA, MISMATCH_DICT);
+    let dict = PreparedDict::new(MISMATCH_DICT);
+    check_size_prefix_mismatch(CompressionType::Lz4, &payload, Some(&dict), MISMATCH_DATA);
+}
+
+#[test]
+#[cfg_attr(miri, ignore = "exercises the zstd C library")]
+fn test_zstd_rejects_size_prefix_mismatch() {
+    let payload = zstd::encode_all(MISMATCH_DATA, 3).unwrap();
+    check_size_prefix_mismatch(CompressionType::Zstd, &payload, None, MISMATCH_DATA);
+    let payload = zstd_compress_with_dict(MISMATCH_DATA, MISMATCH_DICT);
+    let dict = PreparedDict::new(MISMATCH_DICT);
+    check_size_prefix_mismatch(CompressionType::Zstd, &payload, Some(&dict), MISMATCH_DATA);
+}
+
+/// Decoding without a dictionary must clear the one bound by an earlier call:
+/// it may belong to another SST, or have been freed.
+#[test]
+#[cfg_attr(miri, ignore = "exercises the zstd C library")]
+fn test_zstd_clears_dictionary_between_calls() {
+    let payload = zstd_compress_with_dict(MISMATCH_DATA, MISMATCH_DICT);
+    let block = size_prefixed(MISMATCH_DATA.len(), &payload);
+    let dict = PreparedDict::new(MISMATCH_DICT);
+    // The frame needs its dictionary; otherwise the checks below prove nothing.
+    assert_decompression_error(&block, CompressionType::Zstd, None, "zstd: ");
+    // And clearing must leave the decoder usable for frames without one. Same
+    // length but different bytes, so returning the previous block would fail.
+    let plain_data: Vec<u8> = MISMATCH_DATA.iter().rev().copied().collect();
+    let plain = size_prefixed(
+        plain_data.len(),
+        &zstd::encode_all(&plain_data[..], 3).unwrap(),
+    );
+
+    let mut ctx = DecompressContext::new().unwrap();
+    let decoded = ctx
+        .decompress_into_buf(&block, CompressionType::Zstd, Some(&dict))
+        .unwrap();
+    assert_eq!(decoded, MISMATCH_DATA);
+    let result = ctx.decompress_into_buf(&block, CompressionType::Zstd, None);
+    assert!(
+        matches!(result, Err(Error::Decompression(_))),
+        "buffered: {result:?}"
+    );
+    ctx.decompress_into_buf(&block, CompressionType::Zstd, Some(&dict))
+        .unwrap();
+    let decoded = ctx
+        .decompress_into_buf(&plain, CompressionType::Zstd, None)
+        .unwrap();
+    assert_eq!(decoded, plain_data);
+
+    let decoded = ctx
+        .decompress(&block, CompressionType::Zstd, Some(&dict))
+        .unwrap();
+    assert_eq!(decoded, MISMATCH_DATA);
+    let result = ctx.decompress(&block, CompressionType::Zstd, None);
+    assert!(
+        matches!(result, Err(Error::Decompression(_))),
+        "owned: {result:?}"
+    );
+    ctx.decompress(&block, CompressionType::Zstd, Some(&dict))
+        .unwrap();
+    let decoded = ctx.decompress(&plain, CompressionType::Zstd, None).unwrap();
+    assert_eq!(decoded, plain_data);
 }
 
 #[test]
 fn test_unsupported_compression() {
     let data = b"data";
-    assert!(decompress(data, CompressionType::Zlib, None).is_err());
+    check_every_path(data, CompressionType::Zlib, None, |path, result| {
+        assert!(
+            matches!(result, Err(Error::UnsupportedCompression(code)) if code == CompressionType::Zlib as u8),
+            "{path}: {result:?}"
+        );
+    });
 }
 
 #[test]

@@ -257,6 +257,8 @@ Block decompression is applied after checksum verification.
 | LZ4HC | 0x05 | Same decompression as LZ4 |
 | Zstd | 0x07 | `zstd` crate, varint32 size prefix, optional dictionary |
 
+**Size prefix:** An LZ4 or Zstd payload must decode to exactly the number of bytes its size prefix declares, as in RocksDB. A shorter or longer result is a `Decompression` error, regardless of what the reusable buffer held before.
+
 **Compression dictionary:** Loaded from the `rocksdb.compression_dict` metaindex entry at open time. The raw dictionary bytes are passed to `zstd::bulk::Decompressor::with_dictionary()` for Zstd blocks. LZ4 dictionary decompression uses `lz4_flex::decompress_with_dict()`. A dictionary that carries the zstd dictionary magic (`0xEC30A437`) but a corrupt body cannot be digested into a decoder dictionary; the Zstd path surfaces this as a decompression error rather than aborting, and the LZ4 path is unaffected (it consumes the raw bytes directly).
 
 ---
