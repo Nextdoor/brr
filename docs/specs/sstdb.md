@@ -98,8 +98,8 @@ GET and multi-GET share this ordering (`try_use_resident_data_block`, then bloom
 
 `[storage].bloom_filters_first = true` (default `false`) moves the bloom probe
 ahead of the resident-mmap probe: step 3 runs before step 2. A bloom negative is
-definitive — there are no false negatives over a complete snapshot — so an
-absent key then returns without the residency-probe syscall. Multi-GET applies
+treated as definitive — there are no false negatives over a complete snapshot,
+apart from the short-filter exception below — so an absent key then returns without the residency-probe syscall. Multi-GET applies
 the same reordering per block group: bloom-rejected keys drop out before the
 group's resident search, and a group whose keys are all rejected is skipped
 entirely.

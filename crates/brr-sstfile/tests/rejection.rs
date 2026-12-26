@@ -2312,11 +2312,14 @@ const SHORT_FILTER_ABSENT_KEY: &[u8] = b"k0025";
 /// Full filter bodies, and whether the keys stay visible. An empty block is
 /// ignored, 1 to 5 bytes hold no filter bits so no keys, and 6 zero bytes carry
 /// a zero probe count, which always matches.
-const SHORT_FULL_FILTERS: [(&[u8], bool); 5] = [
+const SHORT_FULL_FILTERS: [(&[u8], bool); 8] = [
     (&[], true),
     (&[0], false),
     (&[0; 4], false),
     (&[0; 5], false),
+    (&[0xff, 0, 6, 0, 0], false),
+    (&[0xfe, 0, 6, 0, 0], false),
+    (&[6, 1, 0, 0, 0], false),
     (&[0; 6], true),
 ];
 

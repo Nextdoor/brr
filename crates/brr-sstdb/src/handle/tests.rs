@@ -423,5 +423,11 @@ async fn test_lookups_behind_a_full_filter_without_filter_bits() {
             "{case}"
         );
         assert_eq!(inner.readers[0].reads.get(), reads, "{case}");
+
+        // An absent key costs a read only when the filter is ignored. The
+        // fixture's original filter would reject it.
+        let inner = open_counting_store(&path, bloom_filters_first, resident).await;
+        assert_eq!(inner.get(b"middle").await.unwrap(), None, "{case}");
+        assert_eq!(inner.readers[0].reads.get(), reads, "{case}");
     }
 }

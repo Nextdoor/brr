@@ -263,7 +263,7 @@ Block decompression is applied after checksum verification.
 
 ## Bloom Filters
 
-Bloom filters accelerate point lookups by skipping data block reads for keys that are definitely not in a file. A `false` result is definitive; a `true` result means "maybe present."
+Bloom filters accelerate point lookups by skipping data block reads for keys that are definitely not in a file. A `false` result is treated as definitive; a `true` result means "maybe present." The one filter that returns `false` for keys that are present is a full filter block with no filter bits (see [Compatibility Principles](#compatibility-principles)).
 
 Loading them is a per-open choice. The store opts out when the operator disables bloom filters ([sstdb: Disabling Bloom Filters](./sstdb.md#disabling-bloom-filters)); the file then behaves as if it carried no filter — filter blocks are never read, checksum-verified, or parsed, and `take_bloom_filter()` yields nothing. Validation that depends only on file properties (Ribbon policy name, prefix-only filters) is unaffected by the choice.
 
