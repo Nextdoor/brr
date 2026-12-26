@@ -27,15 +27,29 @@ fn test_verify_masked_crc32c() {
 #[test]
 fn test_context_checksum_disabled() {
     assert_eq!(checksum_modifier_for_context(0, 12345), 0);
+    assert_eq!(checksum_modifier_for_context(0, 0x3_0000_1000), 0);
 }
 
+/// `base ^ (lower32(offset) + upper32(offset))`, from RocksDB's
+/// `ChecksumModifierForContext`.
 #[test]
 fn test_context_checksum_enabled() {
-    let modifier = checksum_modifier_for_context(0xDEADBEEF, 0x1000);
-    assert_ne!(modifier, 0);
-    // Different offsets produce different modifiers
-    let modifier2 = checksum_modifier_for_context(0xDEADBEEF, 0x2000);
-    assert_ne!(modifier, modifier2);
+    for (offset, modifier) in [
+        (0, 0xDEAD_BEEF),
+        (0x1000, 0xDEAD_AEEF),
+        (0xFFFF_FFFF, 0x2152_4110),
+        // Past 4 GiB the upper half counts too.
+        (0x1_0000_0000, 0xDEAD_BEEE),
+        (0x3_0000_1000, 0xDEAD_AEEC),
+        // The sum wraps to 1.
+        (0x2_FFFF_FFFF, 0xDEAD_BEEE),
+    ] {
+        assert_eq!(
+            checksum_modifier_for_context(0xDEAD_BEEF, offset),
+            modifier,
+            "offset={offset:#x}"
+        );
+    }
 }
 
 #[test]

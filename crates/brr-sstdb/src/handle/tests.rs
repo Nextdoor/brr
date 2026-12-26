@@ -279,13 +279,14 @@ fn write_filtered_sst(path: &std::path::Path) {
 /// Open `path` as a store whose single reader is a [`ResidentCountingReader`].
 async fn open_counting_store(
     path: &std::path::Path,
+    verify_checksums: bool,
     bloom_filters_first: bool,
     resident: bool,
 ) -> StoreHandleInner<ResidentCountingReader> {
     let mut store = ReadOnlySstStore::open(
         &[path.to_path_buf()],
         false,
-        true,
+        verify_checksums,
         false,
         true,
         brr_sstfile::EntrySizeLimits::default(),
@@ -311,7 +312,7 @@ async fn test_default_ordering_probes_residency_for_absent_key() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("f.sst");
     write_filtered_sst(&path);
-    let inner = open_counting_store(&path, false, true).await;
+    let inner = open_counting_store(&path, true, false, true).await;
 
     assert_eq!(inner.get(b"middle").await.unwrap(), None);
     assert_eq!(inner.readers[0].resident_probes.get(), 1);
@@ -325,7 +326,7 @@ async fn test_bloom_first_skips_residency_probe_for_absent_key() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("f.sst");
     write_filtered_sst(&path);
-    let inner = open_counting_store(&path, true, true).await;
+    let inner = open_counting_store(&path, true, true, true).await;
 
     assert_eq!(inner.get(b"middle").await.unwrap(), None);
     assert_eq!(
@@ -408,7 +409,7 @@ async fn test_lookups_behind_a_full_filter_without_filter_bits() {
         replace_full_filter(&path, body).await;
         let expected = |value: &'static [u8]| found.then(|| Bytes::from_static(value));
 
-        let inner = open_counting_store(&path, bloom_filters_first, resident).await;
+        let inner = open_counting_store(&path, true, bloom_filters_first, resident).await;
         assert_eq!(
             inner.get(b"alpha").await.unwrap(),
             expected(b"one"),
@@ -416,7 +417,7 @@ async fn test_lookups_behind_a_full_filter_without_filter_bits() {
         );
         assert_eq!(inner.readers[0].reads.get(), reads, "{case}");
 
-        let inner = open_counting_store(&path, bloom_filters_first, resident).await;
+        let inner = open_counting_store(&path, true, bloom_filters_first, resident).await;
         assert_eq!(
             inner.multi_get(&[b"alpha", b"omega"]).await.unwrap(),
             [expected(b"one"), expected(b"last")],
@@ -426,8 +427,76 @@ async fn test_lookups_behind_a_full_filter_without_filter_bits() {
 
         // An absent key costs a read only when the filter is ignored. The
         // fixture's original filter would reject it.
-        let inner = open_counting_store(&path, bloom_filters_first, resident).await;
+        let inner = open_counting_store(&path, true, bloom_filters_first, resident).await;
         assert_eq!(inner.get(b"middle").await.unwrap(), None, "{case}");
         assert_eq!(inner.readers[0].reads.get(), reads, "{case}");
+    }
+}
+
+/// The checksum setting decides whether a data block with a bad checksum is an
+/// error, on the resident and the read path.
+#[tokio::test]
+#[cfg_attr(miri, ignore = "builds a RocksDB fixture (FFI)")]
+async fn test_checksum_setting_applies_to_every_data_block_read() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("f.sst");
+    let mut opts = rocksdb::Options::default();
+    let mut block_opts = rocksdb::BlockBasedOptions::default();
+    block_opts.set_checksum_type(rocksdb::ChecksumType::CRC32c);
+    // One entry per block.
+    block_opts.set_block_size(1);
+    opts.set_block_based_table_factory(&block_opts);
+    let mut builder = brr_testutil::sst::SstBuilder::new(&path, &opts).unwrap();
+    for key in [b"a", b"b", b"c"] {
+        builder.put(key, b"value").unwrap();
+    }
+    builder.finish().unwrap();
+
+    let reader = brr_sstfile::TokioBlockReader::open(&path).await.unwrap();
+    let mut sst = brr_sstfile::SstReader::open(reader).await.unwrap();
+    let blocks = sst.take_data_block_entries().unwrap();
+    assert_eq!(blocks.len(), 3);
+    // Open verifies the first and last data blocks, so corrupt the middle one.
+    // Only the stored checksum changes, so the entry stays readable.
+    let handle = blocks[1].1;
+    let mut file = std::fs::read(&path).unwrap();
+    file[(handle.offset + handle.size + 1) as usize] ^= 0xff;
+    std::fs::write(&path, file).unwrap();
+
+    let value = Bytes::from_static(b"value");
+    for resident in [false, true] {
+        let inner = open_counting_store(&path, true, false, resident).await;
+        let get = inner.get(b"b").await.unwrap_err();
+        let multi_get = inner.multi_get(&[b"b"]).await.unwrap_err();
+        // A resident block with a bad checksum is an error, not a reason to
+        // read. Scans never use resident blocks, so count before scanning.
+        let reads = if resident { 0 } else { 2 };
+        assert_eq!(inner.readers[0].reads.get(), reads);
+        let scan = inner.scan(b"a", b"z", 10).await.unwrap_err();
+        let positioned = inner.scan_positioned(EngineScanCursor::START, 10).await;
+        for (op, err) in [
+            ("get", get),
+            ("multi_get", multi_get),
+            ("scan", scan),
+            ("scan_positioned", positioned.err().unwrap()),
+        ] {
+            assert!(
+                matches!(err, brr_sstfile::Error::Checksum { .. }),
+                "{op} resident={resident}: {err:?}"
+            );
+        }
+
+        let inner = open_counting_store(&path, false, false, resident).await;
+        assert_eq!(inner.get(b"b").await.unwrap(), Some(value.clone()));
+        assert_eq!(
+            inner.multi_get(&[b"a", b"b"]).await.unwrap(),
+            [Some(value.clone()), Some(value.clone())]
+        );
+        let reads = if resident { 0 } else { 3 };
+        assert_eq!(inner.readers[0].reads.get(), reads);
+        let entries = [b"a", b"b", b"c"].map(|key| (key.to_vec(), value.clone()));
+        assert_eq!(inner.scan(b"a", b"z", 10).await.unwrap(), entries);
+        let positioned = inner.scan_positioned(EngineScanCursor::START, 10).await;
+        assert_eq!(positioned.unwrap().keys, entries.map(|(key, _)| key));
     }
 }
