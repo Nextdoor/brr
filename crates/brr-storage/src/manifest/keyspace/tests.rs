@@ -369,3 +369,72 @@ fn test_positional_manifest_still_parses() {
     assert_eq!(manifest.version, "v1");
     assert_eq!(manifest.stale_after_secs, None);
 }
+
+/// Each manifest is rejected for the named fault, not for a later check.
+#[test]
+fn test_parse_rejects_one_fault_at_a_time() {
+    let json = |keyspace: &str, count: &str, groups: &[(u16, u16)]| {
+        let groups: Vec<_> = groups
+            .iter()
+            .map(|(start, end)| {
+                format!(r#"{{ "start_slot": {start}, "end_slot": {end}, "base": [] }}"#)
+            })
+            .collect();
+        format!(
+            r#"{{ "keyspace": "{keyspace}", "version": "v1", {count}
+                "slot_groups": [{}] }}"#,
+            groups.join(",")
+        )
+    };
+    let one = [(0, 16383)];
+    let two = [(0, 8191), (8192, 16383)];
+    let three = [(0, 5460), (5461, 10921), (10922, 16383)];
+    // Control: the template is valid when nothing is wrong with it.
+    for (count, groups) in [
+        (r#""num_slot_groups": 1,"#, &one[..]),
+        (r#""num_slot_groups": 2,"#, &two[..]),
+    ] {
+        let manifest = KeyspaceManifest::from_json(&json("ks", count, groups)).unwrap();
+        assert_eq!(manifest.slot_groups.len(), groups.len());
+    }
+
+    let bad_count =
+        |n: u32| format!("keyspace 'ks': num_slot_groups {n} must be a power of two in [1, 16384]");
+    let mismatch = |len: usize, n: u32| {
+        format!("keyspace 'ks': slot_groups len {len} does not match num_slot_groups {n}")
+    };
+    for (keyspace, count, groups, expected) in [
+        (
+            "",
+            r#""num_slot_groups": 1,"#,
+            &one[..],
+            "Missing required field: keyspace name is empty".to_string(),
+        ),
+        (
+            "ks",
+            "",
+            &one[..],
+            "Missing required field: keyspace 'ks' has no num_slot_groups (and remove is false)"
+                .to_string(),
+        ),
+        ("ks", r#""num_slot_groups": 0,"#, &[][..], bad_count(0)),
+        ("ks", r#""num_slot_groups": 3,"#, &three[..], bad_count(3)),
+        // The count is checked before the list, which would need 32768 entries.
+        (
+            "ks",
+            r#""num_slot_groups": 32768,"#,
+            &one[..],
+            bad_count(32768),
+        ),
+        ("ks", r#""num_slot_groups": 2,"#, &one[..], mismatch(1, 2)),
+        ("ks", r#""num_slot_groups": 1,"#, &two[..], mismatch(2, 1)),
+    ] {
+        let err = KeyspaceManifest::from_json(&json(keyspace, count, groups))
+            .expect_err(&expected)
+            .to_string();
+        assert!(
+            err.contains(&expected),
+            "expected {expected:?}, got {err:?}"
+        );
+    }
+}

@@ -804,6 +804,15 @@ impl KeyspaceStore {
         self.content_store.staging_dir()
     }
 
+    /// Make GC report every file it deletes as fully resident in page cache.
+    #[cfg(test)]
+    pub(crate) fn assume_resident_for_gc(&self) {
+        self.content_store
+            .residency_override
+            .set(|size| size)
+            .unwrap();
+    }
+
     // ========================================================================
     // Update Orchestration
     // ========================================================================

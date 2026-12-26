@@ -3,7 +3,7 @@
 //! These tests exercise internal APIs and require `pub(crate)` access.
 //! For test utilities (mocks, fixtures), see the `testutil` module.
 
-mod content_store;
+pub(crate) mod content_store;
 mod e2e;
 mod manifest_pipeline;
 mod refresh_under_load;

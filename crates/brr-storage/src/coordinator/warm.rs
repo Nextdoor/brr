@@ -37,11 +37,12 @@
 //! metric is named accordingly.
 
 use std::os::unix::io::AsRawFd;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Instant;
 
 use brr_metrics::storage::{KeyspaceWarmMetrics, WarmSkipReason};
+use brr_sstfile::pagecache::CacheStat;
 use tokio::sync::{watch, Semaphore};
 use tracing::{debug, info};
 
@@ -88,6 +89,11 @@ pub(super) struct WarmSummary {
     pub stopped_for_shutdown: bool,
 }
 
+/// Reports the page-cache residency of `[offset, offset + len)` of an open file,
+/// or `None` when it cannot be measured. A parameter of the pass so tests do not
+/// depend on whether the host's filesystem reports residency.
+type ResidencyProbe = dyn Fn(&Path, &std::fs::File, u64, u64) -> Option<CacheStat> + Send + Sync;
+
 /// Run one paced warm pass, honouring the global gate and the shutdown signal.
 ///
 /// Acquires `gate` first, so concurrent passes serialize and the configured rate
@@ -96,7 +102,19 @@ pub(super) struct WarmSummary {
 pub(super) async fn run(
     request: WarmRequest,
     gate: Arc<Semaphore>,
+    shutdown_rx: Option<watch::Receiver<bool>>,
+) -> WarmSummary {
+    let probe = |_: &Path, file: &std::fs::File, offset, len| {
+        brr_sstfile::pagecache::cachestat_pages(file.as_raw_fd(), offset, len)
+    };
+    run_with_probe(request, gate, shutdown_rx, Arc::new(probe)).await
+}
+
+async fn run_with_probe(
+    request: WarmRequest,
+    gate: Arc<Semaphore>,
     mut shutdown_rx: Option<watch::Receiver<bool>>,
+    residency: Arc<ResidencyProbe>,
 ) -> WarmSummary {
     let WarmRequest {
         keyspace,
@@ -202,10 +220,9 @@ pub(super) async fn run(
             // avoids (a few microseconds per chunk).
             let probe = {
                 let file = Arc::clone(&file);
-                tokio::task::spawn_blocking(move || {
-                    brr_sstfile::pagecache::cachestat_pages(file.as_raw_fd(), offset, len)
-                })
-                .await
+                let path = path.clone();
+                let residency = Arc::clone(&residency);
+                tokio::task::spawn_blocking(move || residency(&path, &file, offset, len)).await
             };
             if let Ok(Some(stat)) = probe {
                 if stat.fully_resident() {
