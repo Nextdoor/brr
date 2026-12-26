@@ -263,36 +263,32 @@ async fn test_warm_pass_returns_immediately_when_already_shutting_down() {
 #[tokio::test]
 async fn test_warm_pass_stops_mid_run_on_shutdown() {
     let dir = tempfile::TempDir::new().unwrap();
-    // Enough chunks that the pass cannot finish before we signal.
-    let files = vec![temp_sst(&dir, "big.sst", 64 * 1024 * 1024)];
+    let len = 4 * CHUNK_BYTES;
+    let files = vec![temp_sst(&dir, "big.sst", len as usize)];
     let (tx, rx) = watch::channel(false);
 
-    let gate = Arc::new(Semaphore::new(1));
-    // 1 MiB/s over a 64 MiB budget would take ~64 s without the shutdown check.
-    let pass = tokio::spawn(run_cold(
-        request(files, 64 * 1024 * 1024, 1024 * 1024),
-        gate,
-        Some(rx),
-    ));
-
-    tokio::time::sleep(Duration::from_millis(50)).await;
-    tx.send(true).unwrap();
-
-    let summary = tokio::time::timeout(Duration::from_secs(10), pass)
-        .await
-        .expect("shutdown must interrupt pacing")
-        .expect("pass task must not panic");
+    // Shutdown arrives while the first chunk is being handled. At 1 byte/s the
+    // pause after it would last days, so only the signal can end the pass.
+    let probe = move |_: &Path, _: &std::fs::File, _, len| {
+        tx.send(true).unwrap();
+        stat(0, len)
+    };
+    let summary = tokio::time::timeout(
+        Duration::from_secs(10),
+        run_with_probe(
+            request(files, len, 1),
+            Arc::new(Semaphore::new(1)),
+            Some(rx),
+            Arc::new(probe),
+        ),
+    )
+    .await
+    .expect("shutdown must interrupt pacing");
 
     assert!(summary.stopped_for_shutdown);
-    // It got started but nowhere near the full budget.
-    assert!(
-        summary.advised_bytes > 0,
-        "should have advised the first chunk"
-    );
-    assert!(
-        summary.advised_bytes < 64 * 1024 * 1024,
-        "should have stopped well short of the budget, advised {}",
-        summary.advised_bytes
+    assert_eq!(
+        summary.advised_bytes, CHUNK_BYTES,
+        "the chunk in progress finishes and no other starts"
     );
 }
 
@@ -370,26 +366,31 @@ async fn test_warm_pass_holds_the_gate_while_it_runs() {
 #[tokio::test]
 async fn test_only_fully_resident_chunks_are_skipped() {
     let dir = tempfile::TempDir::new().unwrap();
-    let budget = 2 * CHUNK_BYTES;
+    let size = 3 * CHUNK_BYTES;
     // The resident file comes first and is as large as the whole budget, so
     // charging for it would stop the pass before the other file is opened.
-    let files = vec![
-        temp_sst(&dir, "resident.sst", budget as usize),
-        temp_sst(&dir, "mixed.sst", 3 * CHUNK_BYTES as usize),
-    ];
+    let files = ["resident.sst", "mixed.sst"]
+        .map(|name| temp_sst(&dir, name, size as usize))
+        .to_vec();
 
-    // The mixed file's chunks are resident, partly resident, and cold.
-    let probe = |path: &Path, _: &std::fs::File, offset, len| {
-        if path.ends_with("resident.sst") || offset < CHUNK_BYTES {
-            stat(u64::MAX, len)
-        } else if offset < 2 * CHUNK_BYTES {
-            stat(1, len)
-        } else {
-            stat(0, len)
+    // The mixed file's chunks are partly resident, resident, and cold.
+    let probed = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let probe = {
+        let probed = Arc::clone(&probed);
+        move |path: &Path, _: &std::fs::File, offset, len| {
+            let name = path.file_name().unwrap().to_str().unwrap().to_string();
+            let resident_file = name == "resident.sst";
+            probed.lock().unwrap().push((name, offset / CHUNK_BYTES));
+            match offset / CHUNK_BYTES {
+                _ if resident_file => stat(u64::MAX, len),
+                0 => stat(1, len),
+                1 => stat(u64::MAX, len),
+                _ => stat(0, len),
+            }
         }
     };
     let summary = run_with_probe(
-        request(files, budget, FAST),
+        request(files, size, FAST),
         Arc::new(Semaphore::new(1)),
         None,
         Arc::new(probe),
@@ -399,12 +400,17 @@ async fn test_only_fully_resident_chunks_are_skipped() {
     assert_eq!(
         summary,
         WarmSummary {
-            advised_bytes: budget,
+            advised_bytes: 2 * CHUNK_BYTES,
             files_touched: 2,
             files_warmed: 1,
             stopped_for_shutdown: false,
         }
     );
+    let expected: Vec<_> = ["resident.sst", "mixed.sst"]
+        .into_iter()
+        .flat_map(|name| (0..3).map(move |chunk| (name.to_string(), chunk)))
+        .collect();
+    assert_eq!(*probed.lock().unwrap(), expected);
 }
 
 #[test]

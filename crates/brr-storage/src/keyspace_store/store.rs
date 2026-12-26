@@ -809,7 +809,7 @@ impl KeyspaceStore {
     pub(crate) fn assume_resident_for_gc(&self) {
         self.content_store
             .residency_override
-            .set(|size| size)
+            .set(|_, size| size)
             .unwrap();
     }
 

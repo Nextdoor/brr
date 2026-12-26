@@ -219,7 +219,14 @@ fn test_gc_reports_the_residency_of_deleted_files_only() {
     // Half of every file is resident, except the 7-byte one, which is cold.
     store
         .residency_override
-        .set(|size| if size == 7 { 0 } else { size / 2 })
+        .set(|path, size| {
+            assert!(path.exists(), "residency must be measured before deletion");
+            if size == 7 {
+                0
+            } else {
+                size / 2
+            }
+        })
         .unwrap();
 
     let files = [

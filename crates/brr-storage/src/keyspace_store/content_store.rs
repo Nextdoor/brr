@@ -68,10 +68,10 @@ impl GcOutcome {
 pub struct ContentStore {
     store_dir: PathBuf,
     staging_dir: PathBuf,
-    /// Replaces the page-cache probe with a function of the file's size, so GC
+    /// Replaces the page-cache probe, given the file's path and size, so GC
     /// tests do not depend on the host's filesystem reporting residency.
     #[cfg(test)]
-    pub(crate) residency_override: std::sync::OnceLock<fn(u64) -> u64>,
+    pub(crate) residency_override: std::sync::OnceLock<fn(&Path, u64) -> u64>,
 }
 
 impl ContentStore {
@@ -294,7 +294,7 @@ impl ContentStore {
     fn measure_resident_bytes(&self, path: &Path, size: u64) -> u64 {
         #[cfg(test)]
         if let Some(measure) = self.residency_override.get() {
-            return measure(size);
+            return measure(path, size);
         }
         measure_resident_bytes(path, size)
     }
