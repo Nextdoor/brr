@@ -440,65 +440,43 @@ fn test_truncated_file() {
     });
 }
 
-/// Corruption: flip bits in a data block → checksum error on read.
+/// A damaged data block opens, because open reads only the first and last ones,
+/// and fails when a lookup reads it.
 #[test]
 fn test_corrupted_data_block() {
     brr_testutil::uring::start(async {
-        let data = build_simple_sst_bytes();
-
-        // Flip bits in the first data block (starts near offset 0)
-        let mut corrupted = data.clone();
-        corrupted[10] ^= 0xFF;
-
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("corrupt_data.sst");
+        let mut opts = rocksdb::Options::default();
+        let mut block_opts = rocksdb::BlockBasedOptions::default();
+        // One entry per block.
+        block_opts.set_block_size(1);
+        opts.set_block_based_table_factory(&block_opts);
+        let mut builder = brr_testutil::sst::SstBuilder::new(&path, &opts).unwrap();
+        for key in [b"a", b"b", b"c"] {
+            builder.put(key, b"value").unwrap();
+        }
+        builder.finish().unwrap();
+
+        let reader = brr_sstfile::TokioBlockReader::open(&path).await.unwrap();
+        let mut sst = brr_sstfile::SstReader::open(reader).await.unwrap();
+        let blocks = sst.take_data_block_entries().unwrap();
+        assert_eq!(blocks.len(), 3);
+        let mut corrupted = std::fs::read(&path).unwrap();
+        corrupted[blocks[1].1.offset as usize] ^= 0xFF;
         std::fs::write(&path, &corrupted).unwrap();
 
-        // Opening might succeed (only reads footer + index blocks),
-        // but reading a corrupted data block should fail.
-        match ReadOnlySstStore::open_with_handle(&[path], false, true).await {
-            Ok(store) => {
-                let result = store.get(b"0000").await;
-                assert!(
-                    result.is_err(),
-                    "expected checksum error on corrupted data block"
-                );
-                let err = result.unwrap_err().to_string();
-                assert!(
-                    err.contains("checksum")
-                        || err.contains("format")
-                        || err.contains("decompress"),
-                    "expected corruption error, got: {err}"
-                );
-            }
-            Err(_) => {
-                // Corruption in the first block may also affect index parsing — acceptable
-            }
+        let store = ReadOnlySstStore::open_with_handle(&[path], false, true)
+            .await
+            .unwrap();
+        for key in [b"a", b"c"] {
+            assert_eq!(
+                store.get(key).await.unwrap().as_deref(),
+                Some(&b"value"[..])
+            );
         }
-    });
-}
-
-/// Corruption: flip bits in the index block → error during open.
-#[test]
-fn test_corrupted_index_block() {
-    brr_testutil::uring::start(async {
-        let data = build_simple_sst_bytes();
-        let len = data.len();
-
-        let mut corrupted = data.clone();
-        let target = len - 60;
-        corrupted[target] ^= 0xFF;
-        corrupted[target + 1] ^= 0xFF;
-
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("corrupt_index.sst");
-        std::fs::write(&path, &corrupted).unwrap();
-
-        let result = ReadOnlySstStore::open_with_handle(&[path], false, true).await;
-        match result {
-            Err(_) => {}
-            Ok(_) => panic!("expected error when opening SST with corrupted index"),
-        }
+        let err = store.get(b"b").await.unwrap_err();
+        assert!(matches!(err, brr_sstdb::Error::Checksum { .. }), "{err:?}");
     });
 }
 

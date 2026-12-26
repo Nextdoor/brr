@@ -676,6 +676,66 @@ async fn rejects_checksum_mismatch_in_last_data_block_at_open() {
     );
 }
 
+/// Open verifies each block it reads. Filter blocks are the exception: see
+/// `filter_block_with_bad_checksum_always_matches`.
+#[tokio::test]
+async fn rejects_checksum_mismatch_in_every_block_read_at_open() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = build_crc32c_dict_partitioned_index_sst(dir.path(), "f.sst");
+    let intact = std::fs::read(&path).unwrap();
+
+    let reader = TokioBlockReader::open(&path).await.unwrap();
+    let mut sst = SstReader::open(reader).await.unwrap();
+    let footer = sst.footer().clone();
+    let read = |handle| read_and_verify_block(sst.reader(), &footer, handle, None, true);
+    let metaindex = Block::new(read(footer.metaindex_handle).await.unwrap()).unwrap();
+    let from_metaindex = |name: &[u8]| {
+        metaindex
+            .seek_block_handle_raw(name)
+            .unwrap()
+            .expect("fixture must have this block")
+    };
+    let mut blocks = vec![
+        ("metaindex".to_owned(), footer.metaindex_handle),
+        (
+            "dictionary".to_owned(),
+            from_metaindex(b"rocksdb.compression_dict"),
+        ),
+        (
+            "properties".to_owned(),
+            from_metaindex(b"rocksdb.properties"),
+        ),
+        ("top index".to_owned(), footer.index_handle),
+    ];
+    let top_index = Block::new_index(read(footer.index_handle).await.unwrap(), true).unwrap();
+    let partitions = top_index.all_block_handles().unwrap();
+    assert!(partitions.len() >= 3);
+    for (i, handle) in partitions.into_iter().enumerate() {
+        blocks.push((format!("index partition {i}"), handle));
+    }
+    let data_blocks = sst.take_data_block_entries().unwrap();
+    assert!(data_blocks.len() >= 3);
+    blocks.push(("first data block".to_owned(), data_blocks[0].1));
+    blocks.push(("last data block".to_owned(), data_blocks.last().unwrap().1));
+
+    for (block, handle) in blocks {
+        // The checksum follows the block's compression byte. Only it changes,
+        // so nothing but verification can reject the file.
+        let start = usize::try_from(handle.offset + handle.size + 1).unwrap();
+        let mut corrupt = intact.clone();
+        corrupt[start] ^= 0xff;
+        let stored = u32::from_le_bytes(corrupt[start..start + 4].try_into().unwrap());
+        std::fs::write(&path, corrupt).unwrap();
+
+        let reader = TokioBlockReader::open(&path).await.unwrap();
+        match SstReader::open(reader).await {
+            Err(Error::Checksum { expected, .. }) => assert_eq!(expected, stored, "{block}"),
+            Err(err) => panic!("{block}: expected a checksum mismatch, got {err:?}"),
+            Ok(_) => panic!("{block}: open must verify the checksum"),
+        }
+    }
+}
+
 #[tokio::test]
 async fn rejects_unknown_footer_checksum_type() {
     let dir = tempfile::tempdir().unwrap();
