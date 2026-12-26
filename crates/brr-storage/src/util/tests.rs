@@ -122,6 +122,58 @@ fn build_shared_s3_client_zero_retries() {
     assert!(store.is_ok());
 }
 
+// ── apply_s3_options ────────────────────────────────────────────
+
+#[test]
+fn apply_s3_options_reaches_the_builder() {
+    use object_store::aws::AmazonS3ConfigKey;
+    use object_store::ClientConfigKey;
+
+    let base = S3ClientOptions {
+        max_retries: 7,
+        retry_timeout: Duration::from_secs(41),
+        pool_idle_timeout: Duration::from_secs(42),
+        request_timeout: Duration::from_secs(43),
+        virtual_hosted_style: true,
+    };
+    for (allow_http, custom_endpoint, virtual_hosted_style, expected_style) in [
+        (false, false, true, "true"),
+        (true, false, false, "false"),
+        (false, true, true, "false"),
+    ] {
+        let opts = S3ClientOptions {
+            virtual_hosted_style,
+            ..base.clone()
+        };
+        let env = S3Environment {
+            allow_http,
+            custom_endpoint,
+        };
+        let builder = apply_s3_options(AmazonS3Builder::new(), &opts, env);
+        let client = |key| builder.get_config_value(&AmazonS3ConfigKey::Client(key));
+
+        assert_eq!(
+            client(ClientConfigKey::PoolIdleTimeout).as_deref(),
+            Some("42s")
+        );
+        assert_eq!(client(ClientConfigKey::Timeout).as_deref(), Some("43s"));
+        assert_eq!(
+            client(ClientConfigKey::AllowHttp),
+            Some(allow_http.to_string())
+        );
+        assert_eq!(
+            builder
+                .get_config_value(&AmazonS3ConfigKey::VirtualHostedStyleRequest)
+                .as_deref(),
+            Some(expected_style)
+        );
+        // The retry settings have no getter.
+        let debug = format!("{builder:?}");
+        assert!(debug.contains("max_retries: 7,"), "{debug}");
+        assert!(debug.contains("retry_timeout: 41s"), "{debug}");
+    }
+}
+
 // ── effective_virtual_hosted_style ──────────────────────────────
 
 #[test]

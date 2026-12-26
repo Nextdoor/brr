@@ -848,7 +848,8 @@ async fn test_e2e_update_only_downloads_changed_files() {
     );
 }
 
-/// Snapshot update that only removes keys (no overrides or additions).
+/// Snapshot update that only removes keys (no overrides or additions), applied
+/// to a store that is already serving them.
 #[tokio::test]
 async fn test_e2e_snapshot_update_removes_keys() {
     let temp_dir = TempDir::new().unwrap();
@@ -867,10 +868,38 @@ async fn test_e2e_snapshot_update_removes_keys() {
 
     let base = generate_test_data(&test_data_dir, &config).unwrap();
 
+    let manifests_dir = test_data_dir.join("manifests");
+    let storage_config = StorageConfig {
+        manifest_path: manifests_dir.to_string_lossy().to_string(),
+        data_dir: data_dir.clone(),
+        ..Default::default()
+    };
+    let coordinator = Arc::new(Coordinator::new(storage_config));
+    let mut reconciler = Reconciler::new();
+    apply_manifests(&coordinator, &mut reconciler, &manifests_dir).await;
+
+    let store = coordinator.get_store(ns).unwrap();
+    let read = |idx: u64| {
+        let store = Arc::clone(&store);
+        async move {
+            tokio_get(&store, storage_key(&format!("{ns}:{idx}")).as_bytes())
+                .await
+                .unwrap()
+        }
+    };
+
     // Delete 10 keys, no overrides or new keys
     let all_indices = pick_key_indices(&base.expected_data, ns, 50);
     let delete_indices = all_indices[..10].to_vec();
     let surviving_indices = all_indices[10..15].to_vec();
+
+    for idx in &delete_indices {
+        assert_eq!(
+            read(*idx).await.as_deref(),
+            Some(base.expected_data[&format!("{ns}:{idx}")].as_slice()),
+            "v1 must serve key {idx} before it is deleted"
+        );
+    }
 
     let update_config = SnapshotUpdateConfig {
         override_key_indices: vec![],
@@ -886,56 +915,38 @@ async fn test_e2e_snapshot_update_removes_keys() {
         base.expected_data.len() - delete_indices.len()
     );
 
-    // Full pipeline
-    let manifests_dir = test_data_dir.join("manifests");
-    let storage_config = StorageConfig {
-        manifest_path: manifests_dir.to_string_lossy().to_string(),
-        data_dir: data_dir.clone(),
-        ..Default::default()
-    };
-    let coordinator = Arc::new(Coordinator::new(storage_config));
-    let mut reconciler = Reconciler::new();
+    apply_manifests(&coordinator, &mut reconciler, &manifests_dir).await;
+    assert_eq!(store.current_version().as_deref(), Some("v2"));
 
-    let mut source = ManifestSource::new(manifests_dir.to_string_lossy().to_string());
-    let ns_manifests = source.fetch_all().await.unwrap().manifests;
+    for idx in &delete_indices {
+        assert_eq!(read(*idx).await, None, "key {idx} was deleted in v2");
+    }
+    for idx in &surviving_indices {
+        assert_eq!(
+            read(*idx).await.as_deref(),
+            Some(base.expected_data[&format!("{ns}:{idx}")].as_slice()),
+            "key {idx} was not changed in v2"
+        );
+    }
+}
 
-    let stores: HashMap<String, Arc<KeyspaceStore>> = HashMap::new();
-    let result = reconciler.reconcile(&ns_manifests, &[], &stores, None);
+/// Fetch the manifests in `dir` and carry out the resulting plan.
+async fn apply_manifests(
+    coordinator: &Coordinator,
+    reconciler: &mut Reconciler,
+    dir: &std::path::Path,
+) {
+    let mut source = ManifestSource::new(dir.to_string_lossy().to_string());
+    let manifests = source.fetch_all().await.unwrap().manifests;
+    let stores = coordinator.stores_snapshot();
+    let result = reconciler.reconcile(&manifests, &[], &stores, None);
     let ReconciliationResult::Accepted(plan) = result else {
-        panic!("Reconciliation rejected");
+        panic!("manifests rejected: {result:?}");
     };
+    assert!(!plan.actions.is_empty());
     for action in &plan.actions {
         let result = coordinator.execute_single_action(action, 8).await;
         assert!(result.success, "action failed: {:?}", result.error);
-    }
-
-    let store = coordinator.get_store(ns).unwrap();
-
-    // Deleted keys return None
-    for idx in &delete_indices {
-        let full_key = format!("{}:{}", ns, idx);
-        let actual = tokio_get(&store, storage_key(&full_key).as_bytes())
-            .await
-            .unwrap();
-        assert!(
-            actual.is_none(),
-            "deleted key {} should return None",
-            full_key
-        );
-    }
-
-    // Non-deleted keys unchanged
-    for idx in &surviving_indices {
-        let full_key = format!("{}:{}", ns, idx);
-        let actual = tokio_get(&store, storage_key(&full_key).as_bytes())
-            .await
-            .unwrap();
-        assert_eq!(
-            actual.as_deref(),
-            Some(base.expected_data[&full_key].as_slice()),
-            "surviving key {} should match base value",
-            full_key
-        );
     }
 }
 

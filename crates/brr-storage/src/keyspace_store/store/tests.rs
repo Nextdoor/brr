@@ -286,6 +286,10 @@ fn test_flush_query_flag_clears_all_serving_shards() {
     assert!(store.flush_query_flag());
 
     assert!(!store.flush_query_flag());
+
+    // Activity on the last shard alone counts.
+    shard2.mark_queried();
+    assert!(store.flush_query_flag());
 }
 
 #[test]

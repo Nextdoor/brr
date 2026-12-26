@@ -59,19 +59,35 @@ fn effective_virtual_hosted_style(configured: bool, has_custom_endpoint: bool) -
     }
 }
 
-fn has_custom_s3_endpoint() -> bool {
-    // `object_store` 0.13's `AmazonS3Builder::from_env()` recognises all
-    // three of these as the endpoint override — `AWS_ENDPOINT` and
-    // `AWS_ENDPOINT_URL` both map to the `Endpoint` key, and
-    // `AWS_ENDPOINT_URL_S3` is the S3-scoped override that takes
-    // precedence over both. Detecting any one of them is enough to
-    // conclude that path-style is the safe choice.
-    std::env::var_os("AWS_ENDPOINT").is_some()
-        || std::env::var_os("AWS_ENDPOINT_URL").is_some()
-        || std::env::var_os("AWS_ENDPOINT_URL_S3").is_some()
+/// The process environment variables that [`apply_s3_options`] depends on.
+#[derive(Clone, Copy)]
+struct S3Environment {
+    allow_http: bool,
+    custom_endpoint: bool,
 }
 
-fn apply_s3_options(builder: AmazonS3Builder, opts: &S3ClientOptions) -> AmazonS3Builder {
+impl S3Environment {
+    fn from_process() -> Self {
+        Self {
+            allow_http: env_flag_true("AWS_ALLOW_HTTP"),
+            // `object_store` 0.13's `AmazonS3Builder::from_env()` recognises all
+            // three of these as the endpoint override — `AWS_ENDPOINT` and
+            // `AWS_ENDPOINT_URL` both map to the `Endpoint` key, and
+            // `AWS_ENDPOINT_URL_S3` is the S3-scoped override that takes
+            // precedence over both. Detecting any one of them is enough to
+            // conclude that path-style is the safe choice.
+            custom_endpoint: std::env::var_os("AWS_ENDPOINT").is_some()
+                || std::env::var_os("AWS_ENDPOINT_URL").is_some()
+                || std::env::var_os("AWS_ENDPOINT_URL_S3").is_some(),
+        }
+    }
+}
+
+fn apply_s3_options(
+    builder: AmazonS3Builder,
+    opts: &S3ClientOptions,
+    env: S3Environment,
+) -> AmazonS3Builder {
     // `AmazonS3Builder::with_client_options` replaces the entire
     // `ClientOptions` struct, which would erase anything `from_env()`
     // routed into client config keys — notably `AWS_ALLOW_HTTP=true`,
@@ -81,7 +97,7 @@ fn apply_s3_options(builder: AmazonS3Builder, opts: &S3ClientOptions) -> AmazonS
     let mut client_opts = ClientOptions::new()
         .with_pool_idle_timeout(opts.pool_idle_timeout)
         .with_timeout(opts.request_timeout);
-    if env_flag_true("AWS_ALLOW_HTTP") {
+    if env.allow_http {
         client_opts = client_opts.with_allow_http(true);
     }
     let retry = RetryConfig {
@@ -90,7 +106,7 @@ fn apply_s3_options(builder: AmazonS3Builder, opts: &S3ClientOptions) -> AmazonS
         ..Default::default()
     };
     let virtual_hosted =
-        effective_virtual_hosted_style(opts.virtual_hosted_style, has_custom_s3_endpoint());
+        effective_virtual_hosted_style(opts.virtual_hosted_style, env.custom_endpoint);
     builder
         .with_virtual_hosted_style_request(virtual_hosted)
         .with_client_options(client_opts)
@@ -118,7 +134,7 @@ fn env_flag_true(name: &str) -> bool {
 pub(crate) fn parse_s3_url(url: &Url) -> Result<(Arc<dyn ObjectStore>, Path), object_store::Error> {
     let opts = S3ClientOptions::default();
     let builder = AmazonS3Builder::from_env().with_url(url.to_string());
-    let store = apply_s3_options(builder, &opts).build()?;
+    let store = apply_s3_options(builder, &opts, S3Environment::from_process()).build()?;
 
     // Extract the object path (everything after the bucket in the URL)
     let path = Path::parse(url.path())?;
@@ -147,7 +163,7 @@ pub(crate) fn build_shared_s3_client(
         })?;
 
     let builder = AmazonS3Builder::from_env().with_url(url.to_string());
-    let store = apply_s3_options(builder, opts).build()?;
+    let store = apply_s3_options(builder, opts, S3Environment::from_process()).build()?;
 
     Ok(Arc::new(store))
 }
