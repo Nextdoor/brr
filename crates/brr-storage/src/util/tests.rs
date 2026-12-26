@@ -169,7 +169,7 @@ fn apply_s3_options_reaches_the_builder() {
         );
         // The retry settings have no getter.
         let debug = format!("{builder:?}");
-        assert!(debug.contains("max_retries: 7"), "{debug}");
+        assert!(debug.contains("max_retries: 7,"), "{debug}");
         assert!(debug.contains("retry_timeout: 41s"), "{debug}");
     }
 }

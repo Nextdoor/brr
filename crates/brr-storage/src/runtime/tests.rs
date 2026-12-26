@@ -23,17 +23,25 @@ fn test_deprioritize_sets_nice_value() {
 #[test]
 #[cfg_attr(miri, ignore = "calls ioprio_set, which Miri does not support")]
 fn test_deprioritize_sets_idle_io_class() {
-    // IOPRIO_WHO_PROCESS = 1 with id 0 is the calling thread.
-    #[allow(unsafe_code)] // rustix has no ioprio_get wrapper.
+    const BEST_EFFORT: i64 = 2;
+    const IDLE: i64 = 3;
+
+    // IOPRIO_WHO_PROCESS = 1 with id 0 is the calling thread. rustix has no
+    // ioprio wrappers.
+    #[allow(unsafe_code)]
     let io_class = || unsafe { libc::syscall(libc::SYS_ioprio_get, 1, 0) } >> 13;
-    let (before, after) = std::thread::spawn(move || {
-        let before = io_class();
+    #[allow(unsafe_code)]
+    let set_io_class =
+        |class: i64| unsafe { libc::syscall(libc::SYS_ioprio_set, 1, 0, class << 13) };
+
+    std::thread::spawn(move || {
+        // The thread inherits its class, which may already be idle.
+        assert_eq!(set_io_class(BEST_EFFORT), 0);
+        assert_eq!(io_class(), BEST_EFFORT);
+
         deprioritize_current_thread();
-        (before, io_class())
+        assert_eq!(io_class(), IDLE);
     })
     .join()
     .unwrap();
-
-    assert_ne!(before, 3, "the thread must not start out idle");
-    assert_eq!(after, 3, "IOPRIO_CLASS_IDLE");
 }

@@ -610,13 +610,13 @@ async fn test_range_retry_recovers_after_bad_delivery() {
 }
 
 /// Run one file through the whole pipeline against `deliveries`, the last of
-/// which repeats. Returns the result, whether the file reached the store, and
-/// the number of GETs. One GET is one attempt: the file fits in one range, and
+/// which repeats. Returns the result, the bytes published to the store if any,
+/// and the number of GETs. One GET is one attempt: the file fits in one range, and
 /// a delivery of the right length never triggers a range-level retry.
 async fn ensure_scripted_file(
     content: &[u8],
     deliveries: &[&[u8]],
-) -> (Result<usize, DownloadError>, bool, usize) {
+) -> (Result<usize, DownloadError>, Option<Vec<u8>>, usize) {
     let temp = TempDir::new().unwrap();
     let store = create_test_store(&temp);
     let scripts = deliveries
@@ -631,7 +631,8 @@ async fn ensure_scripted_file(
     let result = downloader
         .ensure_files_with_concurrency(&store, &[&file], 1)
         .await;
-    let stored = fs::read(store.file_path(&file)).is_ok_and(|bytes| bytes == content);
+    let path = store.file_path(&file);
+    let stored = path.exists().then(|| fs::read(path).unwrap());
     (result, stored, object_store.gets.load(Ordering::SeqCst))
 }
 
@@ -641,7 +642,7 @@ async fn test_corrupt_download_is_fetched_again() {
         ensure_scripted_file(b"good bytes", &[b"bad bytes!", b"good bytes"]).await;
 
     assert_eq!(result.unwrap(), 1);
-    assert!(stored);
+    assert_eq!(stored.as_deref(), Some(&b"good bytes"[..]));
     assert_eq!(gets, 2);
 }
 
@@ -650,7 +651,7 @@ async fn test_persistent_corruption_gives_up_after_three_retries() {
     let (result, stored, gets) = ensure_scripted_file(b"good bytes", &[b"bad bytes!"]).await;
 
     assert!(matches!(result, Err(DownloadError::Verification(_))));
-    assert!(!stored);
+    assert_eq!(stored, None, "corrupt bytes must not be published");
     assert_eq!(gets, 4, "one attempt and three retries");
 }
 

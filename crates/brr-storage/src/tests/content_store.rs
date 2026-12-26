@@ -1793,6 +1793,9 @@ async fn test_file_waiting_for_verification_does_not_block_the_next_fetch() {
     }
 
     verify_budget.add_permits(1);
-    assert_eq!(download.await.unwrap(), 2);
+    let downloaded = tokio::time::timeout(std::time::Duration::from_secs(10), download)
+        .await
+        .expect("both files must finish once verification can run");
+    assert_eq!(downloaded.unwrap(), 2);
     assert!(files.iter().all(|file| harness.contains(file)));
 }
