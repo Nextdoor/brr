@@ -931,10 +931,10 @@ fn progressive_records_cleanup_and_activation_duration_on_success_and_failure() 
 }
 
 #[tokio::test]
-async fn progressive_warm_pass_ends_at_the_next_activation_deadline() {
+async fn progressive_warm_pass_runs_until_the_next_activation_deadline() {
     let fixture = Fixture::with_config(StorageConfig {
         progressive_activation_steady_state: true,
-        activation_interval_steady_state_ms: Some(50),
+        activation_interval_steady_state_ms: Some(500),
         warm_after_gc: true,
         ..StorageConfig::default()
     });
@@ -962,4 +962,9 @@ async fn progressive_warm_pass_ends_at_the_next_activation_deadline() {
         .expect("the pass must stop at the activation deadline")
         .unwrap();
     assert_eq!(summary, warm::WarmSummary::default());
+    let deadline = fixture.coordinator.next_activation.lock().unwrap().unwrap();
+    assert!(
+        tokio::time::Instant::now() >= deadline,
+        "the pass must be allowed to run until the deadline"
+    );
 }

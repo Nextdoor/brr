@@ -7,9 +7,10 @@
 //! coverage on a measurable filesystem with enough free memory, independently
 //! of the advised-byte accounting.
 //!
-//! Most tests inject the residency probe, so they run the same everywhere. The
-//! ones that use the real probe create files with `O_DIRECT`, the state a
-//! freshly downloaded SST is in in production: never page-cache-resident.
+//! Tests that depend on residency inject the probe, so they run the same
+//! everywhere. The two that check the real probe need an observably cold file
+//! and create it with `O_DIRECT`, the state a freshly downloaded SST is in in
+//! production: never page-cache-resident.
 
 use std::io::Write;
 use std::os::unix::fs::OpenOptionsExt;
@@ -369,22 +370,26 @@ async fn test_warm_pass_holds_the_gate_while_it_runs() {
 #[tokio::test]
 async fn test_only_fully_resident_chunks_are_skipped() {
     let dir = tempfile::TempDir::new().unwrap();
-    let len = 2 * CHUNK_BYTES;
+    let budget = 2 * CHUNK_BYTES;
     // The resident file comes first and is as large as the whole budget, so
     // charging for it would stop the pass before the other file is opened.
-    let files = ["resident.sst", "partial.sst"]
-        .map(|name| temp_sst(&dir, name, len as usize))
-        .to_vec();
+    let files = vec![
+        temp_sst(&dir, "resident.sst", budget as usize),
+        temp_sst(&dir, "mixed.sst", 3 * CHUNK_BYTES as usize),
+    ];
 
-    let probe = |path: &Path, _: &std::fs::File, _, len| {
-        if path.ends_with("resident.sst") {
+    // The mixed file's chunks are resident, partly resident, and cold.
+    let probe = |path: &Path, _: &std::fs::File, offset, len| {
+        if path.ends_with("resident.sst") || offset < CHUNK_BYTES {
             stat(u64::MAX, len)
-        } else {
+        } else if offset < 2 * CHUNK_BYTES {
             stat(1, len)
+        } else {
+            stat(0, len)
         }
     };
     let summary = run_with_probe(
-        request(files, len, FAST),
+        request(files, budget, FAST),
         Arc::new(Semaphore::new(1)),
         None,
         Arc::new(probe),
@@ -394,7 +399,7 @@ async fn test_only_fully_resident_chunks_are_skipped() {
     assert_eq!(
         summary,
         WarmSummary {
-            advised_bytes: len,
+            advised_bytes: budget,
             files_touched: 2,
             files_warmed: 1,
             stopped_for_shutdown: false,
