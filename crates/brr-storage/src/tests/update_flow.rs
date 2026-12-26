@@ -360,7 +360,7 @@ async fn test_update_download_failure_causes_degraded_after_threshold() {
         .unwrap();
     verify_data_queryable(&store, &data_v1).await;
 
-    // A leftover partial download must be gone after every update, whether it
+    // A leftover partial download must be gone after an update, whether it
     // fails or succeeds.
     let plant_leftover = || {
         std::fs::create_dir_all(store.test_staging_dir()).unwrap();
@@ -371,8 +371,10 @@ async fn test_update_download_failure_causes_degraded_after_threshold() {
     let bad_fileset = VersionedFileSet::single_group("v2".to_string(), vec![make_bad_file_info()]);
 
     // Failure 1: state stays Ready
+    plant_leftover();
     let err = store.update(&bad_fileset, DownloadMode::Startup).await;
     assert!(err.is_err());
+    assert!(!store.test_staging_dir().exists());
     assert_eq!(
         store.lifecycle_state(),
         crate::keyspace_store::KeyspaceLifecycleState::Ready

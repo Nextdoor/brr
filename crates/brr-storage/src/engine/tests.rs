@@ -30,34 +30,45 @@ async fn memory_usage_sums_every_group() {
     table.set_bloom_filter(10.0, false);
     let mut opts = rocksdb::Options::default();
     opts.set_block_based_table_factory(&table);
+    opts.set_compression_type(rocksdb::DBCompressionType::Zstd);
+    opts.set_compression_options(-14, 3, 0, 4096);
+    opts.set_zstd_max_train_bytes(64 * 1024);
     let group = |name: &str, keys: usize| {
         let path = dir.path().join(name);
         let mut writer = brr_testutil::sst::SstBuilder::new(path, &opts).unwrap();
         for i in 0..keys {
+            let value = format!("user:{i:08}:name:{:08}:city:{:08}", i * 7919, i * 104_729);
             writer
-                .put(format!("{i:08}").as_bytes(), &[b'v'; 64])
+                .put(format!("{i:08}").as_bytes(), value.as_bytes())
                 .unwrap();
         }
         Some(SlotGroupPaths {
             base_paths: vec![writer.finish().unwrap()],
         })
     };
-    let small = open_snapshot(vec![group("a.sst", 100)])
+    let small = open_snapshot(vec![group("a.sst", 2_000)])
         .await
         .memory_usage();
     let large = open_snapshot(vec![group("b.sst", 5_000)])
         .await
         .memory_usage();
-    assert!(small.index_bytes > 0 && small.bloom_filter_bytes > 0);
-    assert!(large.index_bytes > 0 && large.bloom_filter_bytes > 0);
+    for usage in [&small, &large] {
+        assert!(usage.index_bytes > 0);
+        assert!(usage.bloom_filter_bytes > 0);
+        assert!(usage.compression_dict_bytes > 0);
+    }
 
-    let both = open_snapshot(vec![group("c.sst", 100), None, group("d.sst", 5_000)])
+    let both = open_snapshot(vec![group("c.sst", 2_000), None, group("d.sst", 5_000)])
         .await
         .memory_usage();
     assert_eq!(both.index_bytes, small.index_bytes + large.index_bytes);
     assert_eq!(
         both.bloom_filter_bytes,
         small.bloom_filter_bytes + large.bloom_filter_bytes
+    );
+    assert_eq!(
+        both.compression_dict_bytes,
+        small.compression_dict_bytes + large.compression_dict_bytes
     );
 }
 
