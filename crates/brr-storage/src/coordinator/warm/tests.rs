@@ -7,11 +7,10 @@
 //! coverage on a measurable filesystem with enough free memory, independently
 //! of the advised-byte accounting.
 //!
-//! Files a pass would advise are created with `O_DIRECT`, the state a freshly
-//! downloaded SST is in in production: never page-cache-resident. A buffered
-//! write would leave every page dirty — hence resident — and on a filesystem
-//! where `cachestat(2)` works the pass would (correctly) skip all of them and
-//! the advised-byte assertions would measure nothing.
+//! Tests that depend on residency inject the probe, so they run the same
+//! everywhere. The two that check the real probe need an observably cold file
+//! and create it with `O_DIRECT`, the state a freshly downloaded SST is in in
+//! production: never page-cache-resident.
 
 use std::io::Write;
 use std::os::unix::fs::OpenOptionsExt;
@@ -96,6 +95,30 @@ fn request(files: Vec<(PathBuf, u64)>, budget_bytes: u64, rate: u64) -> WarmRequ
     }
 }
 
+fn stat(nr_cache: u64, len: u64) -> Option<CacheStat> {
+    let nr_pages = len.div_ceil(brr_sstfile::pagecache::page_size() as u64);
+    Some(CacheStat {
+        nr_cache: nr_cache.min(nr_pages),
+        nr_recently_evicted: 0,
+        nr_pages,
+    })
+}
+
+/// Run a pass that sees every file as cold.
+async fn run_cold(
+    request: WarmRequest,
+    gate: Arc<Semaphore>,
+    shutdown_rx: Option<watch::Receiver<bool>>,
+) -> WarmSummary {
+    run_with_probe(
+        request,
+        gate,
+        shutdown_rx,
+        Arc::new(|_, _, _, len| stat(0, len)),
+    )
+    .await
+}
+
 /// A very high rate so pacing never dominates test wall time.
 const FAST: u64 = 1 << 40;
 
@@ -166,19 +189,13 @@ async fn proof_warm_pass_populates_all_files() {
 async fn test_warm_pass_advises_up_to_the_budget() {
     let dir = tempfile::TempDir::new().unwrap();
     // Three cold files of 4 MiB each; budget covers only the first 6 MiB.
-    let Some(files) = vec![
-        temp_cold_sst(&dir, "a.sst", 4 * 1024 * 1024),
-        temp_cold_sst(&dir, "b.sst", 4 * 1024 * 1024),
-        temp_cold_sst(&dir, "c.sst", 4 * 1024 * 1024),
-    ]
-    .into_iter()
-    .collect::<Option<Vec<_>>>() else {
-        return; // Environment cannot express a cold file; nothing to observe.
-    };
+    let files = ["a.sst", "b.sst", "c.sst"]
+        .map(|name| temp_sst(&dir, name, 4 * 1024 * 1024))
+        .to_vec();
     let budget = 6 * 1024 * 1024;
 
     let gate = Arc::new(Semaphore::new(1));
-    let summary = run(request(files, budget, FAST), gate, None).await;
+    let summary = run_cold(request(files, budget, FAST), gate, None).await;
 
     // Exactly the budget, not the 12 MiB the version contains.
     assert_eq!(summary.advised_bytes, budget);
@@ -191,14 +208,11 @@ async fn test_warm_pass_advises_up_to_the_budget() {
 #[tokio::test]
 async fn test_warm_pass_handles_a_budget_larger_than_the_version() {
     let dir = tempfile::TempDir::new().unwrap();
-    let Some(small) = temp_cold_sst(&dir, "small.sst", 1024) else {
-        return;
-    };
-    let files = vec![small];
+    let files = vec![temp_sst(&dir, "small.sst", 1024)];
     // Budget far exceeds the only file; the pass must terminate at EOF rather
     // than spinning trying to spend the rest.
     let gate = Arc::new(Semaphore::new(1));
-    let summary = run(request(files, 64 * 1024 * 1024, FAST), gate, None).await;
+    let summary = run_cold(request(files, 64 * 1024 * 1024, FAST), gate, None).await;
 
     assert_eq!(summary.advised_bytes, 1024, "must stop at end of file");
     assert_eq!(summary.files_touched, 1);
@@ -207,14 +221,12 @@ async fn test_warm_pass_handles_a_budget_larger_than_the_version() {
 #[tokio::test]
 async fn test_warm_pass_skips_missing_files_without_failing() {
     let dir = tempfile::TempDir::new().unwrap();
-    let Some(present) = temp_cold_sst(&dir, "present.sst", 64 * 1024) else {
-        return;
-    };
+    let present = temp_sst(&dir, "present.sst", 64 * 1024);
     // A path that was GC'd out from under us must be skipped, not fatal.
     let missing = (dir.path().join("gone.sst"), 64 * 1024);
 
     let gate = Arc::new(Semaphore::new(1));
-    let summary = run(
+    let summary = run_cold(
         request(vec![missing, present], 128 * 1024, FAST),
         gate,
         None,
@@ -251,39 +263,32 @@ async fn test_warm_pass_returns_immediately_when_already_shutting_down() {
 #[tokio::test]
 async fn test_warm_pass_stops_mid_run_on_shutdown() {
     let dir = tempfile::TempDir::new().unwrap();
-    // Enough chunks that the pass cannot finish before we signal.
-    let Some(big) = temp_cold_sst(&dir, "big.sst", 64 * 1024 * 1024) else {
-        return;
-    };
-    let files = vec![big];
+    let len = 4 * CHUNK_BYTES;
+    let files = vec![temp_sst(&dir, "big.sst", len as usize)];
     let (tx, rx) = watch::channel(false);
 
-    let gate = Arc::new(Semaphore::new(1));
-    // 1 MiB/s over a 64 MiB budget would take ~64 s without the shutdown check.
-    let pass = tokio::spawn(run(
-        request(files, 64 * 1024 * 1024, 1024 * 1024),
-        gate,
-        Some(rx),
-    ));
-
-    tokio::time::sleep(Duration::from_millis(50)).await;
-    tx.send(true).unwrap();
-
-    let summary = tokio::time::timeout(Duration::from_secs(10), pass)
-        .await
-        .expect("shutdown must interrupt pacing")
-        .expect("pass task must not panic");
+    // Shutdown arrives while the first chunk is being handled. At 1 byte/s the
+    // pause after it would last days, so only the signal can end the pass.
+    let probe = move |_: &Path, _: &std::fs::File, _, len| {
+        tx.send(true).unwrap();
+        stat(0, len)
+    };
+    let summary = tokio::time::timeout(
+        Duration::from_secs(10),
+        run_with_probe(
+            request(files, len, 1),
+            Arc::new(Semaphore::new(1)),
+            Some(rx),
+            Arc::new(probe),
+        ),
+    )
+    .await
+    .expect("shutdown must interrupt pacing");
 
     assert!(summary.stopped_for_shutdown);
-    // It got started but nowhere near the full budget.
-    assert!(
-        summary.advised_bytes > 0,
-        "should have advised the first chunk"
-    );
-    assert!(
-        summary.advised_bytes < 64 * 1024 * 1024,
-        "should have stopped well short of the budget, advised {}",
-        summary.advised_bytes
+    assert_eq!(
+        summary.advised_bytes, CHUNK_BYTES,
+        "the chunk in progress finishes and no other starts"
     );
 }
 
@@ -320,6 +325,94 @@ async fn test_warm_gate_serializes_passes() {
     .expect("both passes must complete once the gate is released");
 }
 
+/// A pass holds the only permit until it is done, not just while it starts.
+#[tokio::test]
+async fn test_warm_pass_holds_the_gate_while_it_runs() {
+    use std::sync::Mutex;
+
+    let dir = tempfile::TempDir::new().unwrap();
+    let len = 3 * CHUNK_BYTES;
+    let files = vec![temp_sst(&dir, "a.sst", len as usize)];
+    let gate = Arc::new(Semaphore::new(1));
+    let permits_during_pass = Arc::new(Mutex::new(Vec::new()));
+
+    let probe = {
+        let gate = Arc::clone(&gate);
+        let seen = Arc::clone(&permits_during_pass);
+        move |_: &Path, _: &std::fs::File, _, len| {
+            seen.lock().unwrap().push(gate.available_permits());
+            stat(0, len)
+        }
+    };
+    let summary = run_with_probe(
+        request(files, len, FAST),
+        Arc::clone(&gate),
+        None,
+        Arc::new(probe),
+    )
+    .await;
+
+    assert_eq!(summary.advised_bytes, len);
+    assert_eq!(
+        *permits_during_pass.lock().unwrap(),
+        [0, 0, 0],
+        "another pass could have started while this one was running"
+    );
+    assert_eq!(gate.available_permits(), 1, "the permit must be returned");
+}
+
+/// Resident chunks are skipped without spending budget; a chunk with any page
+/// missing is still advised.
+#[tokio::test]
+async fn test_only_fully_resident_chunks_are_skipped() {
+    let dir = tempfile::TempDir::new().unwrap();
+    let size = 3 * CHUNK_BYTES;
+    // The resident file comes first and is as large as the whole budget, so
+    // charging for it would stop the pass before the other file is opened.
+    let files = ["resident.sst", "mixed.sst"]
+        .map(|name| temp_sst(&dir, name, size as usize))
+        .to_vec();
+
+    // The mixed file's chunks are partly resident, resident, and cold.
+    let probed = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let probe = {
+        let probed = Arc::clone(&probed);
+        move |path: &Path, _: &std::fs::File, offset, len| {
+            let name = path.file_name().unwrap().to_str().unwrap().to_string();
+            let resident_file = name == "resident.sst";
+            probed.lock().unwrap().push((name, offset / CHUNK_BYTES));
+            match offset / CHUNK_BYTES {
+                _ if resident_file => stat(u64::MAX, len),
+                0 => stat(1, len),
+                1 => stat(u64::MAX, len),
+                _ => stat(0, len),
+            }
+        }
+    };
+    let summary = run_with_probe(
+        request(files, size, FAST),
+        Arc::new(Semaphore::new(1)),
+        None,
+        Arc::new(probe),
+    )
+    .await;
+
+    assert_eq!(
+        summary,
+        WarmSummary {
+            advised_bytes: 2 * CHUNK_BYTES,
+            files_touched: 2,
+            files_warmed: 1,
+            stopped_for_shutdown: false,
+        }
+    );
+    let expected: Vec<_> = ["resident.sst", "mixed.sst"]
+        .into_iter()
+        .flat_map(|name| (0..3).map(move |chunk| (name.to_string(), chunk)))
+        .collect();
+    assert_eq!(*probed.lock().unwrap(), expected);
+}
+
 #[test]
 fn test_pace_delay_tracks_the_configured_rate() {
     // 8 MiB at 8 MiB/s is one second.
@@ -345,6 +438,9 @@ fn test_pace_delay_tracks_the_configured_rate() {
 /// measures. If they consumed budget, a few carried-over files early in the
 /// manifest could exhaust it and the genuinely cold new files would never be
 /// warmed.
+///
+/// The same check against the real probe; `test_only_fully_resident_chunks_are_skipped`
+/// covers the logic everywhere.
 ///
 /// Skipped where the filesystem does not report residency (some sandbox and
 /// overlay mounts return zero for freshly written files), since then nothing
@@ -384,6 +480,9 @@ async fn test_resident_chunks_do_not_consume_budget() {
     )
     .await;
 
+    // Charging for the first file would have spent the budget before the second
+    // one was opened.
+    assert_eq!(summary.files_touched, 2);
     assert_eq!(
         summary.files_warmed, 1,
         "only the non-resident file should have been advised"

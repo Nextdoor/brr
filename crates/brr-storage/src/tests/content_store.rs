@@ -1508,6 +1508,8 @@ fn fetch_progress_gauges_show_shortfall_on_failure() {
 // Global range budget across downloaders
 // ========================================================================
 
+pub(crate) use concurrency_probe_store::ConcurrencyProbeStore;
+
 /// A wrapper around an `InMemory` object store that records the maximum
 /// number of `get_opts` range calls in flight at once. Calls park on an
 /// optional test-controlled gate or briefly sleep so overlapping calls are
@@ -1525,7 +1527,7 @@ mod concurrency_probe_store {
         PutMultipartOptions, PutOptions, PutPayload, PutResult, Result,
     };
 
-    pub(super) struct ConcurrencyProbeStore {
+    pub(crate) struct ConcurrencyProbeStore {
         inner: Arc<InMemory>,
         in_flight: AtomicUsize,
         max_in_flight: AtomicUsize,
@@ -1542,7 +1544,7 @@ mod concurrency_probe_store {
             }
         }
 
-        pub(super) fn with_get_gate(
+        pub(crate) fn with_get_gate(
             inner: Arc<InMemory>,
             gate: Arc<tokio::sync::Semaphore>,
         ) -> Self {

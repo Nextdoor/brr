@@ -213,6 +213,51 @@ fn test_gc_removes_orphaned_files() {
 }
 
 #[test]
+fn test_gc_reports_the_residency_of_deleted_files_only() {
+    let temp = TempDir::new().unwrap();
+    let store = create_test_store(&temp);
+    // Half of every file is resident, except the 7-byte one, which is cold.
+    store
+        .residency_override
+        .set(|path, size| {
+            assert!(path.exists(), "residency must be measured before deletion");
+            if size == 7 {
+                0
+            } else {
+                size / 2
+            }
+        })
+        .unwrap();
+
+    let files = [
+        &b"orphan of 20 bytes.."[..],
+        &b"orphan of thirty bytes........"[..],
+        &b"7 bytes"[..],
+        &b"a live file that is not deleted"[..],
+    ]
+    .map(|data| (make_file_info(data, "f.sst"), data));
+    fs::create_dir_all(temp.path().join("store")).unwrap();
+    for (file, data) in &files {
+        fs::write(store.file_path(file), data).unwrap();
+    }
+
+    let live: HashSet<Sha256Digest> = [files[3].0.checksum.clone()].into();
+    let gc = store.gc_orphaned_files(&live).unwrap();
+
+    assert_eq!(gc.removed_files, 3);
+    assert_eq!(gc.removed_bytes, 20 + 30 + 7);
+    assert_eq!(gc.removed_resident_bytes, 10 + 15);
+    assert_eq!(
+        gc.resident_by_checksum,
+        [
+            (files[0].0.checksum.clone(), 10),
+            (files[1].0.checksum.clone(), 15),
+        ]
+        .into()
+    );
+}
+
+#[test]
 fn test_gc_no_orphans() {
     let temp = TempDir::new().unwrap();
     let store = create_test_store(&temp);

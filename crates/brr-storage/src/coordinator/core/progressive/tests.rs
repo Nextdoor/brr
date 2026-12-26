@@ -23,16 +23,22 @@ impl Fixture {
     }
 
     fn with_mmap(enabled: bool, interval: u64, enable_mmap: bool) -> Self {
-        let tmp = TempDir::new().unwrap();
-        let source = tmp.path().join("source");
-        std::fs::create_dir_all(&source).unwrap();
-        let coordinator = Arc::new(Coordinator::new(StorageConfig {
-            data_dir: tmp.path().join("data"),
+        Self::with_config(StorageConfig {
             progressive_activation_steady_state: enabled,
             activation_interval_steady_state_ms: Some(interval),
             warm_after_gc: false,
             enable_mmap,
             ..StorageConfig::default()
+        })
+    }
+
+    fn with_config(config: StorageConfig) -> Self {
+        let tmp = TempDir::new().unwrap();
+        let source = tmp.path().join("source");
+        std::fs::create_dir_all(&source).unwrap();
+        let coordinator = Arc::new(Coordinator::new(StorageConfig {
+            data_dir: tmp.path().join("data"),
+            ..config
         }));
         Self {
             _tmp: tmp,
@@ -922,4 +928,43 @@ fn progressive_records_cleanup_and_activation_duration_on_success_and_failure() 
         "startup and both progressive attempts"
     );
     assert_eq!(phases["activating"], 2, "successful and failed activation");
+}
+
+#[tokio::test]
+async fn progressive_warm_pass_runs_until_the_next_activation_deadline() {
+    let fixture = Fixture::with_config(StorageConfig {
+        progressive_activation_steady_state: true,
+        activation_interval_steady_state_ms: Some(500),
+        warm_after_gc: true,
+        ..StorageConfig::default()
+    });
+    let v1 = fixture.version("ks", "v1", 1);
+    let v2 = fixture.version("ks", "v2", 1);
+    let store = fixture.load("ks", &v1).await;
+    store.mark_queried();
+    store.flush_query_flag();
+    store.assume_resident_for_gc();
+    // With the gate taken, only its deadline can end the pass.
+    let _gate = Arc::clone(&fixture.coordinator.warm_gate)
+        .try_acquire_owned()
+        .unwrap();
+
+    let outcome = fixture
+        .coordinator
+        .execute_plan(&update("ks", v2), Phase::SteadyState)
+        .await;
+    assert!(!outcome.had_failed_action && !outcome.fan_out_failed);
+
+    let pass = fixture.coordinator.warm_tasks.lock().unwrap().remove("ks");
+    let pass = pass.expect("activating the group must start a warm pass");
+    let summary = tokio::time::timeout(Duration::from_secs(5), pass)
+        .await
+        .expect("the pass must stop at the activation deadline")
+        .unwrap();
+    assert_eq!(summary, warm::WarmSummary::default());
+    let deadline = fixture.coordinator.next_activation.lock().unwrap().unwrap();
+    assert!(
+        tokio::time::Instant::now() >= deadline,
+        "the pass must be allowed to run until the deadline"
+    );
 }
