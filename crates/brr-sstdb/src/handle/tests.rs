@@ -500,3 +500,172 @@ async fn test_checksum_setting_applies_to_every_data_block_read() {
         assert_eq!(positioned.unwrap().keys, entries.map(|(key, _)| key));
     }
 }
+
+/// multi-GET takes the resident block when there is one, and the filter saves
+/// the residency probe (bloom-first) or the read (default) for an absent key.
+#[tokio::test]
+#[cfg_attr(miri, ignore = "builds a RocksDB fixture (FFI)")]
+async fn test_multi_get_residency_probes_and_reads() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("f.sst");
+    write_filtered_sst(&path);
+
+    let absent: &[&[u8]] = &[b"middle"];
+    let mixed: &[&[u8]] = &[b"alpha", b"middle", b"omega"];
+    // (keys, bloom first, resident, residency probes, blocks read)
+    for (keys, bloom_filters_first, resident, probes, reads) in [
+        (absent, false, false, 1, 0),
+        (absent, false, true, 1, 0),
+        (absent, true, false, 0, 0),
+        (absent, true, true, 0, 0),
+        (mixed, false, false, 1, 1),
+        (mixed, false, true, 1, 0),
+        (mixed, true, false, 1, 1),
+        (mixed, true, true, 1, 0),
+    ] {
+        let case = format!(
+            "{} keys first={bloom_filters_first} resident={resident}",
+            keys.len()
+        );
+        let inner = open_counting_store(&path, true, bloom_filters_first, resident).await;
+        let expected: Vec<Option<Bytes>> = keys
+            .iter()
+            .map(|key| match *key {
+                b"alpha" => Some(Bytes::from_static(b"one")),
+                b"omega" => Some(Bytes::from_static(b"last")),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(inner.multi_get(keys).await.unwrap(), expected, "{case}");
+        assert_eq!(inner.readers[0].resident_probes.get(), probes, "{case}");
+        assert_eq!(inner.readers[0].reads.get(), reads, "{case}");
+    }
+}
+
+// --- Positioned scan over real blocks ---
+
+/// Write `count` ordered keys in data blocks of about `block_size` bytes.
+fn write_scan_sst(path: &std::path::Path, count: usize, block_size: usize) -> Vec<Vec<u8>> {
+    let mut opts = rocksdb::Options::default();
+    let mut block_opts = rocksdb::BlockBasedOptions::default();
+    block_opts.set_block_size(block_size);
+    opts.set_block_based_table_factory(&block_opts);
+    let mut builder = brr_testutil::sst::SstBuilder::new(path, &opts).unwrap();
+    let keys: Vec<Vec<u8>> = (0..count)
+        .map(|i| format!("key{i:06}").into_bytes())
+        .collect();
+    for key in &keys {
+        builder.put(key, b"v").unwrap();
+    }
+    builder.finish().unwrap();
+    keys
+}
+
+/// Pages of `limit` keys cover every key of a multi-block store once, in order.
+#[tokio::test]
+#[cfg_attr(miri, ignore = "builds a RocksDB fixture (FFI)")]
+async fn test_positioned_scan_pages_through_every_block() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("scan.sst");
+    let keys = write_scan_sst(&path, 50, 64);
+    let inner = open_counting_store(&path, true, false, false).await;
+    let num_blocks = inner.store.index.num_blocks() as usize;
+    assert!(
+        num_blocks > 2 && num_blocks < keys.len(),
+        "need several blocks of several entries, got {num_blocks}"
+    );
+
+    for limit in [1, 7, POSITIONED_SCAN_MAX_KEYS] {
+        let mut cursor = EngineScanCursor::START;
+        for (page, expected) in keys.chunks(limit).enumerate() {
+            let result = inner.scan_positioned(cursor, limit).await.unwrap();
+            assert_eq!(result.keys, expected, "limit {limit} page {page}");
+            let last = (page + 1) * limit >= keys.len();
+            assert_eq!(result.next.is_none(), last, "limit {limit} page {page}");
+            cursor = result.next.unwrap_or(EngineScanCursor::START);
+        }
+    }
+}
+
+#[tokio::test]
+#[cfg_attr(miri, ignore = "builds a RocksDB fixture (FFI)")]
+async fn test_positioned_scan_rejects_limit_above_maximum() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("scan.sst");
+    write_scan_sst(&path, 3, 64);
+    let inner = open_counting_store(&path, true, false, false).await;
+
+    let result = inner
+        .scan_positioned(EngineScanCursor::START, POSITIONED_SCAN_MAX_KEYS + 1)
+        .await;
+    match result.err() {
+        Some(brr_sstfile::Error::Format(message)) => {
+            assert_eq!(message, "SCAN COUNT exceeds maximum 10000");
+        }
+        other => panic!("expected a format error, got {other:?}"),
+    }
+    assert_eq!(inner.readers[0].reads.get(), 0);
+}
+
+/// A cursor sized for this many blocks has three bits left for the position, so
+/// it can name only eight places in a block.
+const COARSE_CURSOR_BLOCKS: u32 = u32::MAX;
+
+/// When a cursor cannot name the next key, the scan returns extra keys until the
+/// cursor moves. Returning at the limit would hand back the same cursor forever.
+#[tokio::test]
+#[cfg_attr(miri, ignore = "builds a RocksDB fixture (FFI)")]
+async fn test_positioned_scan_over_returns_until_a_coarse_cursor_advances() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("scan.sst");
+    // One block of 20 entries, so eight positions are three entries apart.
+    let keys = write_scan_sst(&path, 20, 1 << 20);
+    let inner = open_counting_store(&path, true, false, false).await;
+    assert_eq!(inner.store.index.num_blocks(), 1);
+
+    let mut cursor = EngineScanCursor::START;
+    for (page, expected) in keys.chunks(3).enumerate() {
+        let result = inner
+            .scan_positioned_sized(cursor, 1, COARSE_CURSOR_BLOCKS)
+            .await
+            .unwrap();
+        assert_eq!(result.keys, expected, "page {page}");
+        assert_eq!(result.next.is_none(), page == 6, "page {page}");
+        cursor = result.next.unwrap_or(EngineScanCursor::START);
+    }
+}
+
+/// The scan fails when a cursor cannot move within the maximum number of keys.
+#[tokio::test]
+#[cfg_attr(miri, ignore = "builds a RocksDB fixture (FFI)")]
+async fn test_positioned_scan_bounds_the_search_for_an_advancing_cursor() {
+    let dir = tempfile::tempdir().unwrap();
+    for (positions_apart, fails) in [
+        (POSITIONED_SCAN_MAX_KEYS, false),
+        (POSITIONED_SCAN_MAX_KEYS + 1, true),
+    ] {
+        let path = dir.path().join(format!("{positions_apart}.sst"));
+        let keys = write_scan_sst(&path, positions_apart * 8, 1 << 30);
+        let inner = open_counting_store(&path, true, false, false).await;
+        assert_eq!(inner.store.index.num_blocks(), 1);
+
+        let result = inner
+            .scan_positioned_sized(EngineScanCursor::START, 1, COARSE_CURSOR_BLOCKS)
+            .await;
+        match result {
+            Ok(result) => {
+                assert!(!fails, "{positions_apart} keys apart must fail");
+                assert!(result.keys == keys[..positions_apart]);
+                assert!(result.next.is_some());
+            }
+            Err(brr_sstfile::Error::Format(message)) => {
+                assert!(fails, "{positions_apart} keys apart: {message}");
+                assert!(
+                    message.starts_with("SCAN internal forward-progress limit exceeded"),
+                    "{message}"
+                );
+            }
+            Err(err) => panic!("expected a format error, got {err:?}"),
+        }
+    }
+}

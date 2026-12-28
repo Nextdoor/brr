@@ -149,21 +149,24 @@ fn test_parse_rejects_truncated_hash_index_trailer() {
 }
 
 #[test]
-fn test_parse_rejects_reserved_footer_bits() {
-    let mut raw = build_test_block(&[(b"apple", b"red")], 1);
-    let footer_offset = raw.len() - 4;
-    let mut footer = u32::from_le_bytes(raw[footer_offset..].try_into().unwrap());
-    footer |= 1_u32 << 30;
-    raw[footer_offset..].copy_from_slice(&footer.to_le_bytes());
+fn test_parse_rejects_unsupported_footer_bits() {
+    // Bit 28 separates keys from values, bit 29 marks uniform keys, and bit 30
+    // is reserved.
+    for bit in [28, 29, 30] {
+        let mut raw = build_test_block(&[(b"apple", b"red")], 1);
+        let footer_offset = raw.len() - 4;
+        let mut footer = u32::from_le_bytes(raw[footer_offset..].try_into().unwrap());
+        footer |= 1_u32 << bit;
+        raw[footer_offset..].copy_from_slice(&footer.to_le_bytes());
 
-    let err = match Block::new(Bytes::from(raw)) {
-        Ok(_) => panic!("reserved footer bits should be rejected"),
-        Err(err) => err,
-    };
-    assert!(
-        matches!(err, Error::Format(ref message) if message.contains("reserved bits set")),
-        "unexpected error: {err:?}"
-    );
+        let Err(err) = Block::new(Bytes::from(raw)) else {
+            panic!("footer bit {bit} should be rejected");
+        };
+        assert!(
+            matches!(err, Error::Format(ref message) if message.contains("reserved bits set")),
+            "unexpected error for bit {bit}: {err:?}"
+        );
+    }
 }
 
 #[test]
@@ -1767,26 +1770,34 @@ fn test_search_restart_point_with_rejects_empty_restart_array() {
 }
 
 #[test]
-fn test_search_restart_point_handles_long_restart_key_varints() {
-    // A user key longer than 127 bytes forces multi-byte varint encoding of the
-    // key length at the restart point. Ensure the restart-point search handles
-    // this correctly when called from get_with_context.
-    let user_key = vec![b'a'; 130];
-    let internal_key = make_internal_key(&user_key, 0x1, 100);
-    let value = b"value";
-    let block = Block::new(Bytes::from(build_test_block(
-        &[(internal_key.as_slice(), value.as_slice())],
-        1,
-    )))
-    .unwrap();
+fn test_get_with_context_finds_keys_with_multi_byte_lengths() {
+    // Lengths are of the internal key, which adds 8 bytes. From 128 to 255 the
+    // first varint byte equals the length, so misreading it only shifts the key
+    // by one byte. From 256 the length is wrong too. Every key is a restart
+    // point, and a misread one sends the search to the wrong entry.
+    let lens = [119, 120, 130, 140, 247, 248, 300];
+    let keys: Vec<Vec<u8>> = (b'a'..).zip(lens).map(|(c, len)| vec![c; len]).collect();
+    let internal: Vec<Vec<u8>> = keys
+        .iter()
+        .map(|key| make_internal_key(key, 0x1, 100))
+        .collect();
+    let values: Vec<String> = lens.iter().map(|len| format!("value{len}")).collect();
+    let entries: Vec<(&[u8], &[u8])> = internal
+        .iter()
+        .zip(&values)
+        .map(|(key, value)| (key.as_slice(), value.as_bytes()))
+        .collect();
+    let block = Block::new(Bytes::from(build_test_block(&entries, 1))).unwrap();
 
-    match block
-        .get_with_context(&user_key, &EntrySizeLimits::unlimited())
-        .unwrap()
-    {
-        GetResult::Found(found) => assert_eq!(found.as_ref(), value),
-        GetResult::Tombstone => panic!("expected value, got tombstone"),
-        GetResult::NotFound => panic!("expected value, got not found"),
+    for (key, value) in keys.iter().zip(&values) {
+        match block
+            .get_with_context(key, &EntrySizeLimits::unlimited())
+            .unwrap()
+        {
+            GetResult::Found(found) => assert_eq!(found, value.as_bytes()),
+            GetResult::Tombstone => panic!("{value}: got tombstone"),
+            GetResult::NotFound => panic!("{value}: not found"),
+        }
     }
 }
 
@@ -1901,6 +1912,31 @@ fn test_scan_entries_rejects_oversize_value() {
             limit: 1024
         }
     ));
+}
+
+#[test]
+fn test_scan_entries_rejects_oversize_user_key() {
+    let keys = [vec![b'a'; 1024], vec![b'b'; 1025]].map(|key| make_internal_key(&key, 0x1, 100));
+    let entries = [&keys[0], &keys[1]].map(|key| (key.as_slice(), b"v".as_slice()));
+    let limits = EntrySizeLimits::new(1024, usize::MAX);
+
+    let at_limit = Block::new(Bytes::from(build_test_block(&entries[..1], 1))).unwrap();
+    assert_eq!(at_limit.scan_entries(b"a", b"z", &limits).unwrap().len(), 1);
+
+    let block = Block::new(Bytes::from(build_test_block(&entries, 1))).unwrap();
+    let Err(err) = block.scan_entries(b"a", b"z", &limits) else {
+        panic!("expected KeyTooLarge");
+    };
+    assert!(
+        matches!(
+            err,
+            Error::KeyTooLarge {
+                size: 1025,
+                limit: 1024
+            }
+        ),
+        "unexpected error: {err:?}"
+    );
 }
 
 #[test]

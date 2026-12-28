@@ -384,4 +384,4 @@ pub fn advise_sequential(file: &std::fs::File, path: &Path) {
 }
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;

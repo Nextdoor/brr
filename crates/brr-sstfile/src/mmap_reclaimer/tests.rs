@@ -112,6 +112,24 @@ async fn stopped_reclaimer_fails_retirement() {
 }
 
 #[tokio::test]
+async fn reclaimer_that_stops_during_a_fence_fails_the_fence() {
+    let (reclaimer, receiver) = paused();
+    let mut fence = Box::pin(reclaimer.drain());
+    std::future::poll_fn(|cx| {
+        assert!(fence.as_mut().poll(cx).is_pending());
+        std::task::Poll::Ready(())
+    })
+    .await;
+    // The fence is queued. Stopping now discards it unanswered.
+    drop(receiver);
+    let err = tokio::time::timeout(Duration::from_secs(5), fence)
+        .await
+        .unwrap()
+        .unwrap_err();
+    assert_eq!(err.to_string(), "mmap reclaimer stopped during retirement");
+}
+
+#[tokio::test]
 async fn stopped_reclaimer_never_falls_back_to_unmapping_on_the_caller() {
     let (file, mapping) = fixture();
     let address = mapping.as_ptr();

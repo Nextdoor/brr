@@ -412,6 +412,26 @@ fn test_resolve_with_shared_long_prefix_ties() {
     assert_eq!(groups.len(), 2);
 }
 
+/// Tails of nine bytes that share their first eight tie on the prefix, and only
+/// the stored keys can order them.
+#[test]
+fn test_resolve_compares_stored_keys_for_nine_byte_tails() {
+    let idx = SharedIndex::from_entries(&[
+        (b"a", 0, bh(0)),
+        (b"bXXXXXXX1", 0, bh(100)),
+        (b"bXXXXXXX3", 0, bh(200)),
+    ]);
+    for (key, block) in [
+        (b"bXXXXXXX0", 100),
+        (b"bXXXXXXX1", 100),
+        (b"bXXXXXXX2", 200),
+        (b"bXXXXXXX3", 200),
+    ] {
+        assert_eq!(idx.resolve(key).unwrap().handle, bh(block), "{key:?}");
+    }
+    assert!(idx.resolve(b"bXXXXXXX4").is_none());
+}
+
 /// Two-level lower_bound must agree with the naive partition_point
 /// reference on indexes spanning many sample windows. The small-index
 /// tests fit in a single sample window, so they cannot catch a

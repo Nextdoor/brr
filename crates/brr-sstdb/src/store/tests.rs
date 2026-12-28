@@ -162,3 +162,36 @@ fn file_bounds_supports_binary_bytes() {
     assert_eq!(bounds[0].min_user_key, &[0x00u8, 0xff, 0x80][..]);
     assert_eq!(bounds[0].max_user_key, &[0xffu8, 0x00, 0x7f][..]);
 }
+
+#[test]
+fn test_memory_usage_sums_dictionary_lengths() {
+    let mut metas = vec![dummy_meta(), dummy_meta(), dummy_meta()];
+    metas[0].prepared_dict = Some(PreparedDict::new(&[1; 100]));
+    metas[2].prepared_dict = Some(PreparedDict::new(&[2; 23]));
+    let usage = store_with_metas(metas).memory_usage();
+    assert_eq!(usage.compression_dict_bytes, 123);
+}
+
+/// Opening an SST that has a dictionary keeps it where memory usage counts it.
+#[tokio::test]
+#[cfg_attr(miri, ignore = "needs real I/O / syscalls")]
+async fn test_memory_usage_counts_dictionary_of_opened_sst() {
+    let fixtures = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures");
+    for (name, has_dict) in [
+        ("v6_crc32c_zstd_dict.sst", true),
+        ("v6_crc32c_zstd.sst", false),
+    ] {
+        let store = ReadOnlySstStore::open(
+            &[fixtures.join(name)],
+            false,
+            true,
+            false,
+            true,
+            brr_sstfile::EntrySizeLimits::default(),
+        )
+        .await
+        .unwrap();
+        let bytes = store.memory_usage().compression_dict_bytes;
+        assert_eq!(bytes > 0, has_dict, "{name}: {bytes} dictionary bytes");
+    }
+}

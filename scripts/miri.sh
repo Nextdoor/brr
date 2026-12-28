@@ -85,7 +85,7 @@ suite_brr-protocol() {
 # from disk, hence isolation off. zstd inputs take the decompression-error
 # path under Miri (the C library is stubbed out).
 suite_brr-sstfile() {
-    run_miri brr-sstfile 198 "" -p brr-sstfile --lib --test block_lookup_alloc
+    run_miri brr-sstfile 200 "" -p brr-sstfile --lib --test block_lookup_alloc
     run_miri brr-sstfile-fuzz-seeds 6 "-Zmiri-disable-isolation" \
         -p brr-sstfile --test fuzz_seed_replay
 }
@@ -94,7 +94,7 @@ suite_brr-sstfile() {
 # stripping, multi-get dedup) and scan-cursor encoding. Tests that build
 # RocksDB fixtures are ignored under Miri.
 suite_brr-sstdb() {
-    run_miri brr-sstdb 65 "" -p brr-sstdb --lib
+    run_miri brr-sstdb 67 "" -p brr-sstdb --lib
 }
 
 # Isolation is off because state, content-store, and update tests use real
