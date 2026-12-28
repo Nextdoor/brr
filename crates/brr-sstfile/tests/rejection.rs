@@ -3,18 +3,35 @@ use brr_sstfile::{
     SstReader, TokioBlockReader,
 };
 use rocksdb::{
-    BlockBasedOptions, ChecksumType, DBCompressionType, IngestExternalFileOptions, Options,
-    SliceTransform, SstFileWriter, DB,
+    statistics::Ticker, BlockBasedOptions, ChecksumType, DBCompressionType,
+    IngestExternalFileOptions, Options, SliceTransform, SstFileWriter, DB,
 };
 #[path = "support/rejection.rs"]
 mod support;
 
 use support::*;
 
+/// RocksDB reads filter blocks only when the DB has a filter policy.
+fn filter_reading_block_options() -> BlockBasedOptions {
+    let mut block_options = BlockBasedOptions::default();
+    block_options.set_bloom_filter(10.0, false);
+    block_options
+}
+
+/// Options for reading filters in an existing DB, with statistics to show that
+/// RocksDB used them.
+fn filter_reading_options() -> Options {
+    let mut opts = Options::default();
+    opts.enable_statistics();
+    opts.set_block_based_table_factory(&filter_reading_block_options());
+    opts
+}
+
 fn ingest_sst_and_get(path: &std::path::Path, key: &[u8]) -> Option<Vec<u8>> {
     let db_dir = tempfile::tempdir().unwrap();
     let mut opts = Options::default();
     opts.create_if_missing(true);
+    opts.set_block_based_table_factory(&filter_reading_block_options());
     let db = DB::open(&opts, db_dir.path()).unwrap();
     let mut ingest_opts = IngestExternalFileOptions::default();
     ingest_opts.set_move_files(false);
@@ -30,25 +47,12 @@ fn ingest_sst_and_get_result(
     let db_dir = tempfile::tempdir().unwrap();
     let mut opts = Options::default();
     opts.create_if_missing(true);
+    opts.set_block_based_table_factory(&filter_reading_block_options());
     let db = DB::open(&opts, db_dir.path()).unwrap();
     let mut ingest_opts = IngestExternalFileOptions::default();
     ingest_opts.set_move_files(false);
     db.ingest_external_file_opts(&ingest_opts, vec![path])?;
     db.get(key)
-}
-
-fn ingest_sst_and_key_may_exist(
-    path: &std::path::Path,
-    key: &[u8],
-) -> Result<bool, rocksdb::Error> {
-    let db_dir = tempfile::tempdir().unwrap();
-    let mut opts = Options::default();
-    opts.create_if_missing(true);
-    let db = DB::open(&opts, db_dir.path()).unwrap();
-    let mut ingest_opts = IngestExternalFileOptions::default();
-    ingest_opts.set_move_files(false);
-    db.ingest_external_file_opts(&ingest_opts, vec![path])?;
-    Ok(db.key_may_exist(key))
 }
 
 fn ribbon_fixture_entries() -> Vec<(Vec<u8>, Vec<u8>)> {
@@ -158,7 +162,7 @@ async fn accepts_unknown_filter_policy_in_properties_block_like_rocksdb() {
     let path = build_uncompressed_full_filter_sst(
         dir.path(),
         "unknown-filter-policy.sst",
-        &[(b"a", b"v1"), (b"b", b"v2")],
+        &short_filter_entries(),
     );
 
     let reader = TokioBlockReader::open(&path).await.unwrap();
@@ -186,11 +190,7 @@ async fn accepts_unknown_filter_policy_in_properties_block_like_rocksdb() {
     patched[entry.value_start..entry.value_start + entry.value_len].copy_from_slice(b"customfiltx");
     overwrite_file_range(&path, props_handle.offset, &patched);
 
-    let reader = TokioBlockReader::open(&path).await.unwrap();
-    let mut sst = SstReader::open(reader)
-        .await
-        .expect("unknown filter policy should be ignored for builtin bloom blocks");
-    assert!(sst.take_bloom_filter().is_some());
+    assert_eq!(filter_matches(&path).await, ([true; 6], false));
 }
 
 #[test]
@@ -199,7 +199,7 @@ fn rocksdb_accepts_unknown_filter_policy_with_full_filter_block() {
     let path = build_uncompressed_full_filter_sst(
         dir.path(),
         "unknown-filter-policy-rocksdb.sst",
-        &[(b"a", b"v1"), (b"b", b"v2")],
+        &short_filter_entries(),
     );
 
     let runtime = tokio::runtime::Runtime::new().unwrap();
@@ -231,8 +231,7 @@ fn rocksdb_accepts_unknown_filter_policy_with_full_filter_block() {
         overwrite_file_range(&path, props_handle.offset, &patched);
     });
 
-    let value = ingest_sst_and_get(&path, b"b");
-    assert_eq!(value.as_deref(), Some(&b"v2"[..]));
+    assert_eq!(rocksdb_filter_matches(&path), ([true; 6], false));
 }
 
 #[test]
@@ -762,172 +761,8 @@ async fn rejects_unknown_footer_checksum_type() {
     }
 }
 
-#[tokio::test]
-async fn accepts_partitioned_filter_block_with_nonzero_reserved_bytes_as_permissive_filter() {
-    let dir = tempfile::tempdir().unwrap();
-    let path = build_uncompressed_no_checksum_sst(
-        dir.path(),
-        "bad-partitioned-filter.sst",
-        &[
-            (b"k000", b"value0"),
-            (b"k001", b"value1"),
-            (b"k002", b"value2"),
-            (b"k003", b"value3"),
-            (b"k004", b"value4"),
-            (b"k005", b"value5"),
-        ],
-    );
-
-    let reader = TokioBlockReader::open(&path).await.unwrap();
-    let sst = SstReader::open(reader).await.unwrap();
-    let footer = sst.footer().clone();
-    let metaindex_data =
-        read_and_verify_block(sst.reader(), &footer, footer.metaindex_handle, None, true)
-            .await
-            .unwrap();
-    let metaindex = Block::new(metaindex_data).unwrap();
-    let filter_index_bytes = metaindex
-        .get_raw(b"partitionedfilter.rocksdb.BuiltinBloomFilter")
-        .unwrap()
-        .expect("fixture should contain a partitioned filter");
-    let (filter_index_offset, filter_index_size) =
-        decode_block_handle(&filter_index_bytes).expect("valid filter index handle");
-    let filter_index_handle = brr_sstfile::BlockHandle {
-        offset: filter_index_offset,
-        size: filter_index_size,
-    };
-    let filter_index_data =
-        read_and_verify_block(sst.reader(), &footer, filter_index_handle, None, true)
-            .await
-            .unwrap();
-    let filter_index = Block::new_index(filter_index_data, true).unwrap();
-    let first_partition_handle = filter_index.all_keyed_block_handles().unwrap()[0].1;
-
-    overwrite_file_range(
-        &path,
-        first_partition_handle.offset + first_partition_handle.size - 2,
-        &[1, 0],
-    );
-
-    let reader = TokioBlockReader::open(&path).await.unwrap();
-    let mut sst = SstReader::open(reader).await.unwrap();
-    let bloom = sst
-        .take_bloom_filter()
-        .expect("bloom should still be available");
-    assert!(bloom.may_contain(b"missing-key"));
-}
-
 #[test]
-fn rocksdb_accepts_partitioned_filter_block_with_nonzero_reserved_bytes() {
-    let dir = tempfile::tempdir().unwrap();
-    let path = build_uncompressed_no_checksum_sst(
-        dir.path(),
-        "rocksdb-partitioned-filter-reserved.sst",
-        &[
-            (b"k000", b"value0"),
-            (b"k001", b"value1"),
-            (b"k002", b"value2"),
-            (b"k003", b"value3"),
-            (b"k004", b"value4"),
-            (b"k005", b"value5"),
-        ],
-    );
-
-    let runtime = tokio::runtime::Runtime::new().unwrap();
-    runtime.block_on(async {
-        let reader = TokioBlockReader::open(&path).await.unwrap();
-        let sst = SstReader::open(reader).await.unwrap();
-        let footer = sst.footer().clone();
-        let metaindex_data =
-            read_and_verify_block(sst.reader(), &footer, footer.metaindex_handle, None, true)
-                .await
-                .unwrap();
-        let metaindex = Block::new(metaindex_data).unwrap();
-        let filter_index_bytes = metaindex
-            .get_raw(b"partitionedfilter.rocksdb.BuiltinBloomFilter")
-            .unwrap()
-            .expect("fixture should contain a partitioned filter");
-        let (filter_index_offset, filter_index_size) =
-            decode_block_handle(&filter_index_bytes).expect("valid filter index handle");
-        let filter_index_handle = brr_sstfile::BlockHandle {
-            offset: filter_index_offset,
-            size: filter_index_size,
-        };
-        let filter_index_data =
-            read_and_verify_block(sst.reader(), &footer, filter_index_handle, None, true)
-                .await
-                .unwrap();
-        let filter_index = Block::new_index(filter_index_data, true).unwrap();
-        let first_partition_handle = filter_index.all_keyed_block_handles().unwrap()[0].1;
-
-        overwrite_file_range(
-            &path,
-            first_partition_handle.offset + first_partition_handle.size - 2,
-            &[1, 0],
-        );
-    });
-
-    let value = ingest_sst_and_get(&path, b"k003");
-    assert_eq!(value.as_deref(), Some(&b"value3"[..]));
-}
-
-#[tokio::test]
-async fn accepts_partitioned_filter_block_with_invalid_num_probes_as_permissive_filter() {
-    let dir = tempfile::tempdir().unwrap();
-    let path = build_uncompressed_no_checksum_sst(
-        dir.path(),
-        "bad-partitioned-filter-probes.sst",
-        &[
-            (b"k000", b"value0"),
-            (b"k001", b"value1"),
-            (b"k002", b"value2"),
-            (b"k003", b"value3"),
-            (b"k004", b"value4"),
-            (b"k005", b"value5"),
-        ],
-    );
-
-    let reader = TokioBlockReader::open(&path).await.unwrap();
-    let sst = SstReader::open(reader).await.unwrap();
-    let footer = sst.footer().clone();
-    let metaindex_data =
-        read_and_verify_block(sst.reader(), &footer, footer.metaindex_handle, None, true)
-            .await
-            .unwrap();
-    let metaindex = Block::new(metaindex_data).unwrap();
-    let filter_index_bytes = metaindex
-        .get_raw(b"partitionedfilter.rocksdb.BuiltinBloomFilter")
-        .unwrap()
-        .expect("fixture should contain a partitioned filter");
-    let (filter_index_offset, filter_index_size) =
-        decode_block_handle(&filter_index_bytes).expect("valid filter index handle");
-    let filter_index_handle = brr_sstfile::BlockHandle {
-        offset: filter_index_offset,
-        size: filter_index_size,
-    };
-    let filter_index_data =
-        read_and_verify_block(sst.reader(), &footer, filter_index_handle, None, true)
-            .await
-            .unwrap();
-    let filter_index = Block::new_index(filter_index_data, true).unwrap();
-    let first_partition_handle = filter_index.all_keyed_block_handles().unwrap()[0].1;
-
-    overwrite_file_range(
-        &path,
-        first_partition_handle.offset + first_partition_handle.size - 3,
-        &[0],
-    );
-
-    let reader = TokioBlockReader::open(&path).await.unwrap();
-    let mut sst = SstReader::open(reader).await.unwrap();
-    let bloom = sst
-        .take_bloom_filter()
-        .expect("bloom should still be available");
-    assert!(bloom.may_contain(b"missing-key"));
-}
-
-#[test]
-fn rocksdb_keeps_partitioned_filter_lookup_live_with_out_of_order_separators() {
+fn out_of_order_filter_separators_hide_the_same_keys_as_in_rocksdb() {
     let dir = tempfile::tempdir().unwrap();
     let path = build_partitioned_index_sst(dir.path(), "partitioned-filter-unsorted-rocksdb.sst");
 
@@ -966,109 +801,11 @@ fn rocksdb_keeps_partitioned_filter_lookup_live_with_out_of_order_separators() {
         overwrite_file_range(&path, filter_index_handle.offset, &patched);
     });
 
-    for i in 0..96 {
-        let key = format!("k{i:03}");
-        assert!(
-            ingest_sst_and_key_may_exist(&path, key.as_bytes()).unwrap(),
-            "RocksDB key_may_exist should stay true for existing key {key}"
-        );
-        assert!(
-            ingest_sst_and_get(&path, key.as_bytes()).is_some(),
-            "RocksDB get should still find existing key {key}"
-        );
-    }
-}
-
-#[tokio::test]
-async fn local_partitioned_filter_opens_with_corrupted_separators() {
-    // When filter index separators are corrupted (with checksums disabled),
-    // the SST should still open and return a bloom filter.  Bloom routing may
-    // be incorrect — correctness relies on checksums, not cross-index
-    // validation — but opening must not fail.
-    let dir = tempfile::tempdir().unwrap();
-    let path = build_partitioned_index_sst(dir.path(), "partitioned-filter-unsorted-local.sst");
-
-    let reader = TokioBlockReader::open(&path).await.unwrap();
-    let sst = SstReader::open(reader).await.unwrap();
-    let footer = sst.footer().clone();
-    let metaindex_data =
-        read_and_verify_block(sst.reader(), &footer, footer.metaindex_handle, None, true)
-            .await
-            .unwrap();
-    let metaindex = Block::new(metaindex_data).unwrap();
-    let filter_index_bytes = metaindex
-        .get_raw(b"partitionedfilter.rocksdb.BuiltinBloomFilter")
-        .unwrap()
-        .expect("fixture should contain a partitioned filter");
-    let (filter_index_offset, filter_index_size) =
-        decode_block_handle(&filter_index_bytes).expect("valid filter index handle");
-    let filter_index_handle = brr_sstfile::BlockHandle {
-        offset: filter_index_offset,
-        size: filter_index_size,
-    };
-    let raw = read_raw_block(sst.reader(), &footer, filter_index_handle, true)
-        .await
-        .unwrap();
-    let mut patched = raw.data.to_vec();
-    let entries = parse_delta_index_entries(&patched);
-    assert!(
-        entries.len() >= 2,
-        "fixture should have at least two partition filter entries"
-    );
-    let first = &entries[0];
-    assert_eq!(first.shared_len, 0, "first entry should be a restart point");
-    patched[first.key_start] = 0xff;
-    overwrite_file_range(&path, filter_index_handle.offset, &patched);
-
-    let reader = TokioBlockReader::open(&path).await.unwrap();
-    let mut sst = SstReader::open(reader).await.unwrap();
-    let bloom = sst
-        .take_bloom_filter()
-        .expect("bloom should still be available after separator corruption");
-    // With corrupted separators and no checksums, bloom routing may be wrong.
-    // Just verify the filter is callable without panic.
-    let _ = bloom.may_contain(b"k051");
-}
-
-#[tokio::test]
-async fn accepts_full_filter_block_with_nonzero_reserved_bytes_as_permissive_filter() {
-    let dir = tempfile::tempdir().unwrap();
-    let path = build_uncompressed_full_filter_sst(
-        dir.path(),
-        "bad-full-filter.sst",
-        &[
-            (b"k000", b"value0"),
-            (b"k001", b"value1"),
-            (b"k002", b"value2"),
-            (b"k003", b"value3"),
-            (b"k004", b"value4"),
-            (b"k005", b"value5"),
-        ],
-    );
-
-    let reader = TokioBlockReader::open(&path).await.unwrap();
-    let sst = SstReader::open(reader).await.unwrap();
-    let footer = sst.footer().clone();
-    let metaindex_data =
-        read_and_verify_block(sst.reader(), &footer, footer.metaindex_handle, None, true)
-            .await
-            .unwrap();
-    let metaindex = Block::new(metaindex_data).unwrap();
-    let filter_handle_bytes = metaindex
-        .get_raw(b"fullfilter.rocksdb.BuiltinBloomFilter")
-        .unwrap()
-        .expect("fixture should contain a full filter");
-    let (filter_offset, filter_size) =
-        decode_block_handle(&filter_handle_bytes).expect("valid full filter handle");
-
-    overwrite_file_range(&path, filter_offset + filter_size - 2, &[1, 0]);
-
-    let reader = TokioBlockReader::open(&path).await.unwrap();
-    let mut sst = SstReader::open(reader).await.unwrap();
-    let bloom = sst
-        .take_bloom_filter()
-        .expect("bloom should still be available");
-    assert!(bloom.may_contain(b"missing-key"));
+    // Correct routing relies on block checksums, which this file does not have.
+    let keys: Vec<_> = (0..96).map(|i| format!("k{i:03}").into_bytes()).collect();
+    let rocksdb = rocksdb_filter_allows(&path, &keys, true);
+    assert!(rocksdb.contains(&true) && rocksdb.contains(&false));
+    assert_eq!(runtime.block_on(filter_allows(&path, &keys)), rocksdb);
 }
 
 #[test]
@@ -1082,9 +819,12 @@ fn rocksdb_accepts_ribbon_filter_sst() {
     let (db_path, path) =
         build_flushed_ribbon_filter_sst(dir.path(), "ribbon-filter.sst", &borrowed);
 
-    let db = DB::open(&Options::default(), &db_path).unwrap();
+    let opts = filter_reading_options();
+    let db = DB::open(&opts, &db_path).unwrap();
     let value = db.get(b"k123").unwrap();
     assert_eq!(value.as_deref(), Some(&b"value123-value123-value123"[..]));
+    assert_eq!(db.get(b"k123x").unwrap(), None);
+    assert_eq!(opts.get_ticker_count(Ticker::BloomFilterUseful), 1);
     assert!(path.exists(), "flushed Ribbon SST should exist on disk");
 }
 
@@ -1108,9 +848,13 @@ fn rocksdb_accepts_stale_ribbon_filter_policy_when_no_filter_block_remains() {
     bytes[pos] = b'g';
     std::fs::write(&path, bytes).unwrap();
 
-    let db = DB::open(&Options::default(), &db_path).unwrap();
+    let opts = filter_reading_options();
+    let db = DB::open(&opts, &db_path).unwrap();
     let value = db.get(b"k123").unwrap();
     assert_eq!(value.as_deref(), Some(&b"value123-value123-value123"[..]));
+    // The intact filter rejects this key (`rocksdb_accepts_ribbon_filter_sst`).
+    assert_eq!(db.get(b"k123x").unwrap(), None);
+    assert_eq!(opts.get_ticker_count(Ticker::BloomFilterUseful), 0);
 }
 
 #[tokio::test]
@@ -1177,9 +921,12 @@ fn rocksdb_reads_prefix_only_full_filter_sst() {
         1,
     );
 
-    let db = DB::open(&Options::default(), &db_path).unwrap();
+    let mut opts = filter_reading_options();
+    opts.set_prefix_extractor(SliceTransform::create_fixed_prefix(1));
+    let db = DB::open(&opts, &db_path).unwrap();
     let value = db.get(b"a1").unwrap();
     assert_eq!(value.as_deref(), Some(&b"value-a1"[..]));
+    assert_eq!(opts.get_ticker_count(Ticker::BloomFilterPrefixChecked), 1);
     assert!(
         path.exists(),
         "flushed prefix-only SST should exist on disk"
@@ -1229,9 +976,12 @@ fn rocksdb_reads_prefix_only_partitioned_filter_sst() {
         1,
     );
 
-    let db = DB::open(&Options::default(), &db_path).unwrap();
+    let mut opts = filter_reading_options();
+    opts.set_prefix_extractor(SliceTransform::create_fixed_prefix(1));
+    let db = DB::open(&opts, &db_path).unwrap();
     let value = db.get(b"b001").unwrap();
     assert_eq!(value.as_deref(), Some(&b"value-b001"[..]));
+    assert_eq!(opts.get_ticker_count(Ticker::BloomFilterPrefixChecked), 1);
     assert!(
         path.exists(),
         "flushed prefix-only partitioned SST should exist on disk"
@@ -1967,293 +1717,6 @@ async fn reads_deletion_with_timestamp_entry_type_as_tombstone() {
     }
 }
 
-#[test]
-fn rocksdb_accepts_full_filter_block_with_nonzero_reserved_bytes() {
-    let dir = tempfile::tempdir().unwrap();
-    let path = build_uncompressed_full_filter_sst(
-        dir.path(),
-        "rocksdb-full-filter-reserved.sst",
-        &[
-            (b"k000", b"value0"),
-            (b"k001", b"value1"),
-            (b"k002", b"value2"),
-            (b"k003", b"value3"),
-            (b"k004", b"value4"),
-            (b"k005", b"value5"),
-        ],
-    );
-
-    let runtime = tokio::runtime::Runtime::new().unwrap();
-    runtime.block_on(async {
-        let reader = TokioBlockReader::open(&path).await.unwrap();
-        let sst = SstReader::open(reader).await.unwrap();
-        let footer = sst.footer().clone();
-        let metaindex_data =
-            read_and_verify_block(sst.reader(), &footer, footer.metaindex_handle, None, true)
-                .await
-                .unwrap();
-        let metaindex = Block::new(metaindex_data).unwrap();
-        let filter_handle_bytes = metaindex
-            .get_raw(b"fullfilter.rocksdb.BuiltinBloomFilter")
-            .unwrap()
-            .expect("fixture should contain a full filter");
-        let (filter_offset, filter_size) =
-            decode_block_handle(&filter_handle_bytes).expect("valid full filter handle");
-
-        overwrite_file_range(&path, filter_offset + filter_size - 2, &[1, 0]);
-    });
-
-    let value = ingest_sst_and_get(&path, b"k003");
-    assert_eq!(value.as_deref(), Some(&b"value3"[..]));
-}
-
-#[test]
-fn rocksdb_accepts_full_filter_block_with_invalid_num_probes() {
-    let dir = tempfile::tempdir().unwrap();
-    let path = build_uncompressed_full_filter_sst(
-        dir.path(),
-        "rocksdb-full-filter-probes.sst",
-        &[
-            (b"k000", b"value0"),
-            (b"k001", b"value1"),
-            (b"k002", b"value2"),
-            (b"k003", b"value3"),
-            (b"k004", b"value4"),
-            (b"k005", b"value5"),
-        ],
-    );
-
-    let runtime = tokio::runtime::Runtime::new().unwrap();
-    runtime.block_on(async {
-        let reader = TokioBlockReader::open(&path).await.unwrap();
-        let sst = SstReader::open(reader).await.unwrap();
-        let footer = sst.footer().clone();
-        let metaindex_data =
-            read_and_verify_block(sst.reader(), &footer, footer.metaindex_handle, None, true)
-                .await
-                .unwrap();
-        let metaindex = Block::new(metaindex_data).unwrap();
-        let filter_handle_bytes = metaindex
-            .get_raw(b"fullfilter.rocksdb.BuiltinBloomFilter")
-            .unwrap()
-            .expect("fixture should contain a full filter");
-        let (filter_offset, filter_size) =
-            decode_block_handle(&filter_handle_bytes).expect("valid full filter handle");
-
-        overwrite_file_range(&path, filter_offset + filter_size - 3, &[0]);
-    });
-
-    let value = ingest_sst_and_get(&path, b"k003");
-    assert_eq!(value.as_deref(), Some(&b"value3"[..]));
-}
-
-#[test]
-fn rocksdb_accepts_full_filter_block_with_unsupported_sub_impl() {
-    let dir = tempfile::tempdir().unwrap();
-    let path = build_uncompressed_full_filter_sst(
-        dir.path(),
-        "rocksdb-full-filter-sub-impl.sst",
-        &[
-            (b"k000", b"value0"),
-            (b"k001", b"value1"),
-            (b"k002", b"value2"),
-            (b"k003", b"value3"),
-            (b"k004", b"value4"),
-            (b"k005", b"value5"),
-        ],
-    );
-
-    let runtime = tokio::runtime::Runtime::new().unwrap();
-    runtime.block_on(async {
-        let reader = TokioBlockReader::open(&path).await.unwrap();
-        let sst = SstReader::open(reader).await.unwrap();
-        let footer = sst.footer().clone();
-        let metaindex_data =
-            read_and_verify_block(sst.reader(), &footer, footer.metaindex_handle, None, true)
-                .await
-                .unwrap();
-        let metaindex = Block::new(metaindex_data).unwrap();
-        let filter_handle_bytes = metaindex
-            .get_raw(b"fullfilter.rocksdb.BuiltinBloomFilter")
-            .unwrap()
-            .expect("fixture should contain a full filter");
-        let (filter_offset, filter_size) =
-            decode_block_handle(&filter_handle_bytes).expect("valid full filter handle");
-
-        overwrite_file_range(&path, filter_offset + filter_size - 4, &[1]);
-    });
-
-    let value = ingest_sst_and_get(&path, b"k003");
-    assert_eq!(value.as_deref(), Some(&b"value3"[..]));
-}
-
-#[tokio::test]
-async fn accepts_full_filter_block_with_invalid_num_probes_as_permissive_filter() {
-    let dir = tempfile::tempdir().unwrap();
-    let path = build_uncompressed_full_filter_sst(
-        dir.path(),
-        "bad-full-filter-probes.sst",
-        &[
-            (b"k000", b"value0"),
-            (b"k001", b"value1"),
-            (b"k002", b"value2"),
-            (b"k003", b"value3"),
-            (b"k004", b"value4"),
-            (b"k005", b"value5"),
-        ],
-    );
-
-    let reader = TokioBlockReader::open(&path).await.unwrap();
-    let sst = SstReader::open(reader).await.unwrap();
-    let footer = sst.footer().clone();
-    let metaindex_data =
-        read_and_verify_block(sst.reader(), &footer, footer.metaindex_handle, None, true)
-            .await
-            .unwrap();
-    let metaindex = Block::new(metaindex_data).unwrap();
-    let filter_handle_bytes = metaindex
-        .get_raw(b"fullfilter.rocksdb.BuiltinBloomFilter")
-        .unwrap()
-        .expect("fixture should contain a full filter");
-    let (filter_offset, filter_size) =
-        decode_block_handle(&filter_handle_bytes).expect("valid full filter handle");
-
-    overwrite_file_range(&path, filter_offset + filter_size - 3, &[0]);
-
-    let reader = TokioBlockReader::open(&path).await.unwrap();
-    let mut sst = SstReader::open(reader).await.unwrap();
-    let bloom = sst
-        .take_bloom_filter()
-        .expect("bloom should still be available");
-    assert!(bloom.may_contain(b"missing-key"));
-}
-
-#[test]
-fn rocksdb_accepts_full_filter_block_with_unknown_format_marker() {
-    let dir = tempfile::tempdir().unwrap();
-    let path = build_uncompressed_full_filter_sst(
-        dir.path(),
-        "rocksdb-full-filter-unknown-marker.sst",
-        &[
-            (b"k000", b"value0"),
-            (b"k001", b"value1"),
-            (b"k002", b"value2"),
-            (b"k003", b"value3"),
-            (b"k004", b"value4"),
-            (b"k005", b"value5"),
-        ],
-    );
-
-    let runtime = tokio::runtime::Runtime::new().unwrap();
-    runtime.block_on(async {
-        let reader = TokioBlockReader::open(&path).await.unwrap();
-        let sst = SstReader::open(reader).await.unwrap();
-        let footer = sst.footer().clone();
-        let metaindex = read_raw_block(sst.reader(), &footer, footer.metaindex_handle, true)
-            .await
-            .unwrap();
-        let filter_handle = Block::new(metaindex.data)
-            .unwrap()
-            .seek_block_handle_raw(b"fullfilter.rocksdb.BuiltinBloomFilter")
-            .unwrap()
-            .unwrap();
-        let raw_filter = read_raw_block(sst.reader(), &footer, filter_handle, true)
-            .await
-            .unwrap();
-        let mut patched = raw_filter.data.to_vec();
-        let marker_offset = patched.len() - 5;
-        patched[marker_offset] = 0;
-        overwrite_file_range(&path, filter_handle.offset, &patched);
-    });
-
-    let value = ingest_sst_and_get(&path, b"k003");
-    assert_eq!(value.as_deref(), Some(&b"value3"[..]));
-}
-
-#[tokio::test]
-async fn accepts_full_filter_block_with_unknown_format_marker_as_permissive_filter() {
-    let dir = tempfile::tempdir().unwrap();
-    let path = build_uncompressed_full_filter_sst(
-        dir.path(),
-        "full-filter-unknown-marker-local.sst",
-        &[
-            (b"k000", b"value0"),
-            (b"k001", b"value1"),
-            (b"k002", b"value2"),
-            (b"k003", b"value3"),
-            (b"k004", b"value4"),
-            (b"k005", b"value5"),
-        ],
-    );
-
-    let reader = TokioBlockReader::open(&path).await.unwrap();
-    let sst = SstReader::open(reader).await.unwrap();
-    let footer = sst.footer().clone();
-    let metaindex = read_raw_block(sst.reader(), &footer, footer.metaindex_handle, true)
-        .await
-        .unwrap();
-    let filter_handle = Block::new(metaindex.data)
-        .unwrap()
-        .seek_block_handle_raw(b"fullfilter.rocksdb.BuiltinBloomFilter")
-        .unwrap()
-        .unwrap();
-    let raw_filter = read_raw_block(sst.reader(), &footer, filter_handle, true)
-        .await
-        .unwrap();
-    let mut patched = raw_filter.data.to_vec();
-    let marker_offset = patched.len() - 5;
-    patched[marker_offset] = 0;
-    overwrite_file_range(&path, filter_handle.offset, &patched);
-
-    let reader = TokioBlockReader::open(&path).await.unwrap();
-    let mut sst = SstReader::open(reader).await.unwrap();
-    let bloom = sst
-        .take_bloom_filter()
-        .expect("bloom should still be available");
-    assert!(bloom.may_contain(b"missing-key"));
-}
-
-#[tokio::test]
-async fn accepts_full_filter_block_with_unsupported_sub_impl_as_permissive_filter() {
-    let dir = tempfile::tempdir().unwrap();
-    let path = build_uncompressed_full_filter_sst(
-        dir.path(),
-        "bad-full-filter-sub-impl.sst",
-        &[
-            (b"k000", b"value0"),
-            (b"k001", b"value1"),
-            (b"k002", b"value2"),
-            (b"k003", b"value3"),
-            (b"k004", b"value4"),
-            (b"k005", b"value5"),
-        ],
-    );
-
-    let reader = TokioBlockReader::open(&path).await.unwrap();
-    let sst = SstReader::open(reader).await.unwrap();
-    let footer = sst.footer().clone();
-    let metaindex_data =
-        read_and_verify_block(sst.reader(), &footer, footer.metaindex_handle, None, true)
-            .await
-            .unwrap();
-    let metaindex = Block::new(metaindex_data).unwrap();
-    let filter_handle_bytes = metaindex
-        .get_raw(b"fullfilter.rocksdb.BuiltinBloomFilter")
-        .unwrap()
-        .expect("fixture should contain a full filter");
-    let (filter_offset, filter_size) =
-        decode_block_handle(&filter_handle_bytes).expect("valid full filter handle");
-
-    overwrite_file_range(&path, filter_offset + filter_size - 4, &[1]);
-
-    let reader = TokioBlockReader::open(&path).await.unwrap();
-    let mut sst = SstReader::open(reader).await.unwrap();
-    let bloom = sst
-        .take_bloom_filter()
-        .expect("bloom should still be available");
-    assert!(bloom.may_contain(b"missing-key"));
-}
-
 #[tokio::test]
 async fn accepts_truncated_full_filter_block_handle_as_permissive_filter() {
     let dir = tempfile::tempdir().unwrap();
@@ -2303,12 +1766,7 @@ async fn accepts_truncated_full_filter_block_handle_as_permissive_filter() {
 
     overwrite_file_range(&path, footer.metaindex_handle.offset, &patched);
 
-    let reader = TokioBlockReader::open(&path).await.unwrap();
-    let mut sst = SstReader::open(reader).await.unwrap();
-    let bloom = sst
-        .take_bloom_filter()
-        .expect("bloom should still be available");
-    assert!(bloom.may_contain(b"missing-key"));
+    assert_eq!(filter_matches(&path).await, ([true; 6], true));
 }
 
 #[test]
@@ -2358,9 +1816,11 @@ fn rocksdb_accepts_truncated_full_filter_block_handle() {
         overwrite_file_range(&path, footer.metaindex_handle.offset, &patched);
     });
 
-    let value = ingest_sst_and_get(&path, b"k003");
-    assert_eq!(value.as_deref(), Some(&b"value3"[..]));
+    assert_eq!(rocksdb_filter_matches(&path), ([true; 6], true));
 }
+
+const FULL_FILTER: &[u8] = b"fullfilter.rocksdb.BuiltinBloomFilter";
+const PARTITIONED_FILTER: &[u8] = b"partitionedfilter.rocksdb.BuiltinBloomFilter";
 
 /// Keys of the short-filter fixtures, all present in the SST.
 const SHORT_FILTER_KEYS: [&[u8]; 6] = [b"k000", b"k001", b"k002", b"k003", b"k004", b"k005"];
@@ -2459,6 +1919,11 @@ async fn replace_filter_block(
 }
 
 async fn replace_full_filter(path: &std::path::Path, body: &[u8]) {
+    replace_metaindex_filter(path, FULL_FILTER, body).await;
+}
+
+/// Replace the full filter or the filter index, whichever `name` is, with `body`.
+async fn replace_metaindex_filter(path: &std::path::Path, name: &[u8], body: &[u8]) {
     let reader = TokioBlockReader::open(path).await.unwrap();
     let sst = SstReader::open(reader).await.unwrap();
     let handle = sst.footer().metaindex_handle;
@@ -2467,15 +1932,41 @@ async fn replace_full_filter(path: &std::path::Path, body: &[u8]) {
         .unwrap();
     let entry = parse_standard_block_entries(&metaindex.data)
         .into_iter()
-        .find(|entry| entry.key == b"fullfilter.rocksdb.BuiltinBloomFilter")
-        .expect("fixture should contain a full filter entry");
+        .find(|entry| entry.key == name)
+        .expect("fixture should contain this filter");
     replace_filter_block(path, handle, &metaindex.data, entry.value_start, body, 0).await;
 }
 
-/// Replace the last filter partition with `body` and return how many partitions
-/// the file has.
-async fn replace_last_filter_partition(
+/// The handle stored under `name` in the metaindex.
+async fn metaindex_handle(path: &std::path::Path, name: &[u8]) -> BlockHandle {
+    let reader = TokioBlockReader::open(path).await.unwrap();
+    let sst = SstReader::open(reader).await.unwrap();
+    let handle = sst.footer().metaindex_handle;
+    let data = read_and_verify_block(sst.reader(), sst.footer(), handle, None, true)
+        .await
+        .unwrap();
+    let value = Block::new(data).unwrap().get_raw(name).unwrap().unwrap();
+    let (offset, size) = decode_block_handle(&value).unwrap();
+    BlockHandle { offset, size }
+}
+
+/// The separator and handle of each filter partition.
+async fn filter_partitions(path: &std::path::Path) -> Vec<(Vec<u8>, BlockHandle)> {
+    let index = metaindex_handle(path, PARTITIONED_FILTER).await;
+    let reader = TokioBlockReader::open(path).await.unwrap();
+    let sst = SstReader::open(reader).await.unwrap();
+    let data = read_and_verify_block(sst.reader(), sst.footer(), index, None, true)
+        .await
+        .unwrap();
+    let index = Block::new_index(data, true).unwrap();
+    index.all_keyed_block_handles().unwrap()
+}
+
+/// Replace a filter partition with `body` and return how many partitions the file
+/// has.
+async fn replace_filter_partition(
     path: &std::path::Path,
+    partition: usize,
     body: &[u8],
     compression: u8,
 ) -> usize {
@@ -2497,13 +1988,13 @@ async fn replace_last_filter_partition(
         .await
         .unwrap();
     let entries = parse_delta_index_entries(&index.data);
-    let last = entries.last().expect("fixture should have a partition");
-    assert_eq!(last.shared_len, 0, "last entry must hold a full handle");
+    let entry = &entries[partition];
+    assert_eq!(entry.shared_len, 0, "the entry must hold a full handle");
     replace_filter_block(
         path,
         handle,
         &index.data,
-        last.value_start,
+        entry.value_start,
         body,
         compression,
     )
@@ -2511,21 +2002,56 @@ async fn replace_last_filter_partition(
     entries.len()
 }
 
-/// Which `SHORT_FILTER_KEYS` RocksDB finds. It reads filter blocks only when the
-/// DB has a filter policy.
-fn rocksdb_visible_keys(path: &std::path::Path) -> [bool; 6] {
+/// Whether RocksDB's filter lets a lookup of each key through. The statistics
+/// count the lookups that a filter rejected. A lookup must find the key exactly
+/// when it is `present` in the file and the filter allows it.
+fn rocksdb_filter_allows(
+    path: &std::path::Path,
+    keys: &[impl AsRef<[u8]>],
+    present: bool,
+) -> Vec<bool> {
     let db_dir = tempfile::tempdir().unwrap();
-    let mut block_options = BlockBasedOptions::default();
-    block_options.set_bloom_filter(10.0, false);
     let mut opts = Options::default();
     opts.create_if_missing(true);
-    opts.set_block_based_table_factory(&block_options);
+    opts.enable_statistics();
+    opts.set_block_based_table_factory(&filter_reading_block_options());
     let db = DB::open(&opts, db_dir.path()).unwrap();
-    let mut ingest_opts = IngestExternalFileOptions::default();
-    ingest_opts.set_move_files(false);
-    db.ingest_external_file_opts(&ingest_opts, vec![path])
+    db.ingest_external_file_opts(&IngestExternalFileOptions::default(), vec![path])
         .unwrap();
-    SHORT_FILTER_KEYS.map(|key| db.get(key).unwrap().is_some())
+    let rejected = || opts.get_ticker_count(Ticker::BloomFilterUseful);
+    keys.iter()
+        .map(|key| {
+            let before = rejected();
+            let found = db.get(key).unwrap().is_some();
+            let allowed = rejected() == before;
+            assert_eq!(found, allowed && present, "key={:?}", key.as_ref());
+            allowed
+        })
+        .collect()
+}
+
+/// brr's counterpart to `rocksdb_filter_allows`.
+async fn filter_allows(path: &std::path::Path, keys: &[impl AsRef<[u8]>]) -> Vec<bool> {
+    let reader = TokioBlockReader::open(path).await.unwrap();
+    let mut sst = SstReader::open(reader).await.unwrap();
+    let bloom = sst.take_bloom_filter().expect("SST should have a filter");
+    keys.iter()
+        .map(|key| bloom.may_contain(key.as_ref()))
+        .collect()
+}
+
+/// RocksDB's counterpart to `filter_matches`.
+fn rocksdb_filter_matches(path: &std::path::Path) -> ([bool; 6], bool) {
+    let allows = |key, present| rocksdb_filter_allows(path, &[key], present)[0];
+    (
+        SHORT_FILTER_KEYS.map(|key| allows(key, true)),
+        allows(SHORT_FILTER_ABSENT_KEY, false),
+    )
+}
+
+/// Which `SHORT_FILTER_KEYS` RocksDB finds.
+fn rocksdb_visible_keys(path: &std::path::Path) -> [bool; 6] {
+    SHORT_FILTER_KEYS.map(|key| ingest_sst_and_get(path, key).is_some())
 }
 
 /// Which `SHORT_FILTER_KEYS`, and whether the absent key, may be in the SST
@@ -2546,7 +2072,7 @@ fn rocksdb_hides_every_key_behind_a_one_to_five_byte_full_filter() {
     for (body, visible) in SHORT_FULL_FILTERS {
         let dir = tempfile::tempdir().unwrap();
         let path = build_uncompressed_full_filter_sst(dir.path(), "f.sst", &short_filter_entries());
-        assert_eq!(rocksdb_visible_keys(&path), [true; 6]);
+        assert_eq!(rocksdb_filter_matches(&path), ([true; 6], false));
 
         runtime.block_on(replace_full_filter(&path, body));
         assert_eq!(rocksdb_visible_keys(&path), [visible; 6], "body={body:?}");
@@ -2591,7 +2117,7 @@ fn rocksdb_consults_a_misaligned_filter() {
 
         let filter = misaligned_filter(data_len);
         runtime.block_on(replace_full_filter(&full, &filter));
-        let partitions = runtime.block_on(replace_last_filter_partition(&partitioned, &filter, 0));
+        let partitions = runtime.block_on(replace_filter_partition(&partitioned, 0, &filter, 0));
         assert_eq!(partitions, 1);
         assert_eq!(rocksdb_visible_keys(&full), [false; 6], "{data_len}");
         assert_eq!(rocksdb_visible_keys(&partitioned), [false; 6], "{data_len}");
@@ -2609,7 +2135,7 @@ async fn misaligned_filter_always_matches() {
 
         let filter = misaligned_filter(data_len);
         replace_full_filter(&full, &filter).await;
-        let partitions = replace_last_filter_partition(&partitioned, &filter, 0).await;
+        let partitions = replace_filter_partition(&partitioned, 0, &filter, 0).await;
         assert_eq!(partitions, 1);
         let all = ([true; 6], true);
         assert_eq!(filter_matches(&full).await, all, "{data_len}");
@@ -2621,18 +2147,6 @@ async fn misaligned_filter_always_matches() {
 /// absent key if it were used.
 #[tokio::test]
 async fn filter_block_with_bad_checksum_always_matches() {
-    async fn metaindex_handle(path: &std::path::Path, key: &[u8]) -> BlockHandle {
-        let reader = TokioBlockReader::open(path).await.unwrap();
-        let sst = SstReader::open(reader).await.unwrap();
-        let handle = sst.footer().metaindex_handle;
-        let data = read_and_verify_block(sst.reader(), sst.footer(), handle, None, true)
-            .await
-            .unwrap();
-        let value = Block::new(data).unwrap().get_raw(key).unwrap().unwrap();
-        let (offset, size) = decode_block_handle(&value).unwrap();
-        BlockHandle { offset, size }
-    }
-
     let dir = tempfile::tempdir().unwrap();
     let entries = short_filter_entries();
     let full = build_crc32c_full_filter_sst(dir.path(), "f.sst", &entries);
@@ -2674,6 +2188,68 @@ async fn filter_block_with_bad_checksum_always_matches() {
     }
 }
 
+/// Files with `SHORT_FILTER_KEYS` behind a full filter and behind a single filter
+/// partition, each with the handle of its filter block.
+async fn short_filter_fixtures(dir: &std::path::Path) -> [(std::path::PathBuf, BlockHandle); 2] {
+    let full = build_uncompressed_full_filter_sst(dir, "f.sst", &short_filter_entries());
+    let partitioned = build_uncompressed_no_checksum_sst(dir, "p.sst", &short_filter_entries());
+    let full_handle = metaindex_handle(&full, FULL_FILTER).await;
+    let partitions = filter_partitions(&partitioned).await;
+    assert_eq!(partitions.len(), 1);
+    [(full, full_handle), (partitioned, partitions[0].1)]
+}
+
+/// Metadata that a later RocksDB version could write makes the filter match every
+/// key, in both readers.
+#[test]
+fn unknown_filter_metadata_always_matches_like_rocksdb() {
+    let runtime = tokio::runtime::Runtime::new().unwrap();
+    // The block ends with the format marker, the sub-implementation, the probe
+    // count, and two reserved bytes.
+    for (field, from_end, value) in [
+        ("format marker", 5, &[0][..]),
+        ("sub-implementation", 4, &[1]),
+        ("probe count", 3, &[0]),
+        ("reserved bytes", 2, &[1, 0]),
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        for (path, handle) in runtime.block_on(short_filter_fixtures(dir.path())) {
+            let case = format!("{field} {}", path.display());
+            let intact = ([true; 6], false);
+            assert_eq!(rocksdb_filter_matches(&path), intact, "{case}");
+            assert_eq!(runtime.block_on(filter_matches(&path)), intact, "{case}");
+
+            overwrite_file_range(&path, handle.offset + handle.size - from_end, value);
+            let permissive = ([true; 6], true);
+            assert_eq!(rocksdb_filter_matches(&path), permissive, "{case}");
+            assert_eq!(
+                runtime.block_on(filter_matches(&path)),
+                permissive,
+                "{case}"
+            );
+        }
+    }
+}
+
+/// The policy property still names a bloom filter, so only the filter block's
+/// format marker identifies it as Ribbon.
+#[tokio::test]
+async fn rejects_ribbon_filter_block_behind_a_bloom_policy_name() {
+    let dir = tempfile::tempdir().unwrap();
+    for (path, handle) in short_filter_fixtures(dir.path()).await {
+        overwrite_file_range(&path, handle.offset + handle.size - 5, &[0xfe]);
+
+        let reader = TokioBlockReader::open(&path).await.unwrap();
+        match SstReader::open(reader).await {
+            Err(Error::Format(message)) => {
+                assert_eq!(message, "Ribbon filters not supported", "{path:?}");
+            }
+            Err(err) => panic!("{path:?}: expected Ribbon rejection, got {err:?}"),
+            Ok(_) => panic!("{path:?}: a Ribbon filter block must be rejected"),
+        }
+    }
+}
+
 /// A block with Snappy's compression type (1) that claims 16 bytes and holds none.
 const CORRUPT_SNAPPY: &[u8] = &[16];
 
@@ -2687,18 +2263,11 @@ async fn unusable_filter_partition_leaves_other_partitions_intact() {
     const KEYS: usize = 8000;
     let keys: Vec<_> = (0..KEYS).map(|i| format!("k{i:05}").into_bytes()).collect();
     let entries: Vec<_> = keys.iter().map(|key| (key.as_slice(), &b"v"[..])).collect();
-    // `may_contain` for 20 present keys, and for 20 absent ones between them.
-    async fn matches(path: &std::path::Path, first: usize) -> (Vec<bool>, Vec<bool>) {
-        let reader = TokioBlockReader::open(path).await.unwrap();
-        let mut sst = SstReader::open(reader).await.unwrap();
-        let bloom = sst.take_bloom_filter().expect("SST should have a filter");
-        let query = |suffix: &str| {
-            (first..first + 20)
-                .map(|i| bloom.may_contain(format!("k{i:05}{suffix}").as_bytes()))
-                .collect()
-        };
-        (query(""), query("x"))
-    }
+    // Every present key, each followed by an absent one.
+    let queries: Vec<_> = keys
+        .iter()
+        .flat_map(|key| [key.clone(), [key, &b"x"[..]].concat()])
+        .collect();
 
     let unusable: [(&[u8], u8); 5] = [
         (&[], 0),
@@ -2708,19 +2277,38 @@ async fn unusable_filter_partition_leaves_other_partitions_intact() {
         (CORRUPT_SNAPPY, 1),
     ];
     for (body, compression) in unusable {
-        let dir = tempfile::tempdir().unwrap();
-        let path = build_uncompressed_no_checksum_sst(dir.path(), "p.sst", &entries);
-        let (first, last) = (0, KEYS - 21);
-        let intact = matches(&path, first).await;
-        assert!(intact.1.contains(&false));
-        assert!(matches(&path, last).await.1.contains(&false));
+        for position in ["first", "middle", "last"] {
+            let dir = tempfile::tempdir().unwrap();
+            let path = build_uncompressed_no_checksum_sst(dir.path(), "p.sst", &entries);
+            let partitions = filter_partitions(&path).await;
+            assert!(partitions.len() >= 3, "fixture needs three partitions");
+            let last = partitions.len() - 1;
+            let damaged = match position {
+                "first" => 0,
+                "middle" => last / 2,
+                _ => last,
+            };
+            let case = format!(
+                "body_len={} compression={compression} {position}",
+                body.len()
+            );
 
-        let partitions = replace_last_filter_partition(&path, body, compression).await;
-        assert!(partitions > 1, "fixture should have several partitions");
-        let case = format!("body_len={} compression={compression}", body.len());
-        assert_eq!(matches(&path, first).await, intact, "{case}");
-        let all = (vec![true; 20], vec![true; 20]);
-        assert_eq!(matches(&path, last).await, all, "{case}");
+            let intact = filter_allows(&path, &queries).await;
+            // A key belongs to the first partition whose separator is not below it.
+            let expected: Vec<_> = queries
+                .iter()
+                .zip(&intact)
+                .map(|(key, allowed)| {
+                    let partition = partitions.partition_point(|(separator, _)| separator < key);
+                    *allowed || partition.min(last) == damaged
+                })
+                .collect();
+            assert_ne!(expected, intact, "{case}: the damage must be visible");
+
+            replace_filter_partition(&path, damaged, body, compression).await;
+            // Not `assert_eq!`: a failure would print 16000 values.
+            assert!(filter_allows(&path, &queries).await == expected, "{case}");
+        }
     }
 }
 
@@ -2730,9 +2318,9 @@ fn rocksdb_hides_every_key_behind_a_filter_partition_of_up_to_five_bytes() {
     for (body, visible) in SHORT_FILTER_PARTITIONS {
         let dir = tempfile::tempdir().unwrap();
         let path = build_uncompressed_no_checksum_sst(dir.path(), "p.sst", &short_filter_entries());
-        assert_eq!(rocksdb_visible_keys(&path), [true; 6]);
+        assert_eq!(rocksdb_filter_matches(&path), ([true; 6], false));
 
-        let partitions = runtime.block_on(replace_last_filter_partition(&path, body, 0));
+        let partitions = runtime.block_on(replace_filter_partition(&path, 0, body, 0));
         assert_eq!(partitions, 1);
         assert_eq!(rocksdb_visible_keys(&path), [visible; 6], "body={body:?}");
     }
@@ -2748,7 +2336,7 @@ async fn short_filter_partition_always_matches() {
         let path = build_uncompressed_no_checksum_sst(dir.path(), "p.sst", &short_filter_entries());
         assert_eq!(filter_matches(&path).await, ([true; 6], false));
 
-        assert_eq!(replace_last_filter_partition(&path, body, 0).await, 1);
+        assert_eq!(replace_filter_partition(&path, 0, body, 0).await, 1);
         let expected = ([true; 6], true);
         assert_eq!(filter_matches(&path).await, expected, "body={body:?}");
     }
@@ -2758,7 +2346,7 @@ async fn short_filter_partition_always_matches() {
 fn rocksdb_accepts_unreadable_full_filter_block() {
     let dir = tempfile::tempdir().unwrap();
     let entries: Vec<(Vec<u8>, Vec<u8>)> = (0..512)
-        .map(|i| (format!("k{i:04}").into_bytes(), vec![b'v'; 96]))
+        .map(|i| (format!("k{i:03}").into_bytes(), vec![b'v'; 96]))
         .collect();
     let refs: Vec<(&[u8], &[u8])> = entries
         .iter()
@@ -2807,15 +2395,14 @@ fn rocksdb_accepts_unreadable_full_filter_block() {
         overwrite_file_range(&path, footer.metaindex_handle.offset, &patched);
     });
 
-    let value = ingest_sst_and_get(&path, b"k0003");
-    assert_eq!(value.as_deref(), Some(&vec![b'v'; 96][..]));
+    assert_eq!(rocksdb_filter_matches(&path), ([true; 6], true));
 }
 
 #[tokio::test]
 async fn accepts_unreadable_full_filter_block_as_permissive_filter() {
     let dir = tempfile::tempdir().unwrap();
     let entries: Vec<(Vec<u8>, Vec<u8>)> = (0..512)
-        .map(|i| (format!("k{i:04}").into_bytes(), vec![b'v'; 96]))
+        .map(|i| (format!("k{i:03}").into_bytes(), vec![b'v'; 96]))
         .collect();
     let refs: Vec<(&[u8], &[u8])> = entries
         .iter()
@@ -2861,16 +2448,7 @@ async fn accepts_unreadable_full_filter_block_as_permissive_filter() {
         .copy_from_slice(&replacement);
     overwrite_file_range(&path, footer.metaindex_handle.offset, &patched);
 
-    let reader = TokioBlockReader::open(&path).await.unwrap();
-    let mut sst = SstReader::open(reader).await.unwrap();
-    let bloom = sst
-        .take_bloom_filter()
-        .expect("bloom should still be available");
-    assert!(
-        bloom.may_contain(b"k0003"),
-        "unreadable full filter must not create false negatives"
-    );
-    assert!(bloom.may_contain(b"missing-key"));
+    assert_eq!(filter_matches(&path).await, ([true; 6], true));
 }
 
 #[tokio::test]
@@ -2915,103 +2493,59 @@ async fn rejects_partitioned_filter_with_malformed_metaindex_handle() {
     );
 }
 
-#[test]
-fn rocksdb_accepts_too_short_partitioned_filter_index_block() {
-    let dir = tempfile::tempdir().unwrap();
-    let path = build_uncompressed_no_checksum_sst(
-        dir.path(),
-        "rocksdb-too-short-partitioned-filter-index.sst",
-        &[
-            (b"k000", b"value0"),
-            (b"k001", b"value1"),
-            (b"k002", b"value2"),
-            (b"k003", b"value3"),
-            (b"k004", b"value4"),
-            (b"k005", b"value5"),
-        ],
-    );
+/// Like RocksDB: a malformed entry in a filter index with a valid restart array
+/// rejects the file.
+#[tokio::test]
+async fn rejects_filter_index_with_malformed_entry() {
+    for entry in [
+        // A key length that runs into the restart array.
+        &[0xff; 3][..],
+        // A key longer than the block.
+        &[0, 100, b'k'],
+        // A block handle whose offset never ends.
+        &[0, 4, b'k', b'0', b'0', b'5', 0xff],
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        let path = build_uncompressed_no_checksum_sst(dir.path(), "p.sst", &short_filter_entries());
+        let index = metaindex_handle(&path, PARTITIONED_FILTER).await;
+        // The block ends with one restart offset and the restart count.
+        assert!(entry.len() as u64 <= index.size - 8);
+        overwrite_file_range(&path, index.offset, entry);
 
-    let runtime = tokio::runtime::Runtime::new().unwrap();
-    runtime.block_on(async {
-        let reader = TokioBlockReader::open(&path).await.unwrap();
-        let sst = SstReader::open(reader).await.unwrap();
-        let footer = sst.footer().clone();
-        let metaindex = read_raw_block(sst.reader(), &footer, footer.metaindex_handle, true)
-            .await
-            .unwrap();
-        let mut patched = metaindex.data.to_vec();
-        let filter_entry = parse_standard_block_entries(&patched)
-            .into_iter()
-            .find(|entry| entry.key == b"partitionedfilter.rocksdb.BuiltinBloomFilter")
-            .expect("fixture should contain a partitioned filter entry");
-        let ((filter_offset, _filter_size), handle_len) =
-            decode_block_handle_with_len(&patched[filter_entry.value_start..])
-                .expect("valid partitioned filter block handle");
-        let replacement = [encode_varint64(filter_offset), encode_varint64(4)].concat();
-        assert_eq!(
-            replacement.len(),
-            handle_len,
-            "replacement handle must preserve block layout"
+        assert!(
+            ingest_sst_and_get_result(&path, b"k003").is_err(),
+            "{entry:?}"
         );
-        patched[filter_entry.value_start..filter_entry.value_start + handle_len]
-            .copy_from_slice(&replacement);
-        overwrite_file_range(&path, footer.metaindex_handle.offset, &patched);
-    });
-
-    let value = ingest_sst_and_get(&path, b"k003");
-    assert_eq!(value.as_deref(), Some(&b"value3"[..]));
+        let reader = TokioBlockReader::open(&path).await.unwrap();
+        let opened = SstReader::open(reader).await.map(|_| ());
+        assert!(
+            matches!(opened, Err(Error::Format(_))),
+            "{entry:?}: {opened:?}"
+        );
+    }
 }
 
+/// Deliberately unlike RocksDB, which rejects the file: a filter index with no
+/// valid restart array only costs extra reads.
 #[tokio::test]
-async fn accepts_too_short_partitioned_filter_index_block_as_permissive_filter() {
-    let dir = tempfile::tempdir().unwrap();
-    let path = build_uncompressed_no_checksum_sst(
-        dir.path(),
-        "bad-too-short-partitioned-filter-index.sst",
-        &[
-            (b"k000", b"value0"),
-            (b"k001", b"value1"),
-            (b"k002", b"value2"),
-            (b"k003", b"value3"),
-            (b"k004", b"value4"),
-            (b"k005", b"value5"),
-        ],
-    );
+async fn filter_index_without_restart_array_always_matches() {
+    for body in [&[][..], &[0], &[0; 3], &[0; 4]] {
+        let dir = tempfile::tempdir().unwrap();
+        let path = build_uncompressed_no_checksum_sst(dir.path(), "p.sst", &short_filter_entries());
+        assert_eq!(filter_matches(&path).await, ([true; 6], false));
 
-    let reader = TokioBlockReader::open(&path).await.unwrap();
-    let sst = SstReader::open(reader).await.unwrap();
-    let footer = sst.footer().clone();
-    let metaindex = read_raw_block(sst.reader(), &footer, footer.metaindex_handle, true)
-        .await
-        .unwrap();
-    let mut patched = metaindex.data.to_vec();
-    let filter_entry = parse_standard_block_entries(&patched)
-        .into_iter()
-        .find(|entry| entry.key == b"partitionedfilter.rocksdb.BuiltinBloomFilter")
-        .expect("fixture should contain a partitioned filter entry");
-    let ((filter_offset, _filter_size), handle_len) =
-        decode_block_handle_with_len(&patched[filter_entry.value_start..])
-            .expect("valid partitioned filter block handle");
-    let replacement = [encode_varint64(filter_offset), encode_varint64(4)].concat();
-    assert_eq!(
-        replacement.len(),
-        handle_len,
-        "replacement handle must preserve block layout"
-    );
-    patched[filter_entry.value_start..filter_entry.value_start + handle_len]
-        .copy_from_slice(&replacement);
-    overwrite_file_range(&path, footer.metaindex_handle.offset, &patched);
-
-    let reader = TokioBlockReader::open(&path).await.unwrap();
-    let mut sst = SstReader::open(reader).await.unwrap();
-    let bloom = sst
-        .take_bloom_filter()
-        .expect("bloom should still be available");
-    assert!(
-        bloom.may_contain(b"k003"),
-        "too-short partitioned filter index must not create false negatives"
-    );
-    assert!(bloom.may_contain(b"missing-key"));
+        replace_metaindex_filter(&path, PARTITIONED_FILTER, body).await;
+        let err = ingest_sst_and_get_result(&path, b"k003").unwrap_err();
+        assert!(
+            err.to_string().contains("bad block contents"),
+            "body={body:?}: {err}"
+        );
+        assert_eq!(
+            filter_matches(&path).await,
+            ([true; 6], true),
+            "body={body:?}"
+        );
+    }
 }
 
 #[test]
@@ -3071,8 +2605,7 @@ fn rocksdb_accepts_unreadable_partitioned_filter_index_block() {
         overwrite_file_range(&path, footer.metaindex_handle.offset, &patched);
     });
 
-    let value = ingest_sst_and_get(&path, b"k003");
-    assert_eq!(value.as_deref(), Some(&b"value3"[..]));
+    assert_eq!(rocksdb_filter_matches(&path), ([true; 6], true));
 }
 
 #[tokio::test]
@@ -3128,16 +2661,7 @@ async fn accepts_unreadable_partitioned_filter_index_block_as_permissive_filter(
         .copy_from_slice(&replacement);
     overwrite_file_range(&path, footer.metaindex_handle.offset, &patched);
 
-    let reader = TokioBlockReader::open(&path).await.unwrap();
-    let mut sst = SstReader::open(reader).await.unwrap();
-    let bloom = sst
-        .take_bloom_filter()
-        .expect("bloom should still be available");
-    assert!(
-        bloom.may_contain(b"k003"),
-        "unreadable partitioned filter index must not create false negatives"
-    );
-    assert!(bloom.may_contain(b"missing-key"));
+    assert_eq!(filter_matches(&path).await, ([true; 6], true));
 }
 
 #[tokio::test]
@@ -4446,12 +3970,13 @@ async fn rejects_partitioned_index_without_properties_entry() {
 }
 
 #[test]
-fn rocksdb_accepts_flat_index_sst_claiming_partitioned_index() {
+fn rejects_flat_index_sst_claiming_partitioned_index_like_rocksdb() {
     let dir = tempfile::tempdir().unwrap();
-    let path = build_uncompressed_no_checksum_sst(
+    let path = build_compressed_no_checksum_sst(
         dir.path(),
         "flat-index-claims-partitioned-rocksdb.sst",
         &[(b"a", b"v1"), (b"b", b"v2"), (b"c", b"v3")],
+        DBCompressionType::None,
     );
 
     let runtime = tokio::runtime::Runtime::new().unwrap();
@@ -4477,55 +4002,26 @@ fn rocksdb_accepts_flat_index_sst_claiming_partitioned_index() {
             .into_iter()
             .find(|entry| entry.key == b"rocksdb.block.based.table.index.type")
             .unwrap();
-        patched[index_type_entry.value_start..index_type_entry.value_start + 4]
-            .copy_from_slice(&2_u32.to_le_bytes());
+        let index_type =
+            &mut patched[index_type_entry.value_start..index_type_entry.value_start + 4];
+        assert_eq!(index_type, 0_u32.to_le_bytes(), "fixture must be flat");
+        index_type.copy_from_slice(&2_u32.to_le_bytes());
         overwrite_file_range(&path, props_handle.offset, &patched);
     });
 
-    let value = ingest_sst_and_get(&path, b"b");
-    assert_eq!(value.as_deref(), Some(&b"v2"[..]));
-}
-
-#[tokio::test]
-async fn accepts_flat_index_sst_claiming_partitioned_index_like_rocksdb() {
-    let dir = tempfile::tempdir().unwrap();
-    let path = build_uncompressed_no_checksum_sst(
-        dir.path(),
-        "flat-index-claims-partitioned.sst",
-        &[(b"a", b"v1"), (b"b", b"v2"), (b"c", b"v3")],
-    );
-
-    let reader = TokioBlockReader::open(&path).await.unwrap();
-    let sst = SstReader::open(reader).await.unwrap();
-    let footer = sst.footer().clone();
-    let metaindex_data =
-        read_and_verify_block(sst.reader(), &footer, footer.metaindex_handle, None, true)
-            .await
-            .unwrap();
-    let metaindex = Block::new(metaindex_data).unwrap();
-    let props_handle = metaindex
-        .seek_block_handle_raw(b"rocksdb.properties")
-        .unwrap()
-        .unwrap();
-    let props = read_raw_block(sst.reader(), &footer, props_handle, true)
-        .await
-        .unwrap();
-
-    let mut patched = props.data.to_vec();
-    let index_type_entry = parse_standard_block_entries(&patched)
-        .into_iter()
-        .find(|entry| entry.key == b"rocksdb.block.based.table.index.type")
-        .unwrap();
-    patched[index_type_entry.value_start..index_type_entry.value_start + 4]
-        .copy_from_slice(&2_u32.to_le_bytes());
-    overwrite_file_range(&path, props_handle.offset, &patched);
-
-    let reader = TokioBlockReader::open(&path).await.unwrap();
-    let mut sst = SstReader::open(reader).await.unwrap();
-    let entries = sst.take_data_block_entries().unwrap();
+    // Both take the data block for an index partition and fail to parse it.
+    let rocksdb = ingest_sst_and_get_result(&path, b"b").unwrap_err();
     assert!(
-        !entries.is_empty(),
-        "mutated SST should still yield data block entries"
+        rocksdb.to_string().contains("bad entry in block"),
+        "{rocksdb}"
+    );
+    let opened = runtime.block_on(async {
+        let reader = TokioBlockReader::open(&path).await.unwrap();
+        SstReader::open(reader).await.map(|_| ())
+    });
+    assert!(
+        matches!(&opened, Err(Error::Format(message)) if message.starts_with("entry ")),
+        "{opened:?}"
     );
 }
 
