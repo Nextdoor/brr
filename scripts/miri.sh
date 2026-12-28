@@ -85,7 +85,7 @@ suite_brr-protocol() {
 # from disk, hence isolation off. zstd inputs take the decompression-error
 # path under Miri (the C library is stubbed out).
 suite_brr-sstfile() {
-    run_miri brr-sstfile 195 "" -p brr-sstfile --lib --test block_lookup_alloc
+    run_miri brr-sstfile 196 "" -p brr-sstfile --lib --test block_lookup_alloc
     run_miri brr-sstfile-fuzz-seeds 6 "-Zmiri-disable-isolation" \
         -p brr-sstfile --test fuzz_seed_replay
 }

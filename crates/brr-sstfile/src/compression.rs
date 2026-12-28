@@ -105,6 +105,21 @@ fn zstd_unavailable_under_miri() -> Error {
 // blocks are at most a few megabytes; 256 MiB is generous.
 const MAX_DECOMPRESSED_SIZE: u64 = 256 << 20;
 
+/// Reject a block whose payload did not decode to exactly the length its size
+/// prefix declares, as RocksDB does.
+///
+/// The codecs treat the prefix only as an output capacity, so they accept a
+/// short payload. Returning it would hand the parser a truncated block or, from
+/// a reused buffer, one padded with bytes of the previously decoded block.
+fn check_decompressed_len(codec: &str, actual: usize, expected: usize) -> Result<()> {
+    if actual != expected {
+        return Err(Error::Decompression(format!(
+            "{codec}: decompressed to {actual} bytes, size prefix says {expected}"
+        )));
+    }
+    Ok(())
+}
+
 /// Reusable decompression context.
 ///
 /// Holds a Zstd `Decompressor` and Snappy `Decoder` across calls, avoiding
@@ -259,11 +274,15 @@ impl DecompressContext {
                             .map_err(|e| Error::Decompression(format!("zstd clear dict: {e}")))?;
                     }
                 }
-                self.zstd
+                let decompressed_size = decompressed_size as usize;
+                let decompressed = self
+                    .zstd
                     .as_mut()
                     .expect("zstd ensured")
-                    .decompress(compressed, decompressed_size as usize)
-                    .map_err(|e| Error::Decompression(format!("zstd: {e}")))
+                    .decompress(compressed, decompressed_size)
+                    .map_err(|e| Error::Decompression(format!("zstd: {e}")))?;
+                check_decompressed_len("zstd", decompressed.len(), decompressed_size)?;
+                Ok(decompressed)
             }
             CompressionType::Lz4 | CompressionType::Lz4hc => {
                 let (decompressed_size, prefix_len) = decode_varint64(data)
@@ -273,17 +292,20 @@ impl DecompressContext {
                         "lz4 decompressed size too large: {decompressed_size}"
                     )));
                 }
+                let decompressed_size = decompressed_size as usize;
                 let compressed = &data[prefix_len..];
-                match dict {
+                let decompressed = match dict {
                     Some(prepared) => lz4_flex::block::decompress_with_dict(
                         compressed,
-                        decompressed_size as usize,
+                        decompressed_size,
                         prepared.raw_bytes(),
                     )
-                    .map_err(|e| Error::Decompression(format!("lz4+dict: {e}"))),
-                    None => lz4_flex::decompress(compressed, decompressed_size as usize)
-                        .map_err(|e| Error::Decompression(format!("lz4: {e}"))),
-                }
+                    .map_err(|e| Error::Decompression(format!("lz4+dict: {e}")))?,
+                    None => lz4_flex::decompress(compressed, decompressed_size)
+                        .map_err(|e| Error::Decompression(format!("lz4: {e}")))?,
+                };
+                check_decompressed_len("lz4", decompressed.len(), decompressed_size)?;
+                Ok(decompressed)
             }
             other => Err(Error::UnsupportedCompression(other as u8)),
         }
@@ -340,13 +362,15 @@ impl DecompressContext {
                             .map_err(|e| Error::Decompression(format!("zstd clear dict: {e}")))?;
                     }
                 }
+                let decompressed_size = decompressed_size as usize;
                 self.buf.clear();
-                self.buf.reserve(decompressed_size as usize);
+                self.buf.reserve(decompressed_size);
                 self.zstd
                     .as_mut()
                     .expect("zstd ensured")
                     .decompress_to_buffer(compressed, &mut self.buf)
                     .map_err(|e| Error::Decompression(format!("zstd: {e}")))?;
+                check_decompressed_len("zstd", self.buf.len(), decompressed_size)?;
                 Ok(&self.buf)
             }
             CompressionType::Lz4 | CompressionType::Lz4hc => {
@@ -360,20 +384,17 @@ impl DecompressContext {
                 let decompressed_size = decompressed_size as usize;
                 let compressed = &data[prefix_len..];
                 self.buf.resize(decompressed_size, 0);
-                match dict {
-                    Some(prepared) => {
-                        lz4_flex::block::decompress_into_with_dict(
-                            compressed,
-                            &mut self.buf,
-                            prepared.raw_bytes(),
-                        )
-                        .map_err(|e| Error::Decompression(format!("lz4+dict: {e}")))?;
-                    }
-                    None => {
-                        lz4_flex::block::decompress_into(compressed, &mut self.buf)
-                            .map_err(|e| Error::Decompression(format!("lz4: {e}")))?;
-                    }
-                }
+                let written = match dict {
+                    Some(prepared) => lz4_flex::block::decompress_into_with_dict(
+                        compressed,
+                        &mut self.buf,
+                        prepared.raw_bytes(),
+                    )
+                    .map_err(|e| Error::Decompression(format!("lz4+dict: {e}")))?,
+                    None => lz4_flex::block::decompress_into(compressed, &mut self.buf)
+                        .map_err(|e| Error::Decompression(format!("lz4: {e}")))?,
+                };
+                check_decompressed_len("lz4", written, decompressed_size)?;
                 Ok(&self.buf[..decompressed_size])
             }
             other => Err(Error::UnsupportedCompression(other as u8)),
