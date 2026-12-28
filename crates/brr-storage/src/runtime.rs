@@ -19,7 +19,7 @@ pub fn deprioritize_current_thread() {
     }
 
     // Set I/O scheduling class to IDLE (class 3).
-    // IOPRIO_WHO_THREAD = 1, tid = 0 (current thread).
+    // IOPRIO_WHO_PROCESS = 1 with id 0 is the calling thread.
     // Priority value = class << 13.  IDLE class ignores the data bits.
     // rustix has no ioprio_set wrapper, so this stays a raw syscall.
     let ioprio = 3_i32 << 13;

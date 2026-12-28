@@ -331,6 +331,8 @@ async fn test_download_s3_checksum_mismatch() {
 struct ScriptedRangeStore {
     /// One entry per `get_opts` call: the chunks that call should stream.
     scripts: std::sync::Mutex<std::collections::VecDeque<Vec<bytes::Bytes>>>,
+    /// Number of `get_opts` calls served.
+    gets: std::sync::atomic::AtomicUsize,
     /// The range length the mock claims in `GetResult::range`.
     claimed_len: u64,
 }
@@ -339,6 +341,7 @@ impl ScriptedRangeStore {
     fn new(claimed_len: u64, scripts: Vec<Vec<bytes::Bytes>>) -> Self {
         Self {
             scripts: std::sync::Mutex::new(scripts.into()),
+            gets: std::sync::atomic::AtomicUsize::new(0),
             claimed_len,
         }
     }
@@ -357,6 +360,7 @@ impl ObjectStore for ScriptedRangeStore {
         location: &ObjPath,
         _options: GetOptions,
     ) -> object_store::Result<object_store::GetResult> {
+        self.gets.fetch_add(1, Ordering::SeqCst);
         // Pop the next scripted delivery, but keep the final one so it repeats
         // for every retry — a single-entry script models a persistently bad
         // response, while a two-entry script models "bad, then good on retry".
@@ -517,29 +521,57 @@ async fn test_range_too_few_bytes_is_retryable() {
 }
 
 #[tokio::test]
-async fn test_range_too_many_bytes_is_retryable() {
-    // Range is [0, 8) but the stream delivers a full-object 200 of 20 bytes.
-    // The bounds check must fire on the first over-long chunk without writing
-    // past the boundary.
-    let temp = TempDir::new().unwrap();
-    let staging = open_staging(&temp, 8);
-    let store = ScriptedRangeStore::new(
-        8,
-        vec![vec![bytes::Bytes::from_static(b"01234567890123456789")]],
-    );
+async fn test_range_too_many_bytes_is_refused_before_writing() {
+    use std::os::unix::fs::FileExt;
 
-    let err = single_stream_attempt(&store, 0..8, &staging)
-        .await
-        .expect_err("over-long range delivery must error");
+    use super::directio::DIO_BLOCK;
 
-    assert!(
-        matches!(err, DownloadError::IncompleteRange { expected: 8, .. }),
-        "expected IncompleteRange{{expected:8}}, got {err:?}"
-    );
-    assert!(
-        err.is_retryable(),
-        "incomplete-range error must be retryable"
-    );
+    // Like a full-object response: each chunk fits in the range, but together
+    // they run past it. Whole blocks, so that a writer that accepted the second
+    // one would reach the file in direct mode too.
+    let len = DIO_BLOCK as u64;
+    let range = len..2 * len;
+    let untouched = vec![0xEE; 4 * DIO_BLOCK];
+
+    for direct_io in [false, true] {
+        let temp = TempDir::new().unwrap();
+        let staging = open_staging(&temp, untouched.len() as u64);
+        staging.write_all_at(&untouched, 0).unwrap();
+        let chunk = bytes::Bytes::from(vec![0x11; DIO_BLOCK]);
+        let store = ScriptedRangeStore::new(len, vec![vec![chunk.clone(), chunk]]);
+
+        let url = Url::parse("s3://bucket/path/test.sst").unwrap();
+        let path = ObjPath::from("/path/test.sst");
+        let mut ctx = test_range_fetch(&store, &url, &path, staging.clone());
+        ctx.direct_io = direct_io;
+        let err = ctx
+            .stream_attempt(range.start, len)
+            .await
+            .expect_err("over-long range delivery must error");
+
+        assert!(
+            matches!(
+                err,
+                DownloadError::IncompleteRange { expected, actual, .. }
+                    if expected == len && actual == 2 * len
+            ),
+            "direct_io={direct_io}: {err:?}"
+        );
+        assert!(err.is_retryable());
+
+        // Neighbouring ranges may already be on disk.
+        let mut on_disk = vec![0; untouched.len()];
+        staging.read_exact_at(&mut on_disk, 0).unwrap();
+        for outside in [
+            &on_disk[..range.start as usize],
+            &on_disk[range.end as usize..],
+        ] {
+            assert!(
+                outside.iter().all(|b| *b == 0xEE),
+                "direct_io={direct_io}: wrote outside the requested range"
+            );
+        }
+    }
 }
 
 #[tokio::test]
@@ -570,6 +602,52 @@ async fn test_range_retry_recovers_after_bad_delivery() {
     use std::os::unix::fs::FileExt;
     staging.read_exact_at(&mut written, 0).unwrap();
     assert_eq!(&written, full, "staging file must hold the full range");
+}
+
+/// Run one file through the whole pipeline against `deliveries`, the last of
+/// which repeats. Returns the result, the bytes published to the store if any,
+/// and the number of GETs. One GET is one attempt: the file fits in one range, and
+/// a delivery of the right length never triggers a range-level retry.
+async fn ensure_scripted_file(
+    content: &[u8],
+    deliveries: &[&[u8]],
+) -> (Result<usize, DownloadError>, Option<Vec<u8>>, usize) {
+    let temp = TempDir::new().unwrap();
+    let store = create_test_store(&temp);
+    let scripts = deliveries
+        .iter()
+        .map(|body| vec![bytes::Bytes::copy_from_slice(body)])
+        .collect();
+    let object_store = Arc::new(ScriptedRangeStore::new(content.len() as u64, scripts));
+    let mut downloader = Downloader::new();
+    downloader.set_object_store(object_store.clone());
+
+    let file = make_file_info_with_url("s3://bucket/path/test.sst", content);
+    let result = downloader
+        .ensure_files_with_concurrency(&store, &[&file], 1)
+        .await;
+    let path = store.file_path(&file);
+    let stored = path.exists().then(|| fs::read(path).unwrap());
+    (result, stored, object_store.gets.load(Ordering::SeqCst))
+}
+
+#[tokio::test(start_paused = true)]
+async fn test_corrupt_download_is_fetched_again() {
+    let (result, stored, gets) =
+        ensure_scripted_file(b"good bytes", &[b"bad bytes!", b"good bytes"]).await;
+
+    assert_eq!(result.unwrap(), 1);
+    assert_eq!(stored.as_deref(), Some(&b"good bytes"[..]));
+    assert_eq!(gets, 2);
+}
+
+#[tokio::test(start_paused = true)]
+async fn test_persistent_corruption_gives_up_after_three_retries() {
+    let (result, stored, gets) = ensure_scripted_file(b"good bytes", &[b"bad bytes!"]).await;
+
+    assert!(matches!(result, Err(DownloadError::Verification(_))));
+    assert_eq!(stored, None, "corrupt bytes must not be published");
+    assert_eq!(gets, 4, "one attempt and three retries");
 }
 
 #[tokio::test]

@@ -105,7 +105,7 @@ suite_brr-sstdb() {
 # cachestat, or setpriority (none of which Miri implements) or for being too
 # slow to interpret (each successful AmazonS3 client build takes ~10 minutes).
 suite_brr-storage() {
-    run_miri brr-storage 228 "-Zmiri-disable-isolation" -p brr-storage --lib -- \
+    run_miri brr-storage 233 "-Zmiri-disable-isolation" -p brr-storage --lib -- \
         access::tests \
         config::tests \
         coordinator::error::tests \

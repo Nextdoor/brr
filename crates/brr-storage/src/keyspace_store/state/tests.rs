@@ -163,13 +163,13 @@ fn test_truncate_reason() {
 
 #[test]
 fn test_truncate_reason_utf8_boundary() {
-    // Multi-byte UTF-8 chars: ensure truncation respects char boundaries
-    // Each emoji is 4 bytes
-    let emojis = "\u{1F600}".repeat(300); // 1200 bytes
-    let truncated = KeyspaceUpdateState::truncate_reason(&emojis);
-    assert!(truncated.ends_with("..."));
-    // Should be valid UTF-8
-    assert!(truncated.is_char_boundary(truncated.len()));
+    // Byte 1024 falls inside the first two-byte character.
+    let ascii = "a".repeat(1023);
+    let reason = format!("{ascii}{}", "\u{e9}".repeat(10));
+    assert_eq!(
+        KeyspaceUpdateState::truncate_reason(&reason),
+        format!("{ascii}...")
+    );
 }
 
 #[test]

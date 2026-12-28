@@ -148,6 +148,51 @@ async fn slot_validation_rejects_misrouted_sst() {
     assert_eq!(store.update_state().consecutive_failures, 1);
 }
 
+/// Every key of a keyspace whose name has a hash tag routes to the tag's slot,
+/// so validation must hash the name as written, not its encoded form.
+#[tokio::test]
+async fn slot_validation_uses_the_hash_tag_in_the_keyspace_name() {
+    const TAGGED: &str = "app{tag}";
+
+    let ranges = two_group_canonical_ranges();
+    let owner = usize::from(compute_slot(b"tag") > ranges[0].1);
+    let keys: Vec<String> = (0..16).map(|i| format!("k{i:08}")).collect();
+    let src = TempDir::new().unwrap();
+    let file = build_sst_with_keys(src.path(), "tagged", &keys);
+    let update_with_file_in = |group: usize| {
+        let groups = ranges
+            .iter()
+            .enumerate()
+            .map(|(idx, (start, end))| {
+                let files = if idx == group {
+                    vec![file.clone()]
+                } else {
+                    vec![]
+                };
+                VersionedSlotGroup::new(*start, *end, files)
+            })
+            .collect();
+        VersionedFileSet::with_slot_groups("v1".to_string(), 2, groups)
+    };
+
+    let tmp = TempDir::new().unwrap();
+    let store = KeyspaceStore::new(TAGGED.to_string(), tmp.path());
+    store
+        .update(&update_with_file_in(owner), DownloadMode::Startup)
+        .await
+        .expect("every key belongs to the tag's group");
+    assert_eq!(store.current_version(), Some("v1".to_string()));
+
+    let tmp = TempDir::new().unwrap();
+    let store = KeyspaceStore::new(TAGGED.to_string(), tmp.path());
+    let err = store
+        .update(&update_with_file_in(1 - owner), DownloadMode::Startup)
+        .await
+        .expect_err("no key belongs to the other group");
+    assert!(matches!(err, UpdateError::SlotRouting(_)), "{err:?}");
+    assert_eq!(store.current_version(), None);
+}
+
 /// Sharded production replicas receive a `VersionedFileSet` whose
 /// `slot_groups.len()` is smaller than `num_slot_groups` (only the slot
 /// groups owned by this replica are populated). The validator must still

@@ -33,6 +33,29 @@ fn test_cgroup_v2_fractional_rounds_down_to_integer() {
 }
 
 #[test]
+fn test_cgroup_v2_below_one_core_rounds_up_to_one() {
+    let dir = tempfile::tempdir().unwrap();
+    let v2 = write_temp_file(&dir, "cpu.max", "50000 100000\n");
+    let missing = dir.path().join("missing");
+
+    let limit = detect_cpu_limit_from_paths(&v2, &missing, &missing).unwrap();
+    assert_eq!(limit.cores, 1);
+    assert_eq!(limit.source, CpuSource::CgroupV2);
+}
+
+#[test]
+fn test_cgroup_v1_below_one_core_rounds_up_to_one() {
+    let dir = tempfile::tempdir().unwrap();
+    let missing = dir.path().join("missing");
+    let v1_q = write_temp_file(&dir, "cpu.cfs_quota_us", "50000\n");
+    let v1_p = write_temp_file(&dir, "cpu.cfs_period_us", "100000\n");
+
+    let limit = detect_cpu_limit_from_paths(&missing, &v1_q, &v1_p).unwrap();
+    assert_eq!(limit.cores, 1);
+    assert_eq!(limit.source, CpuSource::CgroupV1);
+}
+
+#[test]
 fn test_cgroup_v2_unlimited() {
     let dir = tempfile::tempdir().unwrap();
     let v2 = write_temp_file(&dir, "cpu.max", "max 100000\n");
