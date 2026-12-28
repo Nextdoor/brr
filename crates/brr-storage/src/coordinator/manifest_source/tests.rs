@@ -157,6 +157,35 @@ async fn test_fetch_all_accepts_empty_shard_files() {
 }
 
 #[tokio::test]
+async fn test_filesystem_unreadable_manifest_fails_the_whole_fetch() {
+    // Skipping the file would make its keyspace look deleted.
+    let temp_dir = TempDir::new().unwrap();
+    fs::write(
+        temp_dir.path().join("users.json"),
+        make_manifest_json("users"),
+    )
+    .unwrap();
+    let broken = temp_dir.path().join("broken.json");
+    let mut source = FilesystemManifestSource::new(temp_dir.path());
+
+    // A dangling symlink fails to open; a directory opens but fails to read.
+    std::os::unix::fs::symlink(temp_dir.path().join("missing"), &broken).unwrap();
+    assert_file_error(source.fetch_all().await, &broken);
+    fs::remove_file(&broken).unwrap();
+    fs::create_dir(&broken).unwrap();
+    assert_file_error(source.fetch_all().await, &broken);
+}
+
+fn assert_file_error(result: Result<ManifestSet, ManifestSourceError>, expected: &std::path::Path) {
+    match result {
+        Err(ManifestSourceError::FileError { path, .. }) => {
+            assert_eq!(path, expected.display().to_string());
+        }
+        other => panic!("expected a file error for {expected:?}, got {other:?}"),
+    }
+}
+
+#[tokio::test]
 async fn test_nonexistent_directory() {
     let mut source = ManifestSource::new("/nonexistent/path/to/manifests".to_string());
     let result = source.fetch_all().await;
@@ -693,7 +722,7 @@ async fn test_filesystem_reports_a_symlinked_manifests_target_write_time() {
 
 /// Lists `inner`'s objects under one fixed ETag and a settable LastModified,
 /// and counts GETs: a stand-in for a byte-identical S3 rewrite, which keeps
-/// its ETag while LastModified advances.
+/// its ETag while LastModified advances. Can also fail one object's GET.
 mod relisted_store {
     use std::sync::atomic::{AtomicUsize, Ordering};
     use std::sync::Mutex;
@@ -704,11 +733,19 @@ mod relisted_store {
     use object_store::memory::InMemory;
     use object_store::path::Path;
     use object_store::{
-        CopyOptions, GetOptions, GetResult, ListResult, MultipartUpload, ObjectMeta, ObjectStore,
-        PutMultipartOptions, PutOptions, PutPayload, PutResult, Result,
+        CopyOptions, GetOptions, GetResult, GetResultPayload, ListResult, MultipartUpload,
+        ObjectMeta, ObjectStore, PutMultipartOptions, PutOptions, PutPayload, PutResult, Result,
     };
 
     const ETAG: &str = "unchanged";
+
+    #[derive(Debug, Clone, Copy, PartialEq)]
+    pub(super) enum GetFault {
+        /// The GET itself fails.
+        Request,
+        /// The GET succeeds, then reading the body fails.
+        Body,
+    }
 
     #[derive(Debug)]
     pub(super) struct RelistedStore {
@@ -718,6 +755,8 @@ mod relisted_store {
         /// When set, a GET returns this ETag and LastModified instead, as if
         /// the object was overwritten after the LIST.
         pub(super) overwritten: Mutex<Option<(String, DateTime<Utc>)>>,
+        /// When set, GETs of this object fail.
+        pub(super) fault: Mutex<Option<(Path, GetFault)>>,
     }
 
     impl RelistedStore {
@@ -727,6 +766,7 @@ mod relisted_store {
                 last_modified: Mutex::new(last_modified),
                 gets: AtomicUsize::new(0),
                 overwritten: Mutex::new(None),
+                fault: Mutex::new(None),
             }
         }
 
@@ -764,7 +804,20 @@ mod relisted_store {
 
         async fn get_opts(&self, location: &Path, options: GetOptions) -> Result<GetResult> {
             self.gets.fetch_add(1, Ordering::SeqCst);
+            let fault = self.fault.lock().unwrap().clone();
+            let fault = fault.and_then(|(path, fault)| (path == *location).then_some(fault));
+            let injected = || object_store::Error::Generic {
+                store: "RelistedStore",
+                source: "injected fault".into(),
+            };
+            if fault == Some(GetFault::Request) {
+                return Err(injected());
+            }
             let mut result = self.inner.get_opts(location, options).await?;
+            if fault == Some(GetFault::Body) {
+                let body = futures::stream::iter([Err(injected())]);
+                result.payload = GetResultPayload::Stream(Box::pin(body));
+            }
             result.meta = self.relist(result.meta);
             if let Some((etag, last_modified)) = self.overwritten.lock().unwrap().clone() {
                 result.meta.e_tag = Some(etag);
@@ -853,4 +906,44 @@ async fn test_s3_overwrite_between_list_and_get_reports_the_read_objects_write_t
 
     assert_eq!(set.manifests.len(), 1);
     assert_eq!(set.modified.get("users"), Some(&read));
+}
+
+/// A manifest that is listed but cannot be fetched must fail the whole fetch:
+/// skipping it would make its keyspace look deleted.
+#[tokio::test]
+async fn test_s3_unreadable_manifest_fails_the_whole_fetch() {
+    use relisted_store::GetFault;
+
+    let store = Arc::new(relisted_store::RelistedStore::new(Utc::now()));
+    for keyspace in ["broken", "users"] {
+        store
+            .put(
+                &ObjPath::from(format!("manifests/{keyspace}.json")),
+                PutPayload::from_bytes(make_manifest_json(keyspace).into()),
+            )
+            .await
+            .unwrap();
+    }
+    let broken = ObjPath::from("manifests/broken.json");
+
+    for fault in [GetFault::Request, GetFault::Body] {
+        let mut source = S3ManifestSource::new("s3://bucket/manifests/");
+        source.set_object_store(store.clone());
+
+        *store.fault.lock().unwrap() = Some((broken.clone(), fault));
+        match source.fetch_all().await {
+            Err(ManifestSourceError::ObjectStoreError { url, error, .. }) => {
+                assert_eq!(url, broken.as_ref(), "{fault:?}");
+                assert!(error.contains("injected fault"), "{fault:?}: {error}");
+            }
+            other => panic!("{fault:?}: expected an object store error, got {other:?}"),
+        }
+
+        // The failure is not cached: the next poll sees both keyspaces.
+        *store.fault.lock().unwrap() = None;
+        let set = source.fetch_all().await.unwrap();
+        let names: Vec<_> = set.manifests.iter().map(|m| m.keyspace.as_str()).collect();
+        assert_eq!(names, ["broken", "users"], "{fault:?}");
+        assert!(set.invalid.is_empty(), "{fault:?}");
+    }
 }

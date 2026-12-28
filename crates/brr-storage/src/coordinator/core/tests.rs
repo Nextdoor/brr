@@ -1428,6 +1428,14 @@ async fn test_up_to_date_gauge_resets_after_first_quiescent_cycle() {
         .await
         .expect("initial reconcile should complete");
 
+    // Unset, the gauge reports process uptime, which is also small here.
+    assert_ne!(
+        coord
+            .last_up_to_date_at_ns
+            .load(std::sync::atomic::Ordering::Acquire),
+        0,
+        "the quiescent cycle must stamp the gauge"
+    );
     let age = coord.time_since_up_to_date();
     assert!(
         age < Duration::from_millis(500),
@@ -1495,6 +1503,42 @@ fn held_back_reasons(coord: &Coordinator) -> Vec<(String, HeldBackReason)> {
         .collect();
     held.sort_by(|a, b| a.0.cmp(&b.0));
     held
+}
+
+#[tokio::test]
+async fn test_coordinator_applies_the_configured_storage_capacity() {
+    let temp_dir = TempDir::new().unwrap();
+    let mut config = create_test_config(&temp_dir);
+    config.storage_capacity = Some(100);
+    let manifest_dir = std::path::PathBuf::from(&config.manifest_path);
+    std::fs::write(manifest_dir.join("fits.json"), empty_manifest_json("fits")).unwrap();
+    std::fs::write(
+        manifest_dir.join("big.json"),
+        empty_manifest_json("big").replace(
+            r#""base": []"#,
+            r#""base": [{"path": "file:///missing.sst", "checksum": "sha256:abcdef1234567890abcdef1234567890abcdef1234567890abcdef1234567890", "size_bytes": 101}]"#,
+        ),
+    )
+    .unwrap();
+
+    let coord = Arc::new(Coordinator::new(config));
+    coord.start().await.unwrap();
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+    while held_back_reasons(&coord).is_empty() || !coord.contains_keyspace("fits") {
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "timed out waiting for 'fits' to load and 'big' to be held back"
+        );
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+
+    // Without the budget, 'big' would be tried and held as failed to load.
+    assert_eq!(
+        held_back_reasons(&coord),
+        vec![("big".to_string(), HeldBackReason::OverBudget)]
+    );
+
+    coord.stop();
 }
 
 fn held_back_gauge(
@@ -2323,6 +2367,51 @@ async fn test_fan_out_refresh_propagates_thread_failure() {
     );
 }
 
+/// The fan-out must fail with `expected`, and a plan must halt the coordinator.
+async fn assert_refresh_fails_and_halts(coord: &Coordinator, expected: &str) {
+    let err = coord.fan_out_refresh().await.unwrap_err().to_string();
+    assert!(err.contains(expected), "expected {expected:?}, got {err:?}");
+
+    coord.create_ready_store("ks".to_string());
+    let mut plan = ReconciliationPlan::new();
+    plan.push_action(KeyspaceAction::Remove {
+        keyspace: "ks".to_string(),
+    });
+    assert!(!coord.is_access_halted());
+    let outcome = coord.execute_plan(&plan, Phase::SteadyState).await;
+    assert!(outcome.fan_out_failed);
+    assert!(coord.is_access_halted());
+}
+
+#[tokio::test]
+async fn test_worker_dying_during_refresh_halts_the_coordinator() {
+    let temp_dir = TempDir::new().unwrap();
+    let coord = Coordinator::new(create_test_config(&temp_dir));
+    coord.set_expected_access_workers(1);
+    let mut reg = coord.register_access_worker(0);
+    reg.ready_tx.send(Ok(())).unwrap();
+    coord.await_access_workers_ready().await.unwrap();
+
+    // Accept every command, then drop its ack sender without answering.
+    tokio::spawn(async move { while reg.cmd_rx.recv().await.is_some() {} });
+
+    assert_refresh_fails_and_halts(&coord, "ack sender dropped").await;
+}
+
+#[tokio::test]
+async fn test_worker_dead_before_refresh_halts_the_coordinator() {
+    let temp_dir = TempDir::new().unwrap();
+    let coord = Coordinator::new(create_test_config(&temp_dir));
+    coord.set_expected_access_workers(1);
+    let reg = coord.register_access_worker(0);
+    reg.ready_tx.send(Ok(())).unwrap();
+    coord.await_access_workers_ready().await.unwrap();
+
+    drop(reg.cmd_rx);
+
+    assert_refresh_fails_and_halts(&coord, "SPSC channel closed").await;
+}
+
 #[tokio::test]
 async fn test_fan_out_skips_pending_workers() {
     // Workers that haven't been promoted via await_access_workers_ready must not
@@ -2802,43 +2891,44 @@ async fn test_execute_plan_fan_out_failure_halts_and_skips_cleanup() {
     );
 }
 
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[tokio::test]
 async fn test_execute_plan_respects_startup_concurrency_bound() {
-    // Track the maximum number of in-flight actions observed during the
-    // batch. At startup the bound is derived from the download budget
-    // (≥ 2 by clamp); with 12 actions we expect concurrent progress.
+    // Downloads never finish, and an Add registers its store before it starts
+    // downloading, so the number of stores is the number of actions in flight.
     let temp_dir = TempDir::new().unwrap();
-    let config = create_test_config(&temp_dir);
-    let coord = Arc::new(Coordinator::new(config));
+    let never = Arc::new(tokio::sync::Semaphore::new(0));
+    let store = crate::tests::content_store::ConcurrencyProbeStore::with_get_gate(
+        Arc::new(object_store::memory::InMemory::new()),
+        never,
+    );
+    let coord = Coordinator::new(create_test_config(&temp_dir)).with_object_store(Arc::new(store));
 
-    // No access workers registered — fan-out is a no-op.
-
-    // Remove actions complete synchronously; use Add actions with
-    // missing files so each action takes measurable time before failing.
-    // The download layer yields on async I/O — enough for buffered_unordered
-    // to schedule multiple at once.
+    let limit = Phase::Startup.action_concurrency(&coord.config);
+    let files = VersionedFileSet::single_group(
+        "v1".to_string(),
+        vec![FileInfo::new(
+            "s3://bucket/file.sst",
+            "sha256:1111111111111111111111111111111111111111111111111111111111111111",
+            1,
+        )
+        .unwrap()],
+    );
     let mut plan = ReconciliationPlan::new();
-    for i in 0..12 {
-        plan.push_action(make_missing_file_add(&format!("ns{i}")));
+    for i in 0..limit + 8 {
+        plan.push_action(KeyspaceAction::Add {
+            keyspace: format!("ns{i}"),
+            files: files.clone(),
+        });
     }
 
-    // Before the concurrent variant, only one action completed at a time.
-    // After, at minimum two actions must have been in-flight together.
-    let start = std::time::Instant::now();
-    let outcome = coord.execute_plan(&plan, Phase::Startup).await;
-    let elapsed = start.elapsed();
-    assert_eq!(outcome.results.len(), 12);
-    // All 12 should have failed (missing file), but the elapsed time
-    // should be much less than 12× the per-action time if concurrency
-    // worked. Even with rapid failures, 12 serial attempts take longer
-    // than concurrent ones. This is a timing-based smoke test — set the
-    // bound high enough that flakes are unlikely on slow runners.
-    assert!(outcome.had_failed_action);
+    let run = coord.execute_plan(&plan, Phase::Startup);
     assert!(
-        elapsed < Duration::from_secs(10),
-        "12 concurrent failing actions should complete in well under 10s, took {:?}",
-        elapsed
+        tokio::time::timeout(Duration::from_millis(300), run)
+            .await
+            .is_err(),
+        "the plan cannot finish while downloads are blocked"
     );
+    assert_eq!(coord.keyspace_count(), limit);
 }
 
 #[tokio::test]
@@ -3535,6 +3625,32 @@ fn test_plan_warm_skips_an_unknown_keyspace() {
         .is_none());
 }
 
+/// Take the only warm permit, so every pass spawned from now on stays queued
+/// until something aborts it.
+fn hold_warm_gate(coord: &Coordinator) -> tokio::sync::OwnedSemaphorePermit {
+    let permit = Arc::clone(&coord.warm_gate).try_acquire_owned().unwrap();
+    assert_eq!(
+        coord.warm_gate.available_permits(),
+        0,
+        "only one warm pass may run at a time"
+    );
+    permit
+}
+
+fn warm_abort_handle(coord: &Coordinator, keyspace: &str) -> tokio::task::AbortHandle {
+    coord.warm_tasks.lock().unwrap()[keyspace].abort_handle()
+}
+
+async fn assert_finishes(task: &tokio::task::AbortHandle) {
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while !task.is_finished() {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    })
+    .await
+    .expect("the warm pass must be aborted, not left queued");
+}
+
 #[tokio::test]
 async fn test_spawn_warm_supersedes_the_previous_pass_for_a_keyspace() {
     let temp_dir = TempDir::new().unwrap();
@@ -3542,11 +3658,13 @@ async fn test_spawn_warm_supersedes_the_previous_pass_for_a_keyspace() {
     let store = coord.create_store("ns1".to_string()).unwrap();
     store.mark_queried();
     store.flush_query_flag();
+    let _gate = hold_warm_gate(&coord);
 
     let first = coord
         .plan_warm("ns1", &warm_test_fileset(), &gc_with_hole(1024 * 1024))
         .unwrap();
     coord.spawn_warm(first);
+    let first = warm_abort_handle(&coord, "ns1");
     let second = coord
         .plan_warm("ns1", &warm_test_fileset(), &gc_with_hole(1024 * 1024))
         .unwrap();
@@ -3555,15 +3673,20 @@ async fn test_spawn_warm_supersedes_the_previous_pass_for_a_keyspace() {
     // Exactly one live pass per keyspace: the second replaced (and aborted) the
     // first rather than running alongside it.
     assert_eq!(coord.warm_tasks.lock().unwrap().len(), 1);
+    assert_finishes(&first).await;
+    let second = warm_abort_handle(&coord, "ns1");
+    assert!(!second.is_finished(), "the newer pass must survive");
 
     coord.cancel_warm("ns1");
     assert!(coord.warm_tasks.lock().unwrap().is_empty());
+    assert_finishes(&second).await;
 }
 
 #[tokio::test]
-async fn test_cancel_all_warms_drains_the_registry() {
+async fn test_cancel_all_warms_aborts_every_pass() {
     let temp_dir = TempDir::new().unwrap();
     let coord = Coordinator::new(create_test_config(&temp_dir));
+    let _gate = hold_warm_gate(&coord);
     for ns in ["ns1", "ns2"] {
         let store = coord.create_store(ns.to_string()).unwrap();
         store.mark_queried();
@@ -3574,9 +3697,13 @@ async fn test_cancel_all_warms_drains_the_registry() {
         coord.spawn_warm(request);
     }
     assert_eq!(coord.warm_tasks.lock().unwrap().len(), 2);
+    let passes = ["ns1", "ns2"].map(|ns| warm_abort_handle(&coord, ns));
 
     coord.cancel_all_warms();
     assert!(coord.warm_tasks.lock().unwrap().is_empty());
+    for pass in &passes {
+        assert_finishes(pass).await;
+    }
 }
 
 /// The warm hook is wired into `execute_plan` after cleanup, not just reachable
@@ -3601,6 +3728,7 @@ async fn test_execute_plan_spawns_a_warm_pass_after_gc() {
     // Mark hot so the gate admits it, and leave a measurable hole behind.
     store.mark_queried();
     store.flush_query_flag();
+    store.assume_resident_for_gc();
 
     // A second version: its update GCs v1's file, which is what opens the hole.
     let (fi2, _data2) =
@@ -3616,16 +3744,8 @@ async fn test_execute_plan_spawns_a_warm_pass_after_gc() {
     assert!(!outcome.had_failed_action, "update should succeed");
     assert!(!outcome.fan_out_failed);
 
-    // Whether a pass was actually spawned depends on the filesystem reporting
-    // residency for the deleted file — which some sandboxes do not. Either way
-    // the plan must complete and the registry must stay consistent; if a pass
-    // did spawn, it must be for this keyspace.
-    let tasks = coord.warm_tasks.lock().unwrap();
-    assert!(tasks.len() <= 1);
-    if let Some(key) = tasks.keys().next() {
-        assert_eq!(key, "ns_warm");
-    }
-    drop(tasks);
+    let spawned: Vec<_> = coord.warm_tasks.lock().unwrap().keys().cloned().collect();
+    assert_eq!(spawned, ["ns_warm"]);
     coord.cancel_all_warms();
 }
 
