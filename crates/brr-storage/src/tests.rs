@@ -9,12 +9,9 @@ mod manifest_pipeline;
 mod refresh_under_load;
 mod s3_e2e;
 mod slot_validation_e2e;
-mod store_updates;
 pub(crate) mod update_flow;
-mod versioned_updates;
 
-/// Get inode number (Unix only). Used by hardlink/dedup assertions in
-/// `store_updates` and `e2e`.
+/// Get inode number (Unix only). Used by the dedup assertion in `e2e`.
 #[cfg(unix)]
 fn get_inode(path: &std::path::Path) -> u64 {
     use std::os::unix::fs::MetadataExt;

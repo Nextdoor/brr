@@ -1,7 +1,7 @@
-//! `AlignedBuf` unit tests. No file I/O, so every test here runs under Miri,
-//! which checks the raw `alloc_zeroed` / `from_raw_parts{,_mut}` / `dealloc`
-//! code for out-of-bounds access, uninitialized reads, layout mismatches on
-//! free, and aliasing violations between the slices it hands out.
+//! `AlignedBuf` and `O_DIRECT` open tests. All but one run under Miri, which
+//! checks the raw `alloc_zeroed` / `from_raw_parts{,_mut}` / `dealloc` code for
+//! out-of-bounds access, uninitialized reads, layout mismatches on free, and
+//! aliasing violations between the slices it hands out.
 
 use super::*;
 
@@ -112,4 +112,70 @@ fn test_aligned_buf_repeated_alloc_and_drop() {
 fn test_aligned_buf_as_slice_past_capacity_panics() {
     let buf = AlignedBuf::new(DIO_ALIGN as usize);
     buf.as_slice(DIO_ALIGN as usize + 1);
+}
+
+/// Where `O_DIRECT` is rejected with `EINVAL`, the file is opened again without
+/// it, gets its exact length instead of a padded one, and takes plain writes.
+#[cfg(target_os = "linux")]
+#[test]
+fn test_open_falls_back_to_buffered_when_o_direct_is_rejected() {
+    use std::os::unix::fs::FileExt;
+
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("staging.sst");
+    let opens = std::cell::RefCell::new(Vec::new());
+    let reject_direct = |opts: OpenOptions, path: &Path, direct: bool| {
+        opens.borrow_mut().push(direct);
+        if direct {
+            return Err(io::Error::from_raw_os_error(libc::EINVAL));
+        }
+        open_file(opts, path, direct)
+    };
+
+    let (file, direct) = open_for_write_with(&path, 1000, true, reject_direct).unwrap();
+    assert!(!direct);
+    assert_eq!(opens.take(), [true, false]);
+    assert_eq!(file.metadata().unwrap().len(), 1000);
+    file.write_all_at(b"unaligned", 1).unwrap();
+}
+
+/// Any other error is returned, not retried without `O_DIRECT`.
+#[cfg(target_os = "linux")]
+#[test]
+fn test_open_returns_other_errors_without_falling_back() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("staging.sst");
+    let opens = std::cell::RefCell::new(Vec::new());
+    let result = open_for_write_with(&path, 1000, true, |_, _, direct| {
+        opens.borrow_mut().push(direct);
+        Err(io::Error::from_raw_os_error(libc::EMFILE))
+    });
+    assert_eq!(result.unwrap_err().raw_os_error(), Some(libc::EMFILE));
+    assert_eq!(opens.take(), [true]);
+    assert!(!path.exists());
+}
+
+/// The descriptor has `O_DIRECT` exactly when it was asked for.
+#[cfg(target_os = "linux")]
+#[test]
+#[cfg_attr(miri, ignore = "opens with O_DIRECT, which Miri does not support")]
+fn test_open_file_sets_o_direct_when_asked() {
+    use std::os::unix::io::AsRawFd;
+
+    let file = tempfile::NamedTempFile::new().unwrap();
+    for direct in [false, true] {
+        let mut opts = OpenOptions::new();
+        opts.read(true);
+        let opened = match open_file(opts, file.path(), direct) {
+            // The temp directory does not support `O_DIRECT`. The same open just
+            // worked without the flag, so the error shows that it was passed.
+            Err(err) if direct && err.raw_os_error() == Some(libc::EINVAL) => continue,
+            opened => opened.unwrap(),
+        };
+        // SAFETY: F_GETFL takes no argument and `opened` is an open descriptor.
+        #[allow(unsafe_code)]
+        let flags = unsafe { libc::fcntl(opened.as_raw_fd(), libc::F_GETFL) };
+        assert!(flags >= 0, "fcntl: {}", io::Error::last_os_error());
+        assert_eq!(flags & libc::O_DIRECT != 0, direct);
+    }
 }

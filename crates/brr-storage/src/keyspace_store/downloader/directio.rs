@@ -40,22 +40,40 @@ pub(super) const DIO_BLOCK: usize = 256 * 1024;
 /// and whether `O_DIRECT` is actually in effect, so the caller can choose the
 /// aligned vs plain transfer path to match.
 pub(super) fn open(path: &Path, write: bool, direct: bool) -> io::Result<(File, bool)> {
-    let configure = |opts: &mut OpenOptions| {
-        if write {
-            opts.write(true).create(true).truncate(true);
-        } else {
-            opts.read(true);
-        }
-    };
+    open_with(path, write, direct, open_file)
+}
+
+/// Open `path` with `opts`, adding `O_DIRECT` when `direct`.
+fn open_file(mut opts: OpenOptions, path: &Path, direct: bool) -> io::Result<File> {
+    #[cfg(target_os = "linux")]
+    if direct {
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.custom_flags(libc::O_DIRECT);
+    }
+    #[cfg(not(target_os = "linux"))]
+    let _ = (&mut opts, direct);
+    opts.open(path)
+}
+
+/// [`open`] with [`open_file`] passed in, so tests can reject `O_DIRECT` on any
+/// filesystem.
+fn open_with(
+    path: &Path,
+    write: bool,
+    direct: bool,
+    open_file: impl Fn(OpenOptions, &Path, bool) -> io::Result<File>,
+) -> io::Result<(File, bool)> {
+    let mut opts = OpenOptions::new();
+    if write {
+        opts.write(true).create(true).truncate(true);
+    } else {
+        opts.read(true);
+    }
 
     if direct {
         #[cfg(target_os = "linux")]
         {
-            use std::os::unix::fs::OpenOptionsExt;
-            let mut opts = OpenOptions::new();
-            configure(&mut opts);
-            opts.custom_flags(libc::O_DIRECT);
-            match opts.open(path) {
+            match open_file(opts.clone(), path, true) {
                 Ok(f) => return Ok((f, true)),
                 Err(e) if e.raw_os_error() == Some(libc::EINVAL) => {
                     tracing::warn!(
@@ -69,9 +87,7 @@ pub(super) fn open(path: &Path, write: bool, direct: bool) -> io::Result<(File, 
         }
     }
 
-    let mut opts = OpenOptions::new();
-    configure(&mut opts);
-    Ok((opts.open(path)?, false))
+    Ok((open_file(opts, path, false)?, false))
 }
 
 /// Open and pre-allocate a staging file for the fetch write path.
@@ -85,7 +101,17 @@ pub(super) fn open_for_write(
     true_len: u64,
     want_direct: bool,
 ) -> io::Result<(File, bool)> {
-    let (file, direct) = open(path, true, want_direct)?;
+    open_for_write_with(path, true_len, want_direct, open_file)
+}
+
+/// [`open_for_write`] with [`open_file`] passed in; see [`open_with`].
+fn open_for_write_with(
+    path: &Path,
+    true_len: u64,
+    want_direct: bool,
+    open_file: impl Fn(OpenOptions, &Path, bool) -> io::Result<File>,
+) -> io::Result<(File, bool)> {
+    let (file, direct) = open_with(path, true, want_direct, open_file)?;
     let len = if direct {
         true_len.next_multiple_of(DIO_ALIGN)
     } else {
@@ -415,8 +441,7 @@ fn hash_buffered(file: File, verify_bytes: &metrics::Counter) -> io::Result<Sha2
     Ok(Sha256Digest::from_hash(hasher.finalize()))
 }
 
-// The AlignedBuf tests are pure `std::alloc` + raw-slice code with no file I/O,
-// exactly the unsafe surface Miri exists to check, so they run under Miri.
+// These tests run under Miri, which checks the unsafe code in AlignedBuf.
 // CI selects them by module path (`scripts/miri.sh`); update that filter
 // if this module moves.
 #[cfg(test)]

@@ -624,6 +624,7 @@ dependencies = [
  "assert_cmd",
  "brr-storage",
  "brr-testgen",
+ "brr-testutil",
  "clap",
  "indicatif",
  "predicates",

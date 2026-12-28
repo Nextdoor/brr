@@ -461,10 +461,12 @@ async fn test_resident_chunks_do_not_consume_budget() {
         brr_sstfile::pagecache::resident_bytes(&f, carried_size)
     };
     if probe.unwrap_or(0) == 0 {
+        eprintln!("SKIPPED: the temp directory does not report cached pages");
         return;
     }
 
     let Some((fresh_path, fresh_size)) = temp_cold_sst(&dir, "fresh.sst", 4 * 1024 * 1024) else {
+        eprintln!("SKIPPED: the temp directory cannot hold an uncached file");
         return;
     };
 

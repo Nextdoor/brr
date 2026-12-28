@@ -88,8 +88,7 @@ impl MinioContext {
     /// Start MinIO, create bucket, and build an ObjectStore client.
     /// Returns `None` if Docker is not available.
     async fn start() -> Option<Self> {
-        if !std::path::Path::new("/var/run/docker.sock").exists() {
-            eprintln!("SKIPPED: Docker not available (no /var/run/docker.sock)");
+        if !brr_testutil::docker::available() {
             return None;
         }
         let container = start_with_retry(minio_image, 3).await.unwrap();

@@ -5,6 +5,7 @@
 //! - Sample SST file creation
 //! - Integration test helpers
 
+pub mod docker;
 pub mod sst;
 pub mod uring;
 

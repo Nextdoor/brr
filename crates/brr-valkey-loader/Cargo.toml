@@ -31,6 +31,7 @@ url.workspace = true
 assert_cmd = "2"
 predicates = "3"
 brr-testgen.workspace = true
+brr-testutil.workspace = true
 testcontainers = "0.23"
 testcontainers-modules = { version = "0.11", features = ["redis"] }
 tokio = { version = "1", features = ["full", "test-util"] }

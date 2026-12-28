@@ -819,42 +819,6 @@ async fn test_direct_io_tiling_with_rounded_range_size() {
     );
 }
 
-#[cfg(target_os = "linux")]
-#[test]
-fn test_open_falls_back_to_buffered_when_o_direct_unsupported() {
-    // The EINVAL fallback needs a filesystem that rejects O_DIRECT; tmpfs
-    // (/dev/shm) is the canonical one. Probe first and bail out silently if
-    // this environment differs (no /dev/shm, or a filesystem that accepts
-    // O_DIRECT there) — the fallback is then untestable here, not broken.
-    use std::os::unix::fs::{FileExt, OpenOptionsExt};
-
-    let Ok(dir) = tempfile::Builder::new()
-        .prefix("brr-dio-fallback")
-        .tempdir_in("/dev/shm")
-    else {
-        return;
-    };
-    let probe = std::fs::OpenOptions::new()
-        .write(true)
-        .create(true)
-        .truncate(true)
-        .custom_flags(libc::O_DIRECT)
-        .open(dir.path().join("probe"));
-    match probe {
-        Err(e) if e.raw_os_error() == Some(libc::EINVAL) => {}
-        _ => return,
-    }
-
-    let path = dir.path().join("staging.sst");
-    let (file, direct) = super::directio::open_for_write(&path, 1000, true)
-        .expect("open must fall back to buffered, not fail");
-    assert!(!direct, "O_DIRECT cannot be in effect on tmpfs");
-    // The buffered fallback must skip the alignment padding...
-    assert_eq!(file.metadata().unwrap().len(), 1000);
-    // ...and hand back a handle usable for plain buffered writes.
-    file.write_all_at(b"buffered fallback write", 0).unwrap();
-}
-
 #[test]
 fn test_verify_hash_direct_matches_sha256() {
     // The O_DIRECT verify read loop must hash exactly the file's bytes, incl.
