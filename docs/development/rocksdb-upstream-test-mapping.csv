@@ -16,7 +16,7 @@ db/corruption_test.cc,CorruptionTest,RecoverWriteError,n/a,,DB write path is out
 db/corruption_test.cc,CorruptionTest,NewFileErrorDuringWrite,n/a,,DB write path is out of scope
 db/corruption_test.cc,CorruptionTest,TableFile,covered,crates/brr-sstdb/tests/integration.rs::test_corrupted_data_block;crates/brr-sstfile/tests/rejection.rs::rejects_unsupported_first_data_block_compression_at_open;crates/brr-sstfile/tests/rejection.rs::rejects_checksum_mismatch_in_last_data_block_at_open,corrupted table payload is rejected locally on both explicit reads and SST open when the corruption lands in boundary data blocks
 db/corruption_test.cc,CorruptionTest,VerifyChecksumReadahead,n/a,,DB VerifyChecksum readahead accounting is a RocksDB DB-level performance concern not exposed by brr
-db/corruption_test.cc,CorruptionTest,TableFileIndexData,covered,crates/brr-sstdb/tests/integration.rs::test_corrupted_index_block,corrupted index block is rejected locally
+db/corruption_test.cc,CorruptionTest,TableFileIndexData,covered,crates/brr-sstfile/tests/rejection.rs::rejects_checksum_mismatch_in_every_block_read_at_open,corrupted index block is rejected locally
 db/corruption_test.cc,CorruptionTest,TableFileFooterMagic,covered,crates/brr-sstdb/tests/integration.rs::test_zeroed_magic,footer magic corruption is rejected locally
 db/corruption_test.cc,CorruptionTest,TableFileFooterNotMagic,covered,crates/brr-sstdb/tests/integration.rs::test_corrupted_footer,invalid footer bytes are rejected locally
 db/corruption_test.cc,CorruptionTest,DBOpenWithWrongFileSize,n/a,,DB open behavior with manifest file-size metadata is a RocksDB DB-level concern rather than brr SST reader API

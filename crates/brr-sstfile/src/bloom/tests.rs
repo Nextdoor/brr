@@ -96,6 +96,58 @@ fn test_parse_legacy_format_rejects_non_power_of_two_cache_line_size() {
     );
 }
 
+/// The vectors of `HashTest.Values` in RocksDB 10.4.2's `util/hash_test.cc`,
+/// which use the bloom hash's seed.
+#[test]
+fn test_legacy_bloom_hash_matches_rocksdb() {
+    let vectors: &[(&[u8], u32)] = &[
+        (b"", 3_164_544_308),
+        (b"\x08", 422_599_524),
+        (b"\x17", 3_168_152_998),
+        (b"\x9a", 3_195_034_349),
+        (b"\x1c", 2_651_681_383),
+        (b"\x4d\x76", 2_447_836_956),
+        (b"\x52\xd5", 3_854_228_105),
+        (b"\x91\xf7", 31_066_776),
+        (b"\xd6\x27", 1_806_091_603),
+        (b"\x30\x46\x0b", 3_808_221_797),
+        (b"\x56\xdc\xd6", 2_157_698_265),
+        (b"\xd4\x52\x33", 1_721_992_661),
+        (b"\x6a\xb5\xf4", 2_469_105_222),
+        (b"\x67\x53\x81\x1c", 118_283_265),
+        (b"\x69\xb8\xc0\x88", 3_416_318_611),
+        (b"\x1e\x84\xaf\x2d", 3_315_003_572),
+        (b"\x46\xdc\x54\xbe", 447_346_355),
+        (b"\xd0\x7a\x6e\xea\x56", 4_255_445_370),
+        (b"\x86\x83\xd5\xa4\xd8", 2_390_603_402),
+        (b"\xb7\x46\xbb\x77\xce", 2_048_907_743),
+        (b"\x6c\xa8\xbc\xe5\x99", 2_177_978_500),
+        (b"\x5c\x5e\xe1\xa0\x73\x81", 1_036_846_008),
+        (b"\x08\x5d\x73\x1c\xe5\x2e", 229_980_482),
+        (b"\x42\xfb\xf2\x52\xb4\x10", 3_655_585_422),
+        (b"\x73\xe1\xff\x56\x9c\xce", 3_502_708_029),
+        (b"\x5c\xbe\x97\x75\x54\x9a\x52", 815_120_748),
+        (b"\x16\x82\x39\x49\x88\x2b\x36", 3_056_033_698),
+        (b"\x59\x77\xf0\xa7\x24\xf4\x78", 587_205_227),
+        (b"\xd3\xa5\x7c\x0e\xc0\x02\x07", 2_030_937_252),
+        (b"\x31\x1b\x98\x75\x96\x22\xd3\x9a", 469_635_402),
+        (b"\x38\xd6\xf7\x28\x20\xb4\x8a\xe9", 3_530_274_698),
+        (b"\xbb\x18\x5d\xf4\x12\x03\xf7\x99", 1_974_545_809),
+        (b"\x80\xd4\x3b\x3b\xae\x22\xa2\x78", 3_563_570_120),
+        (b"\x1a\xb5\xd0\xfe\xab\xc3\x61\xb2\x99", 2_706_087_434),
+        (b"\x8e\x4a\xc3\x18\x20\x2f\x06\xe6\x3c", 1_534_654_151),
+        (b"\xb6\xc0\xdd\x05\x3f\xc4\x86\x4c\xef", 2_355_554_696),
+        (b"\x9a\x5f\x78\x0d\xaf\x50\xe1\x1f\x55", 1_400_800_912),
+        (b"\x22\x6f\x39\x1f\xf8\xdd\x4f\x52\x17\x94", 3_420_325_137),
+        (b"\x32\x89\x2a\x75\x48\x3a\x4a\x02\x69\xdd", 3_427_803_584),
+        (b"\x06\x92\x5c\xf4\x88\x0e\x7e\x68\x38\x3e", 1_152_407_945),
+        (b"\xbd\x2c\x63\x38\xbf\xe9\x78\xb7\xbf\x15", 3_382_479_516),
+    ];
+    for (key, hash) in vectors {
+        assert_eq!(legacy_bloom_hash(key), *hash, "key={key:02x?}");
+    }
+}
+
 #[test]
 fn test_legacy_filter_matches_inserted_key() {
     let mut block = build_legacy_format_block(4, 6, 0);
