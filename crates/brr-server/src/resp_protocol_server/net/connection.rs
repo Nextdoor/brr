@@ -218,7 +218,7 @@ pub async fn handle_connection_uring(
                         inline = Some(InlineFrame::Error(e.reply_text()));
                         break;
                     }
-                    None => break, // Incomplete frame — need more data.
+                    None => break, // Incomplete frame, or a malformed one, which looks the same.
                 }
             }
 

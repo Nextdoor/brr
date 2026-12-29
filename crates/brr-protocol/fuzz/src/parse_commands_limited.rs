@@ -1,10 +1,10 @@
-//! Fuzz target for `parse_commands_limited` — the DoS-bounded pipeline parser.
+//! Fuzz target for `parse_commands_limited`, the bounded pipeline parser.
 //!
 //! `parse_commands_limited` caps how many pipelined commands are parsed per
-//! batch; its limit/offset accounting is exactly the off-by-one-prone code the
-//! pipeline-depth defense relies on. The first input byte selects the per-call
-//! limit and the rest is the RESP byte stream (so seeds are a 1-byte prefix on
-//! a plain pipeline).
+//! batch, and its limit/offset accounting is off-by-one-prone. The server does
+//! not call it: it bounds batches in its own loop. The first input byte
+//! selects the per-call limit and the rest is the RESP byte stream (so seeds
+//! are a 1-byte prefix on a plain pipeline).
 //!
 //! Two checks:
 //!  1. Single-call invariants: never returns more than `limit`, never grows the

@@ -1,41 +1,45 @@
 # brr-protocol
 
-RESP2 protocol parsing and command handling for BRR.
+RESP2 and RESP3 protocol parsing and command handling for BRR.
 
 ## Features
 
-- **Complete RESP2 protocol support**: All 5 RESP2 types (simple strings, errors, integers, bulk strings, arrays)
-- **16 Valkey commands**: GET, MGET, EXISTS, PING, ECHO, CLUSTER (4 variants), READONLY, READWRITE, ASKING, INFO, COMMAND
+- **RESP2 and RESP3**: All 5 RESP2 types, and the RESP3 nulls, maps and verbatim strings, which are downgraded for RESP2 clients
+- **Commands**: GET, MGET, EXISTS, SCAN, PING, ECHO, HELLO, CLUSTER (SLOTS, SHARDS, NODES, INFO, KEYSLOT), READONLY, READWRITE, ASKING, INFO, COMMAND, and BRR STATUS
 - **High performance**: Sub-microsecond latency, 38-92 GiB/s throughput for bulk data
 - **Pipelining support**: Process multiple commands in a single buffer
 - **Binary-safe**: Handles non-UTF8 keys and values
 - **Case-insensitive**: Commands work in any case (zero overhead)
-- **Zero-copy parsing**: Efficient buffer management with BytesMut
+- **Zero-copy parsing**: Commands borrow their arguments from the input buffer
 
 ## Usage
 
 ```rust
-use brr_protocol::{RespValue, Command, parser::Parser};
-use bytes::BytesMut;
+use brr_protocol::{parse_command, Command, RespValue, VectoredBuf};
 
-// Parse a RESP2 value
-let data = b"*2\r\n$3\r\nGET\r\n$3\r\nfoo\r\n";
-let (value, consumed) = Parser::parse(data)?;
+let input = b"*2\r\n$3\r\nGET\r\n$3\r\nfoo\r\n";
 
-// Parse as command
-let cmd = Command::parse(&value)?;
-match cmd {
-    Command::Get { key } => {
-        println!("GET {}", String::from_utf8_lossy(&key));
+// `None` means the buffer holds no complete command: it needs more data, or
+// the frame is malformed.
+let (result, consumed) = parse_command(input).expect("a complete command");
+assert_eq!(consumed, input.len());
+
+let reply = match result {
+    Ok(Command::Get { key }) => {
+        assert_eq!(key, b"foo");
+        RespValue::bulk(b"bar".to_vec())
     }
-    _ => {}
-}
+    Ok(_) => RespValue::null(),
+    Err(e) => RespValue::error(e.reply_text()),
+};
 
-// Serialize response
-let mut buf = BytesMut::new();
-let response = RespValue::bulk(b"bar".to_vec());
-response.serialize_flat(&mut buf);
+// Serialize for a RESP2 client; see `VectoredBuf::set_protocol` for RESP3.
+let mut buf = VectoredBuf::new();
+reply.serialize(&mut buf);
+assert_eq!(buf.take_segments().concat(), b"$3\r\nbar\r\n");
 ```
+
+`Parser::parse` decodes any RESP value into an owned `RespValue`. The server does not use it; tests, benchmarks and fuzz targets do.
 
 ## Documentation
 
@@ -48,10 +52,7 @@ Run all tests:
 cargo test --package brr-protocol
 ```
 
-Run redis-cli compatibility tests:
-```bash
-./crates/brr-protocol/tests/redis_cli_test.sh
-```
+Replies are compared with real Valkey's by the golden test in `brr-server`; see [docs/development/testing.md](../../docs/development/testing.md).
 
 ## Benchmarks
 
@@ -71,14 +72,3 @@ open target/criterion/report/index.html
 - **Throughput**: 38-92 GiB/s for bulk data
 - **Pipelining**: 8M+ operations/second
 - **Grade**: A+ (matches/exceeds Valkey protocol layer)
-
-See [PERFORMANCE.md](PERFORMANCE.md) for detailed analysis.
-
-## Status
-
-✅ **Production Ready**
-
-- 188 comprehensive tests (100% passing)
-- ~130 performance benchmarks
-- Redis-cli validated
-- Protocol compliant

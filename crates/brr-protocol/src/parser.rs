@@ -1,4 +1,8 @@
 //! RESP protocol parser (RESP2 + RESP3).
+//!
+//! Decodes any RESP value into an owned [`RespValue`]. The server does not use
+//! it: it reads requests with [`parse_command`](crate::parse_command). This is
+//! the decoder that tests, benchmarks and fuzz targets use.
 
 use crate::RespValue;
 use bytes::BytesMut;
@@ -268,9 +272,8 @@ pub fn parse_commands(buf: &mut BytesMut) -> Vec<RespValue> {
 ///
 /// Stops after `limit` complete commands have been parsed.  Unparsed data
 /// (including partially received commands) stays in the buffer for the
-/// next call.  This is used to cap the number of pipelined commands
-/// processed per write cycle, preventing pipeline bombs and enabling
-/// back-pressure when the client output buffer is full.
+/// next call.  The server does not call this; it bounds a pipeline batch in
+/// its own loop over [`parse_command`](crate::parse_command).
 pub fn parse_commands_limited(buf: &mut BytesMut, limit: usize) -> Vec<RespValue> {
     let mut commands = Vec::new();
     let mut offset = 0;

@@ -1,5 +1,9 @@
 use super::*;
 
+fn invalid(message: &str) -> Result<(RespValue, usize), ParseError> {
+    Err(ParseError::Invalid(message.to_string()))
+}
+
 #[test]
 fn test_parse_simple_string() {
     let (value, consumed) = Parser::parse(b"+OK\r\n").unwrap();
@@ -56,12 +60,6 @@ fn test_parse_incomplete() {
 
 // Buffer boundary tests
 #[test]
-fn test_parse_partial_line_only_cr() {
-    // Only \r without \n
-    assert_eq!(Parser::parse(b"+OK\r"), Err(ParseError::Incomplete));
-}
-
-#[test]
 fn test_every_strict_prefix_is_incomplete() {
     for frame in [
         &b"+OK\r\n"[..],
@@ -111,26 +109,33 @@ fn test_parse_just_type_byte() {
 // Malformed data tests
 #[test]
 fn test_parse_invalid_type_byte() {
-    let result = Parser::parse(b"@OK\r\n");
-    assert!(matches!(result, Err(ParseError::Invalid(_))));
+    assert_eq!(Parser::parse(b"@OK\r\n"), invalid("unknown type byte: 64"));
 }
 
 #[test]
 fn test_parse_invalid_integer_format() {
-    let result = Parser::parse(b":abc\r\n");
-    assert!(matches!(result, Err(ParseError::Invalid(_))));
+    assert_eq!(Parser::parse(b":abc\r\n"), invalid("invalid integer"));
 }
 
 #[test]
 fn test_parse_invalid_bulk_length() {
-    let result = Parser::parse(b"$abc\r\n");
-    assert!(matches!(result, Err(ParseError::Invalid(_))));
+    assert_eq!(
+        Parser::parse(b"$abc\r\n"),
+        invalid("invalid bulk string length")
+    );
 }
 
 #[test]
 fn test_parse_invalid_array_length() {
-    let result = Parser::parse(b"*abc\r\n");
-    assert!(matches!(result, Err(ParseError::Invalid(_))));
+    assert_eq!(Parser::parse(b"*abc\r\n"), invalid("invalid array length"));
+}
+
+#[test]
+fn test_parse_invalid_map_length() {
+    // Unlike an array, a map has no null form.
+    for bad in [&b"%abc\r\n"[..], b"%-1\r\n"] {
+        assert_eq!(Parser::parse(bad), invalid("invalid map length"));
+    }
 }
 
 #[test]
@@ -186,15 +191,34 @@ fn test_parse_large_integers() {
 fn test_parse_nested_arrays() {
     let data = b"*2\r\n*1\r\n$5\r\nhello\r\n*1\r\n$5\r\nworld\r\n";
     let (value, consumed) = Parser::parse(data).unwrap();
-    match value {
-        RespValue::Array(Some(items)) => {
-            assert_eq!(items.len(), 2);
-            assert!(matches!(items[0], RespValue::Array(Some(_))));
-            assert!(matches!(items[1], RespValue::Array(Some(_))));
-        }
-        _ => panic!("expected array"),
-    }
+    assert_eq!(
+        value,
+        RespValue::array(vec![
+            RespValue::array(vec![RespValue::bulk(b"hello".to_vec())]),
+            RespValue::array(vec![RespValue::bulk(b"world".to_vec())]),
+        ])
+    );
     assert_eq!(consumed, data.len());
+}
+
+#[test]
+fn test_parse_integer_out_of_range() {
+    // i64::MAX + 1 and i64::MIN - 1
+    for frame in [
+        &b":9223372036854775808\r\n"[..],
+        b":-9223372036854775809\r\n",
+    ] {
+        assert_eq!(Parser::parse(frame), invalid("invalid integer"));
+    }
+}
+
+#[test]
+fn test_parse_large_bulk_string() {
+    let data = vec![b'x'; 100 * 1024];
+    let frame = [b"$102400\r\n", &data[..], b"\r\n"].concat();
+    let (value, consumed) = Parser::parse(&frame).unwrap();
+    assert_eq!(value, RespValue::bulk(data));
+    assert_eq!(consumed, frame.len());
 }
 
 // UTF-8 handling tests
@@ -217,6 +241,20 @@ fn test_parse_non_utf8_bulk_string() {
     assert_eq!(consumed, 10); // $4\r\n (4 bytes) + data (4 bytes) + \r\n (2 bytes) = 10
 }
 
+#[test]
+fn test_parse_command_with_binary_key() {
+    // A key with a NUL and bytes that are not UTF-8 survives both steps.
+    let frame = b"*2\r\n$3\r\nGET\r\n$7\r\n\xFF\xFE\xFD\xFC\x00\x01\x02\r\n";
+    let (value, consumed) = Parser::parse(frame).unwrap();
+    assert_eq!(consumed, frame.len());
+    assert_eq!(
+        crate::Command::parse(&value).unwrap(),
+        crate::Command::Get {
+            key: b"\xFF\xFE\xFD\xFC\x00\x01\x02"
+        }
+    );
+}
+
 // Pipelining tests
 #[test]
 fn test_parse_commands_multiple() {
@@ -230,10 +268,22 @@ fn test_parse_commands_multiple() {
 }
 
 #[test]
+fn test_parse_commands_has_no_limit_of_its_own() {
+    let values: Vec<_> = (0..200).map(RespValue::Integer).collect();
+    let mut buf = BytesMut::new();
+    for value in &values {
+        value.serialize_flat(&mut buf);
+    }
+    assert_eq!(parse_commands(&mut buf), values);
+    assert!(buf.is_empty());
+}
+
+#[test]
 fn test_parse_commands_with_incomplete() {
     let mut buf = BytesMut::from(&b"+OK\r\n+PONG\r\n:42\r"[..]);
     let commands = parse_commands(&mut buf);
-    assert_eq!(commands.len(), 2); // Only first two complete
+    let want = [RespValue::ok(), RespValue::pong()]; // the two complete ones
+    assert_eq!(commands, want);
     assert_eq!(buf, b":42\r"[..]); // Incomplete remains in buffer
 }
 
@@ -241,7 +291,7 @@ fn test_parse_commands_with_incomplete() {
 fn test_parse_commands_with_error() {
     let mut buf = BytesMut::from(&b"+OK\r\n@BAD\r\n:42\r\n"[..]);
     let commands = parse_commands(&mut buf);
-    assert_eq!(commands.len(), 1); // Only first one before error
+    assert_eq!(commands, [RespValue::ok()]); // the one before the error
     assert_eq!(buf, b"@BAD\r\n:42\r\n"[..]); // Error and rest remain
 }
 
@@ -256,11 +306,8 @@ fn test_parse_commands_empty_buffer() {
 #[test]
 fn test_parse_commands_buffer_consumption() {
     let mut buf = BytesMut::from(&b"+OK\r\n"[..]);
-    let _original_capacity = buf.capacity();
     let commands = parse_commands(&mut buf);
-    assert_eq!(commands.len(), 1);
-    assert!(buf.is_empty());
-    // Buffer should be cleared, but capacity might be preserved
+    assert_eq!(commands, [RespValue::ok()]);
     assert!(buf.is_empty());
 }
 
@@ -319,7 +366,7 @@ fn test_parse_commands_limited_zero_limit() {
 fn test_parse_commands_limited_limit_greater_than_available() {
     let mut buf = BytesMut::from(&b"+OK\r\n:42\r\n"[..]);
     let commands = parse_commands_limited(&mut buf, 100);
-    assert_eq!(commands.len(), 2);
+    assert_eq!(commands, [RespValue::ok(), RespValue::Integer(42)]);
     assert!(buf.is_empty());
 }
 
@@ -340,8 +387,7 @@ fn test_parse_resp3_null_incomplete() {
 
 #[test]
 fn test_parse_resp3_null_invalid() {
-    let result = Parser::parse(b"_x\r\n");
-    assert!(matches!(result, Err(ParseError::Invalid(_))));
+    assert_eq!(Parser::parse(b"_x\r\n"), invalid("expected \\r\\n after _"));
 }
 
 #[test]
@@ -421,17 +467,15 @@ fn test_nesting_at_depth_limit_is_accepted() {
     let data = nested_arrays(MAX_DEPTH, b":0\r\n");
     let (value, consumed) = Parser::parse(&data).expect("nesting up to the limit must parse");
     assert_eq!(consumed, data.len());
-    assert!(matches!(value, RespValue::Array(Some(_))));
+    let want = (0..MAX_DEPTH).fold(RespValue::Integer(0), |v, _| RespValue::array(vec![v]));
+    assert_eq!(value, want);
 }
 
 #[test]
 fn test_nesting_past_depth_limit_is_rejected() {
     // One level deeper drives the innermost array to depth MAX_DEPTH.
     let data = nested_arrays(MAX_DEPTH + 1, b":0\r\n");
-    assert_eq!(
-        Parser::parse(&data),
-        Err(ParseError::Invalid("nesting too deep".to_string())),
-    );
+    assert_eq!(Parser::parse(&data), invalid("nesting too deep"));
 }
 
 #[test]
@@ -441,7 +485,7 @@ fn test_map_shares_the_depth_budget() {
     // map one array shallower is fine.
     assert_eq!(
         Parser::parse(&nested_arrays(MAX_DEPTH, b"%0\r\n")),
-        Err(ParseError::Invalid("nesting too deep".to_string())),
+        invalid("nesting too deep"),
     );
     let ok = nested_arrays(MAX_DEPTH - 1, b"%0\r\n");
     assert!(Parser::parse(&ok).is_ok());
@@ -466,7 +510,7 @@ fn test_nested_maps_draw_from_the_depth_budget_through_keys_and_values() {
         assert_eq!(consumed, at_limit.len());
         assert_eq!(
             Parser::parse(&nested(MAX_DEPTH + 1)),
-            Err(ParseError::Invalid("nesting too deep".to_string())),
+            invalid("nesting too deep"),
         );
     }
 }
@@ -477,14 +521,12 @@ fn test_large_array_count_parses_when_elements_present() {
     // limits up-front reservation; the vec grows to hold the real elements.
     let n = MAX_PREALLOC * 4;
     let mut data = format!("*{n}\r\n").into_bytes();
-    for _ in 0..n {
-        data.extend_from_slice(b":0\r\n");
+    for i in 0..n {
+        data.extend_from_slice(format!(":{i}\r\n").as_bytes());
     }
     let (value, consumed) = Parser::parse(&data).unwrap();
-    match value {
-        RespValue::Array(Some(items)) => assert_eq!(items.len(), n),
-        other => panic!("expected array of {n} elements, got {other:?}"),
-    }
+    let want = (0..n).map(|i| RespValue::Integer(i as i64)).collect();
+    assert_eq!(value, RespValue::array(want));
     assert_eq!(consumed, data.len());
 }
 
@@ -520,16 +562,24 @@ fn test_parse_resp3_verbatim_incomplete() {
 
 #[test]
 fn test_parse_resp3_verbatim_invalid() {
-    for bad in [
-        &b"=3\r\ntxt\r\n"[..],  // shorter than the format prefix
-        b"=9\r\ntxtxhello\r\n", // no colon after the format
-        b"=5\r\ntxt:hello\r\n", // length disagrees with the data
-        b"=-1\r\n",             // no null verbatim string
-        b"=x\r\ntxt:\r\n",      // length is not a number
+    let short = "verbatim string shorter than its format prefix";
+    let format = "verbatim string format must be three bytes and a colon";
+    let trailer = "expected \\r\\n after verbatim string";
+    let length = "invalid verbatim string length";
+    for (bad, message) in [
+        (&b"=3\r\ntxt\r\n"[..], short),
+        (b"=9\r\ntxtxhello\r\n", format),
+        (b"=5\r\ntxt:hello\r\n", trailer), // length disagrees with the data
+        (b"=4\r\ntxt:\rx", trailer),
+        (b"=4\r\ntxt:x\n", trailer),
+        (b"=-1\r\n", length), // no null verbatim string
+        (b"=x\r\ntxt:\r\n", length),
     ] {
-        assert!(
-            matches!(Parser::parse(bad), Err(ParseError::Invalid(_))),
-            "{bad:?} must be invalid"
+        assert_eq!(
+            Parser::parse(bad),
+            invalid(message),
+            "{}",
+            bad.escape_ascii()
         );
     }
 }
@@ -544,9 +594,7 @@ fn test_parse_resp3_verbatim_length_boundaries() {
     ] {
         assert_eq!(
             Parser::parse(short),
-            Err(ParseError::Invalid(
-                "verbatim string shorter than its format prefix".to_string()
-            )),
+            invalid("verbatim string shorter than its format prefix"),
             "{}",
             short.escape_ascii()
         );

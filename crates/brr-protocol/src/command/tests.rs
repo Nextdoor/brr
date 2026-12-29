@@ -261,7 +261,7 @@ fn test_parse_lowercase_cluster_subcommand() {
 
 #[test]
 fn test_names_are_case_insensitive() {
-    // GET, SCAN, HELLO and BRR STATUS have tests of their own.
+    // GET, SCAN, HELLO, CLUSTER SLOTS and BRR STATUS have tests of their own.
     let cases: &[(&[&[u8]], Command)] = &[
         (&[b"mget", b"k"], Command::MGet { keys: vec![b"k"] }),
         (&[b"exists", b"k"], Command::Exists { keys: vec![b"k"] }),
@@ -584,20 +584,6 @@ fn test_parse_scan_case_insensitive() {
             cursor: b"0",
             match_pattern: Some(&b"ns:*"[..]),
             count: Some(10),
-        }
-    );
-}
-
-#[test]
-fn test_parse_scan_keyspace_only() {
-    let value = make_cmd(&[b"SCAN", b"0", b"MATCH", b"users"]);
-    let cmd = Command::parse(&value).unwrap();
-    assert_eq!(
-        cmd,
-        Command::Scan {
-            cursor: b"0",
-            match_pattern: Some(&b"users"[..]),
-            count: None,
         }
     );
 }

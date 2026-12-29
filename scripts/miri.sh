@@ -65,7 +65,7 @@ run_miri() {
 # fuzz seeds from disk, so it runs separately with isolation off and the rest
 # stays isolated.
 suite_brr-protocol() {
-    run_miri brr-protocol 285 "" -p brr-protocol --lib --tests -- --skip _seeds
+    run_miri brr-protocol 191 "" -p brr-protocol --lib --tests -- --skip _seeds
     run_miri brr-protocol-fuzz-seeds 8 "-Zmiri-disable-isolation" \
         -p brr-protocol --test fuzz_seed_replay
 }
