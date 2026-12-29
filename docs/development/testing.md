@@ -192,7 +192,7 @@ are masked, only where a reply reports them and only when they are that
 server's values; SCAN pages are compared regardless of key order; and the few INFO values
 that differ between any two processes (uptime, process ID) are compared by
 shape, all others exactly. The module doc of `valkey_golden.rs` lists each of these and why.
-Differences brr keeps on purpose, or that have an open issue, are listed in
+Differences brr keeps, on purpose or as recorded in an issue, are listed in
 `DIVERGENCES`; anything else fails the test, and so does a listed difference
 that no longer occurs. Every occurrence those entries excuse (version,
 script, protocol, command, path) is also pinned in

@@ -1,4 +1,4 @@
-$5778
+$5776
 # Server
 redis_version:7.2.4
 server_name:valkey
@@ -14,14 +14,14 @@ multiplexing_api:epoll
 gcc_version:14.2.0
 process_id:1
 process_supervised:no
-run_id:8f82515b67492df0e675035b91add5609adee055
+run_id:ec26254dd3cb101b53f13beb4b9b8e901a6f34c5
 tcp_port:6379
-server_time_usec:1797957261148344
+server_time_usec:1798526609413198
 uptime_in_seconds:3
 uptime_in_days:0
 hz:10
 configured_hz:10
-lru_clock:2795149
+lru_clock:3364497
 executable:/data/valkey-server
 config_file:
 io_threads_active:0
@@ -46,11 +46,11 @@ total_blocking_keys_on_nokey:0
 # Memory
 used_memory:3268128
 used_memory_human:3.12M
-used_memory_rss:13836288
-used_memory_rss_human:13.20M
-used_memory_peak:3857344
+used_memory_rss:13320192
+used_memory_rss_human:12.70M
+used_memory_peak:3856592
 used_memory_peak_human:3.68M
-used_memory_peak_perc:84.72%
+used_memory_peak_perc:84.74%
 used_memory_overhead:2708528
 used_memory_startup:2445272
 used_memory_dataset:559600
@@ -59,7 +59,7 @@ allocator_allocated:3273696
 allocator_active:3411968
 allocator_resident:8232960
 allocator_muzzy:0
-total_system_memory:132917559296
+total_system_memory:132917555200
 total_system_memory_human:123.79G
 used_memory_lua:32768
 used_memory_vm_eval:32768
@@ -81,10 +81,10 @@ allocator_frag_ratio:1.04
 allocator_frag_bytes:138272
 allocator_rss_ratio:2.41
 allocator_rss_bytes:4820992
-rss_overhead_ratio:1.68
-rss_overhead_bytes:5603328
-mem_fragmentation_ratio:4.89
-mem_fragmentation_bytes:11005104
+rss_overhead_ratio:1.62
+rss_overhead_bytes:5087232
+mem_fragmentation_ratio:4.70
+mem_fragmentation_bytes:10489008
 mem_not_counted_for_evict:0
 mem_replication_backlog:0
 mem_total_replication_buffers:0
@@ -109,7 +109,7 @@ current_save_keys_processed:0
 current_save_keys_total:0
 rdb_changes_since_last_save:161
 rdb_bgsave_in_progress:0
-rdb_last_save_time:1797957258
+rdb_last_save_time:1798526606
 rdb_last_bgsave_status:ok
 rdb_last_bgsave_time_sec:-1
 rdb_current_bgsave_time_sec:-1
@@ -189,10 +189,10 @@ client_output_buffer_limit_disconnections:0
 reply_buffer_shrinks:0
 reply_buffer_expands:0
 eventloop_cycles:214
-eventloop_duration_sum:11917
-eventloop_duration_cmd_sum:2596
+eventloop_duration_sum:9148
+eventloop_duration_cmd_sum:1797
 instantaneous_eventloop_cycles_per_sec:16
-instantaneous_eventloop_duration_usec:114
+instantaneous_eventloop_duration_usec:86
 acl_access_denied_auth:0
 acl_access_denied_cmd:0
 acl_access_denied_key:0
@@ -203,7 +203,7 @@ role:master
 connected_slaves:0
 replicas_waiting_psync:0
 master_failover_state:no-failover
-master_replid:cf4ff63f4c75b6038080dadd406c356964fb18c8
+master_replid:38d0a6a07778a0ddb609ab030864d55308d2fd99
 master_replid2:0000000000000000000000000000000000000000
 master_repl_offset:0
 second_repl_offset:-1
@@ -213,12 +213,12 @@ repl_backlog_first_byte_offset:0
 repl_backlog_histlen:0
 
 # CPU
-used_cpu_sys:0.017274
-used_cpu_user:0.034756
+used_cpu_sys:0.000000
+used_cpu_user:0.046236
 used_cpu_sys_children:0.000000
-used_cpu_user_children:0.001690
-used_cpu_sys_main_thread:0.019576
-used_cpu_user_main_thread:0.029364
+used_cpu_user_children:0.001581
+used_cpu_sys_main_thread:0.000000
+used_cpu_user_main_thread:0.043543
 
 # Modules
 
@@ -248,14 +248,14 @@ multiplexing_api:epoll
 gcc_version:14.2.0
 process_id:1
 process_supervised:no
-run_id:8f82515b67492df0e675035b91add5609adee055
+run_id:ec26254dd3cb101b53f13beb4b9b8e901a6f34c5
 tcp_port:6379
-server_time_usec:1797957261148399
+server_time_usec:1798526609413253
 uptime_in_seconds:3
 uptime_in_days:0
 hz:10
 configured_hz:10
-lru_clock:2795149
+lru_clock:3364497
 executable:/data/valkey-server
 config_file:
 io_threads_active:0
@@ -278,14 +278,14 @@ multiplexing_api:epoll
 gcc_version:14.2.0
 process_id:1
 process_supervised:no
-run_id:8f82515b67492df0e675035b91add5609adee055
+run_id:ec26254dd3cb101b53f13beb4b9b8e901a6f34c5
 tcp_port:6379
-server_time_usec:1797957261148403
+server_time_usec:1798526609413255
 uptime_in_seconds:3
 uptime_in_days:0
 hz:10
 configured_hz:10
-lru_clock:2795149
+lru_clock:3364497
 executable:/data/valkey-server
 config_file:
 io_threads_active:0
@@ -312,14 +312,14 @@ multiplexing_api:epoll
 gcc_version:14.2.0
 process_id:1
 process_supervised:no
-run_id:8f82515b67492df0e675035b91add5609adee055
+run_id:ec26254dd3cb101b53f13beb4b9b8e901a6f34c5
 tcp_port:6379
-server_time_usec:1797957261148407
+server_time_usec:1798526609413261
 uptime_in_seconds:3
 uptime_in_days:0
 hz:10
 configured_hz:10
-lru_clock:2795149
+lru_clock:3364497
 executable:/data/valkey-server
 config_file:
 io_threads_active:0
@@ -331,7 +331,7 @@ db0:keys=7,expires=0,avg_ttl=0
 
 $0
 
-$5778
+$5776
 # Server
 redis_version:7.2.4
 server_name:valkey
@@ -347,14 +347,14 @@ multiplexing_api:epoll
 gcc_version:14.2.0
 process_id:1
 process_supervised:no
-run_id:8f82515b67492df0e675035b91add5609adee055
+run_id:ec26254dd3cb101b53f13beb4b9b8e901a6f34c5
 tcp_port:6379
-server_time_usec:1797957261148413
+server_time_usec:1798526609413265
 uptime_in_seconds:3
 uptime_in_days:0
 hz:10
 configured_hz:10
-lru_clock:2795149
+lru_clock:3364497
 executable:/data/valkey-server
 config_file:
 io_threads_active:0
@@ -379,11 +379,11 @@ total_blocking_keys_on_nokey:0
 # Memory
 used_memory:3268824
 used_memory_human:3.12M
-used_memory_rss:13836288
-used_memory_rss_human:13.20M
-used_memory_peak:3857344
+used_memory_rss:13320192
+used_memory_rss_human:12.70M
+used_memory_peak:3856592
 used_memory_peak_human:3.68M
-used_memory_peak_perc:84.74%
+used_memory_peak_perc:84.76%
 used_memory_overhead:2708528
 used_memory_startup:2445272
 used_memory_dataset:560296
@@ -392,7 +392,7 @@ allocator_allocated:3273696
 allocator_active:3411968
 allocator_resident:8232960
 allocator_muzzy:0
-total_system_memory:132917559296
+total_system_memory:132917555200
 total_system_memory_human:123.79G
 used_memory_lua:32768
 used_memory_vm_eval:32768
@@ -414,10 +414,10 @@ allocator_frag_ratio:1.04
 allocator_frag_bytes:138272
 allocator_rss_ratio:2.41
 allocator_rss_bytes:4820992
-rss_overhead_ratio:1.68
-rss_overhead_bytes:5603328
-mem_fragmentation_ratio:4.89
-mem_fragmentation_bytes:11005104
+rss_overhead_ratio:1.62
+rss_overhead_bytes:5087232
+mem_fragmentation_ratio:4.70
+mem_fragmentation_bytes:10489008
 mem_not_counted_for_evict:0
 mem_replication_backlog:0
 mem_total_replication_buffers:0
@@ -442,7 +442,7 @@ current_save_keys_processed:0
 current_save_keys_total:0
 rdb_changes_since_last_save:161
 rdb_bgsave_in_progress:0
-rdb_last_save_time:1797957258
+rdb_last_save_time:1798526606
 rdb_last_bgsave_status:ok
 rdb_last_bgsave_time_sec:-1
 rdb_current_bgsave_time_sec:-1
@@ -522,10 +522,10 @@ client_output_buffer_limit_disconnections:0
 reply_buffer_shrinks:0
 reply_buffer_expands:0
 eventloop_cycles:214
-eventloop_duration_sum:11917
-eventloop_duration_cmd_sum:2662
+eventloop_duration_sum:9148
+eventloop_duration_cmd_sum:1861
 instantaneous_eventloop_cycles_per_sec:16
-instantaneous_eventloop_duration_usec:114
+instantaneous_eventloop_duration_usec:86
 acl_access_denied_auth:0
 acl_access_denied_cmd:0
 acl_access_denied_key:0
@@ -536,7 +536,7 @@ role:master
 connected_slaves:0
 replicas_waiting_psync:0
 master_failover_state:no-failover
-master_replid:cf4ff63f4c75b6038080dadd406c356964fb18c8
+master_replid:38d0a6a07778a0ddb609ab030864d55308d2fd99
 master_replid2:0000000000000000000000000000000000000000
 master_repl_offset:0
 second_repl_offset:-1
@@ -546,12 +546,12 @@ repl_backlog_first_byte_offset:0
 repl_backlog_histlen:0
 
 # CPU
-used_cpu_sys:0.017312
-used_cpu_user:0.034756
+used_cpu_sys:0.000000
+used_cpu_user:0.046273
 used_cpu_sys_children:0.000000
-used_cpu_user_children:0.001690
-used_cpu_sys_main_thread:0.019591
-used_cpu_user_main_thread:0.029387
+used_cpu_user_children:0.001581
+used_cpu_sys_main_thread:0.000000
+used_cpu_user_main_thread:0.043579
 
 # Modules
 
@@ -565,7 +565,7 @@ cluster_enabled:1
 # Keyspace
 db0:keys=7,expires=0,avg_ttl=0
 
-$9065
+$9061
 # Server
 redis_version:7.2.4
 server_name:valkey
@@ -581,14 +581,14 @@ multiplexing_api:epoll
 gcc_version:14.2.0
 process_id:1
 process_supervised:no
-run_id:8f82515b67492df0e675035b91add5609adee055
+run_id:ec26254dd3cb101b53f13beb4b9b8e901a6f34c5
 tcp_port:6379
-server_time_usec:1797957261148434
+server_time_usec:1798526609413287
 uptime_in_seconds:3
 uptime_in_days:0
 hz:10
 configured_hz:10
-lru_clock:2795149
+lru_clock:3364497
 executable:/data/valkey-server
 config_file:
 io_threads_active:0
@@ -613,11 +613,11 @@ total_blocking_keys_on_nokey:0
 # Memory
 used_memory:3268248
 used_memory_human:3.12M
-used_memory_rss:13836288
-used_memory_rss_human:13.20M
-used_memory_peak:3857344
+used_memory_rss:13320192
+used_memory_rss_human:12.70M
+used_memory_peak:3856592
 used_memory_peak_human:3.68M
-used_memory_peak_perc:84.73%
+used_memory_peak_perc:84.74%
 used_memory_overhead:2708528
 used_memory_startup:2445272
 used_memory_dataset:559720
@@ -626,7 +626,7 @@ allocator_allocated:3273696
 allocator_active:3411968
 allocator_resident:8232960
 allocator_muzzy:0
-total_system_memory:132917559296
+total_system_memory:132917555200
 total_system_memory_human:123.79G
 used_memory_lua:32768
 used_memory_vm_eval:32768
@@ -648,10 +648,10 @@ allocator_frag_ratio:1.04
 allocator_frag_bytes:138272
 allocator_rss_ratio:2.41
 allocator_rss_bytes:4820992
-rss_overhead_ratio:1.68
-rss_overhead_bytes:5603328
-mem_fragmentation_ratio:4.89
-mem_fragmentation_bytes:11005104
+rss_overhead_ratio:1.62
+rss_overhead_bytes:5087232
+mem_fragmentation_ratio:4.70
+mem_fragmentation_bytes:10489008
 mem_not_counted_for_evict:0
 mem_replication_backlog:0
 mem_total_replication_buffers:0
@@ -676,7 +676,7 @@ current_save_keys_processed:0
 current_save_keys_total:0
 rdb_changes_since_last_save:161
 rdb_bgsave_in_progress:0
-rdb_last_save_time:1797957258
+rdb_last_save_time:1798526606
 rdb_last_bgsave_status:ok
 rdb_last_bgsave_time_sec:-1
 rdb_current_bgsave_time_sec:-1
@@ -756,10 +756,10 @@ client_output_buffer_limit_disconnections:0
 reply_buffer_shrinks:0
 reply_buffer_expands:0
 eventloop_cycles:214
-eventloop_duration_sum:11917
-eventloop_duration_cmd_sum:2683
+eventloop_duration_sum:9148
+eventloop_duration_cmd_sum:1883
 instantaneous_eventloop_cycles_per_sec:16
-instantaneous_eventloop_duration_usec:114
+instantaneous_eventloop_duration_usec:86
 acl_access_denied_auth:0
 acl_access_denied_cmd:0
 acl_access_denied_key:0
@@ -770,7 +770,7 @@ role:master
 connected_slaves:0
 replicas_waiting_psync:0
 master_failover_state:no-failover
-master_replid:cf4ff63f4c75b6038080dadd406c356964fb18c8
+master_replid:38d0a6a07778a0ddb609ab030864d55308d2fd99
 master_replid2:0000000000000000000000000000000000000000
 master_repl_offset:0
 second_repl_offset:-1
@@ -780,64 +780,64 @@ repl_backlog_first_byte_offset:0
 repl_backlog_histlen:0
 
 # CPU
-used_cpu_sys:0.017327
-used_cpu_user:0.034756
+used_cpu_sys:0.000000
+used_cpu_user:0.046288
 used_cpu_sys_children:0.000000
-used_cpu_user_children:0.001690
-used_cpu_sys_main_thread:0.019597
-used_cpu_user_main_thread:0.029396
+used_cpu_user_children:0.001581
+used_cpu_sys_main_thread:0.000000
+used_cpu_user_main_thread:0.043595
 
 # Modules
 
 # Commandstats
+cmdstat_config|set:calls=24,usec=24,usec_per_call=1.00,rejected_calls=0,failed_calls=0
 cmdstat_echo:calls=2,usec=0,usec_per_call=0.00,rejected_calls=0,failed_calls=0
-cmdstat_flushall:calls=12,usec=923,usec_per_call=76.92,rejected_calls=0,failed_calls=0
-cmdstat_config|set:calls=24,usec=27,usec_per_call=1.12,rejected_calls=0,failed_calls=0
-cmdstat_cluster|slots:calls=6,usec=136,usec_per_call=22.67,rejected_calls=0,failed_calls=0
-cmdstat_cluster|nodes:calls=7,usec=266,usec_per_call=38.00,rejected_calls=0,failed_calls=0
-cmdstat_cluster|keyslot:calls=4,usec=2,usec_per_call=0.50,rejected_calls=0,failed_calls=0
-cmdstat_cluster|myid:calls=1,usec=1,usec_per_call=1.00,rejected_calls=0,failed_calls=0
-cmdstat_cluster|info:calls=10,usec=366,usec_per_call=36.60,rejected_calls=0,failed_calls=0
-cmdstat_cluster|addslotsrange:calls=1,usec=142,usec_per_call=142.00,rejected_calls=0,failed_calls=0
-cmdstat_cluster|shards:calls=6,usec=111,usec_per_call=18.50,rejected_calls=0,failed_calls=0
-cmdstat_asking:calls=2,usec=0,usec_per_call=0.00,rejected_calls=0,failed_calls=0
-cmdstat_get:calls=10,usec=8,usec_per_call=0.80,rejected_calls=0,failed_calls=0
-cmdstat_set:calls=84,usec=421,usec_per_call=5.01,rejected_calls=0,failed_calls=0
-cmdstat_readwrite:calls=2,usec=1,usec_per_call=0.50,rejected_calls=0,failed_calls=0
-cmdstat_readonly:calls=2,usec=0,usec_per_call=0.00,rejected_calls=0,failed_calls=0
-cmdstat_mget:calls=6,usec=3,usec_per_call=0.50,rejected_calls=0,failed_calls=0
-cmdstat_scan:calls=8,usec=18,usec_per_call=2.25,rejected_calls=0,failed_calls=0
+cmdstat_flushall:calls=12,usec=217,usec_per_call=18.08,rejected_calls=0,failed_calls=0
 cmdstat_exists:calls=4,usec=2,usec_per_call=0.50,rejected_calls=2,failed_calls=0
-cmdstat_hello:calls=12,usec=15,usec_per_call=1.25,rejected_calls=0,failed_calls=2
-cmdstat_ping:calls=5,usec=3,usec_per_call=0.60,rejected_calls=0,failed_calls=0
-cmdstat_info:calls=47,usec=238,usec_per_call=5.06,rejected_calls=0,failed_calls=0
+cmdstat_hello:calls=12,usec=12,usec_per_call=1.00,rejected_calls=0,failed_calls=2
+cmdstat_readwrite:calls=2,usec=0,usec_per_call=0.00,rejected_calls=0,failed_calls=0
+cmdstat_scan:calls=8,usec=16,usec_per_call=2.00,rejected_calls=0,failed_calls=0
+cmdstat_set:calls=84,usec=427,usec_per_call=5.08,rejected_calls=0,failed_calls=0
+cmdstat_readonly:calls=2,usec=1,usec_per_call=0.50,rejected_calls=0,failed_calls=0
+cmdstat_info:calls=47,usec=249,usec_per_call=5.30,rejected_calls=0,failed_calls=0
+cmdstat_ping:calls=5,usec=2,usec_per_call=0.40,rejected_calls=0,failed_calls=0
+cmdstat_get:calls=10,usec=6,usec_per_call=0.60,rejected_calls=0,failed_calls=0
+cmdstat_mget:calls=6,usec=1,usec_per_call=0.17,rejected_calls=0,failed_calls=0
+cmdstat_cluster|slots:calls=6,usec=135,usec_per_call=22.50,rejected_calls=0,failed_calls=0
+cmdstat_cluster|addslotsrange:calls=1,usec=106,usec_per_call=106.00,rejected_calls=0,failed_calls=0
+cmdstat_cluster|nodes:calls=7,usec=256,usec_per_call=36.57,rejected_calls=0,failed_calls=0
+cmdstat_cluster|myid:calls=1,usec=1,usec_per_call=1.00,rejected_calls=0,failed_calls=0
+cmdstat_cluster|shards:calls=6,usec=120,usec_per_call=20.00,rejected_calls=0,failed_calls=0
+cmdstat_cluster|info:calls=10,usec=307,usec_per_call=30.70,rejected_calls=0,failed_calls=0
+cmdstat_cluster|keyslot:calls=4,usec=1,usec_per_call=0.25,rejected_calls=0,failed_calls=0
+cmdstat_asking:calls=2,usec=0,usec_per_call=0.00,rejected_calls=0,failed_calls=0
 
 # Errorstats
 errorstat_CROSSSLOT:count=2
 errorstat_NOPROTO:count=2
 
 # Latencystats
-latency_percentiles_usec_echo:p50=0.001,p99=0.001,p99.9=0.001
-latency_percentiles_usec_flushall:p50=17.023,p99=733.183,p99.9=733.183
 latency_percentiles_usec_config|set:p50=1.003,p99=4.015,p99.9=4.015
-latency_percentiles_usec_cluster|slots:p50=19.071,p99=40.191,p99.9=40.191
-latency_percentiles_usec_cluster|nodes:p50=29.055,p99=76.287,p99.9=76.287
-latency_percentiles_usec_cluster|keyslot:p50=0.001,p99=1.003,p99.9=1.003
-latency_percentiles_usec_cluster|myid:p50=1.003,p99=1.003,p99.9=1.003
-latency_percentiles_usec_cluster|info:p50=40.191,p99=45.055,p99.9=45.055
-latency_percentiles_usec_cluster|addslotsrange:p50=142.335,p99=142.335,p99.9=142.335
-latency_percentiles_usec_cluster|shards:p50=18.047,p99=20.095,p99.9=20.095
-latency_percentiles_usec_asking:p50=0.001,p99=0.001,p99.9=0.001
-latency_percentiles_usec_get:p50=0.001,p99=4.015,p99.9=4.015
-latency_percentiles_usec_set:p50=5.023,p99=13.055,p99.9=42.239
-latency_percentiles_usec_readwrite:p50=0.001,p99=1.003,p99.9=1.003
-latency_percentiles_usec_readonly:p50=0.001,p99=0.001,p99.9=0.001
-latency_percentiles_usec_mget:p50=0.001,p99=2.007,p99.9=2.007
-latency_percentiles_usec_scan:p50=1.003,p99=7.007,p99.9=7.007
+latency_percentiles_usec_echo:p50=0.001,p99=0.001,p99.9=0.001
+latency_percentiles_usec_flushall:p50=17.023,p99=25.087,p99.9=25.087
 latency_percentiles_usec_exists:p50=0.001,p99=1.003,p99.9=1.003
-latency_percentiles_usec_hello:p50=1.003,p99=4.015,p99.9=4.015
-latency_percentiles_usec_ping:p50=0.001,p99=3.007,p99.9=3.007
-latency_percentiles_usec_info:p50=3.007,p99=55.039,p99.9=55.039
+latency_percentiles_usec_hello:p50=1.003,p99=3.007,p99.9=3.007
+latency_percentiles_usec_readwrite:p50=0.001,p99=0.001,p99.9=0.001
+latency_percentiles_usec_scan:p50=1.003,p99=6.015,p99.9=6.015
+latency_percentiles_usec_set:p50=6.015,p99=16.063,p99.9=29.055
+latency_percentiles_usec_readonly:p50=0.001,p99=1.003,p99.9=1.003
+latency_percentiles_usec_info:p50=3.007,p99=54.015,p99.9=54.015
+latency_percentiles_usec_ping:p50=0.001,p99=2.007,p99.9=2.007
+latency_percentiles_usec_get:p50=1.003,p99=1.003,p99.9=1.003
+latency_percentiles_usec_mget:p50=0.001,p99=1.003,p99.9=1.003
+latency_percentiles_usec_cluster|slots:p50=17.023,p99=42.239,p99.9=42.239
+latency_percentiles_usec_cluster|addslotsrange:p50=106.495,p99=106.495,p99.9=106.495
+latency_percentiles_usec_cluster|nodes:p50=30.079,p99=57.087,p99.9=57.087
+latency_percentiles_usec_cluster|myid:p50=1.003,p99=1.003,p99.9=1.003
+latency_percentiles_usec_cluster|shards:p50=20.095,p99=22.015,p99.9=22.015
+latency_percentiles_usec_cluster|info:p50=34.047,p99=37.119,p99.9=37.119
+latency_percentiles_usec_cluster|keyslot:p50=0.001,p99=1.003,p99.9=1.003
+latency_percentiles_usec_asking:p50=0.001,p99=0.001,p99.9=0.001
 
 # Cluster
 cluster_enabled:1
@@ -845,7 +845,7 @@ cluster_enabled:1
 # Keyspace
 db0:keys=7,expires=0,avg_ttl=0
 
-$9067
+$9063
 # Server
 redis_version:7.2.4
 server_name:valkey
@@ -861,14 +861,14 @@ multiplexing_api:epoll
 gcc_version:14.2.0
 process_id:1
 process_supervised:no
-run_id:8f82515b67492df0e675035b91add5609adee055
+run_id:ec26254dd3cb101b53f13beb4b9b8e901a6f34c5
 tcp_port:6379
-server_time_usec:1797957261148566
+server_time_usec:1798526609413413
 uptime_in_seconds:3
 uptime_in_days:0
 hz:10
 configured_hz:10
-lru_clock:2795149
+lru_clock:3364497
 executable:/data/valkey-server
 config_file:
 io_threads_active:0
@@ -893,11 +893,11 @@ total_blocking_keys_on_nokey:0
 # Memory
 used_memory:3288760
 used_memory_human:3.14M
-used_memory_rss:13836288
-used_memory_rss_human:13.20M
-used_memory_peak:3857344
+used_memory_rss:13320192
+used_memory_rss_human:12.70M
+used_memory_peak:3856592
 used_memory_peak_human:3.68M
-used_memory_peak_perc:85.26%
+used_memory_peak_perc:85.28%
 used_memory_overhead:2708528
 used_memory_startup:2445272
 used_memory_dataset:580232
@@ -906,7 +906,7 @@ allocator_allocated:3273696
 allocator_active:3411968
 allocator_resident:8232960
 allocator_muzzy:0
-total_system_memory:132917559296
+total_system_memory:132917555200
 total_system_memory_human:123.79G
 used_memory_lua:32768
 used_memory_vm_eval:32768
@@ -928,10 +928,10 @@ allocator_frag_ratio:1.04
 allocator_frag_bytes:138272
 allocator_rss_ratio:2.41
 allocator_rss_bytes:4820992
-rss_overhead_ratio:1.68
-rss_overhead_bytes:5603328
-mem_fragmentation_ratio:4.89
-mem_fragmentation_bytes:11005104
+rss_overhead_ratio:1.62
+rss_overhead_bytes:5087232
+mem_fragmentation_ratio:4.70
+mem_fragmentation_bytes:10489008
 mem_not_counted_for_evict:0
 mem_replication_backlog:0
 mem_total_replication_buffers:0
@@ -956,7 +956,7 @@ current_save_keys_processed:0
 current_save_keys_total:0
 rdb_changes_since_last_save:161
 rdb_bgsave_in_progress:0
-rdb_last_save_time:1797957258
+rdb_last_save_time:1798526606
 rdb_last_bgsave_status:ok
 rdb_last_bgsave_time_sec:-1
 rdb_current_bgsave_time_sec:-1
@@ -1036,10 +1036,10 @@ client_output_buffer_limit_disconnections:0
 reply_buffer_shrinks:0
 reply_buffer_expands:0
 eventloop_cycles:214
-eventloop_duration_sum:11917
-eventloop_duration_cmd_sum:2815
+eventloop_duration_sum:9148
+eventloop_duration_cmd_sum:2009
 instantaneous_eventloop_cycles_per_sec:16
-instantaneous_eventloop_duration_usec:114
+instantaneous_eventloop_duration_usec:86
 acl_access_denied_auth:0
 acl_access_denied_cmd:0
 acl_access_denied_key:0
@@ -1050,7 +1050,7 @@ role:master
 connected_slaves:0
 replicas_waiting_psync:0
 master_failover_state:no-failover
-master_replid:cf4ff63f4c75b6038080dadd406c356964fb18c8
+master_replid:38d0a6a07778a0ddb609ab030864d55308d2fd99
 master_replid2:0000000000000000000000000000000000000000
 master_repl_offset:0
 second_repl_offset:-1
@@ -1060,64 +1060,64 @@ repl_backlog_first_byte_offset:0
 repl_backlog_histlen:0
 
 # CPU
-used_cpu_sys:0.017459
-used_cpu_user:0.034756
+used_cpu_sys:0.000000
+used_cpu_user:0.046416
 used_cpu_sys_children:0.000000
-used_cpu_user_children:0.001690
-used_cpu_sys_main_thread:0.019650
-used_cpu_user_main_thread:0.029476
+used_cpu_user_children:0.001581
+used_cpu_sys_main_thread:0.000000
+used_cpu_user_main_thread:0.043722
 
 # Modules
 
 # Commandstats
+cmdstat_config|set:calls=24,usec=24,usec_per_call=1.00,rejected_calls=0,failed_calls=0
 cmdstat_echo:calls=2,usec=0,usec_per_call=0.00,rejected_calls=0,failed_calls=0
-cmdstat_flushall:calls=12,usec=923,usec_per_call=76.92,rejected_calls=0,failed_calls=0
-cmdstat_config|set:calls=24,usec=27,usec_per_call=1.12,rejected_calls=0,failed_calls=0
-cmdstat_cluster|slots:calls=6,usec=136,usec_per_call=22.67,rejected_calls=0,failed_calls=0
-cmdstat_cluster|nodes:calls=7,usec=266,usec_per_call=38.00,rejected_calls=0,failed_calls=0
-cmdstat_cluster|keyslot:calls=4,usec=2,usec_per_call=0.50,rejected_calls=0,failed_calls=0
-cmdstat_cluster|myid:calls=1,usec=1,usec_per_call=1.00,rejected_calls=0,failed_calls=0
-cmdstat_cluster|info:calls=10,usec=366,usec_per_call=36.60,rejected_calls=0,failed_calls=0
-cmdstat_cluster|addslotsrange:calls=1,usec=142,usec_per_call=142.00,rejected_calls=0,failed_calls=0
-cmdstat_cluster|shards:calls=6,usec=111,usec_per_call=18.50,rejected_calls=0,failed_calls=0
-cmdstat_asking:calls=2,usec=0,usec_per_call=0.00,rejected_calls=0,failed_calls=0
-cmdstat_get:calls=10,usec=8,usec_per_call=0.80,rejected_calls=0,failed_calls=0
-cmdstat_set:calls=84,usec=421,usec_per_call=5.01,rejected_calls=0,failed_calls=0
-cmdstat_readwrite:calls=2,usec=1,usec_per_call=0.50,rejected_calls=0,failed_calls=0
-cmdstat_readonly:calls=2,usec=0,usec_per_call=0.00,rejected_calls=0,failed_calls=0
-cmdstat_mget:calls=6,usec=3,usec_per_call=0.50,rejected_calls=0,failed_calls=0
-cmdstat_scan:calls=8,usec=18,usec_per_call=2.25,rejected_calls=0,failed_calls=0
+cmdstat_flushall:calls=12,usec=217,usec_per_call=18.08,rejected_calls=0,failed_calls=0
 cmdstat_exists:calls=4,usec=2,usec_per_call=0.50,rejected_calls=2,failed_calls=0
-cmdstat_hello:calls=12,usec=15,usec_per_call=1.25,rejected_calls=0,failed_calls=2
-cmdstat_ping:calls=5,usec=3,usec_per_call=0.60,rejected_calls=0,failed_calls=0
-cmdstat_info:calls=48,usec=370,usec_per_call=7.71,rejected_calls=0,failed_calls=0
+cmdstat_hello:calls=12,usec=12,usec_per_call=1.00,rejected_calls=0,failed_calls=2
+cmdstat_readwrite:calls=2,usec=0,usec_per_call=0.00,rejected_calls=0,failed_calls=0
+cmdstat_scan:calls=8,usec=16,usec_per_call=2.00,rejected_calls=0,failed_calls=0
+cmdstat_set:calls=84,usec=427,usec_per_call=5.08,rejected_calls=0,failed_calls=0
+cmdstat_readonly:calls=2,usec=1,usec_per_call=0.50,rejected_calls=0,failed_calls=0
+cmdstat_info:calls=48,usec=375,usec_per_call=7.81,rejected_calls=0,failed_calls=0
+cmdstat_ping:calls=5,usec=2,usec_per_call=0.40,rejected_calls=0,failed_calls=0
+cmdstat_get:calls=10,usec=6,usec_per_call=0.60,rejected_calls=0,failed_calls=0
+cmdstat_mget:calls=6,usec=1,usec_per_call=0.17,rejected_calls=0,failed_calls=0
+cmdstat_cluster|slots:calls=6,usec=135,usec_per_call=22.50,rejected_calls=0,failed_calls=0
+cmdstat_cluster|addslotsrange:calls=1,usec=106,usec_per_call=106.00,rejected_calls=0,failed_calls=0
+cmdstat_cluster|nodes:calls=7,usec=256,usec_per_call=36.57,rejected_calls=0,failed_calls=0
+cmdstat_cluster|myid:calls=1,usec=1,usec_per_call=1.00,rejected_calls=0,failed_calls=0
+cmdstat_cluster|shards:calls=6,usec=120,usec_per_call=20.00,rejected_calls=0,failed_calls=0
+cmdstat_cluster|info:calls=10,usec=307,usec_per_call=30.70,rejected_calls=0,failed_calls=0
+cmdstat_cluster|keyslot:calls=4,usec=1,usec_per_call=0.25,rejected_calls=0,failed_calls=0
+cmdstat_asking:calls=2,usec=0,usec_per_call=0.00,rejected_calls=0,failed_calls=0
 
 # Errorstats
 errorstat_CROSSSLOT:count=2
 errorstat_NOPROTO:count=2
 
 # Latencystats
-latency_percentiles_usec_echo:p50=0.001,p99=0.001,p99.9=0.001
-latency_percentiles_usec_flushall:p50=17.023,p99=733.183,p99.9=733.183
 latency_percentiles_usec_config|set:p50=1.003,p99=4.015,p99.9=4.015
-latency_percentiles_usec_cluster|slots:p50=19.071,p99=40.191,p99.9=40.191
-latency_percentiles_usec_cluster|nodes:p50=29.055,p99=76.287,p99.9=76.287
-latency_percentiles_usec_cluster|keyslot:p50=0.001,p99=1.003,p99.9=1.003
-latency_percentiles_usec_cluster|myid:p50=1.003,p99=1.003,p99.9=1.003
-latency_percentiles_usec_cluster|info:p50=40.191,p99=45.055,p99.9=45.055
-latency_percentiles_usec_cluster|addslotsrange:p50=142.335,p99=142.335,p99.9=142.335
-latency_percentiles_usec_cluster|shards:p50=18.047,p99=20.095,p99.9=20.095
-latency_percentiles_usec_asking:p50=0.001,p99=0.001,p99.9=0.001
-latency_percentiles_usec_get:p50=0.001,p99=4.015,p99.9=4.015
-latency_percentiles_usec_set:p50=5.023,p99=13.055,p99.9=42.239
-latency_percentiles_usec_readwrite:p50=0.001,p99=1.003,p99.9=1.003
-latency_percentiles_usec_readonly:p50=0.001,p99=0.001,p99.9=0.001
-latency_percentiles_usec_mget:p50=0.001,p99=2.007,p99.9=2.007
-latency_percentiles_usec_scan:p50=1.003,p99=7.007,p99.9=7.007
+latency_percentiles_usec_echo:p50=0.001,p99=0.001,p99.9=0.001
+latency_percentiles_usec_flushall:p50=17.023,p99=25.087,p99.9=25.087
 latency_percentiles_usec_exists:p50=0.001,p99=1.003,p99.9=1.003
-latency_percentiles_usec_hello:p50=1.003,p99=4.015,p99.9=4.015
-latency_percentiles_usec_ping:p50=0.001,p99=3.007,p99.9=3.007
-latency_percentiles_usec_info:p50=3.007,p99=132.095,p99.9=132.095
+latency_percentiles_usec_hello:p50=1.003,p99=3.007,p99.9=3.007
+latency_percentiles_usec_readwrite:p50=0.001,p99=0.001,p99.9=0.001
+latency_percentiles_usec_scan:p50=1.003,p99=6.015,p99.9=6.015
+latency_percentiles_usec_set:p50=6.015,p99=16.063,p99.9=29.055
+latency_percentiles_usec_readonly:p50=0.001,p99=1.003,p99.9=1.003
+latency_percentiles_usec_info:p50=3.007,p99=126.463,p99.9=126.463
+latency_percentiles_usec_ping:p50=0.001,p99=2.007,p99.9=2.007
+latency_percentiles_usec_get:p50=1.003,p99=1.003,p99.9=1.003
+latency_percentiles_usec_mget:p50=0.001,p99=1.003,p99.9=1.003
+latency_percentiles_usec_cluster|slots:p50=17.023,p99=42.239,p99.9=42.239
+latency_percentiles_usec_cluster|addslotsrange:p50=106.495,p99=106.495,p99.9=106.495
+latency_percentiles_usec_cluster|nodes:p50=30.079,p99=57.087,p99.9=57.087
+latency_percentiles_usec_cluster|myid:p50=1.003,p99=1.003,p99.9=1.003
+latency_percentiles_usec_cluster|shards:p50=20.095,p99=22.015,p99.9=22.015
+latency_percentiles_usec_cluster|info:p50=34.047,p99=37.119,p99.9=37.119
+latency_percentiles_usec_cluster|keyslot:p50=0.001,p99=1.003,p99.9=1.003
+latency_percentiles_usec_asking:p50=0.001,p99=0.001,p99.9=0.001
 
 # Cluster
 cluster_enabled:1

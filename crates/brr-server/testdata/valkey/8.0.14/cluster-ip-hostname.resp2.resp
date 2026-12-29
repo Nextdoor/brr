@@ -4,10 +4,10 @@
 :16383
 *4
 $10
-172.17.0.2
+172.17.0.3
 :6379
 $40
-6e87eb390ae75fc1dba03856d9eaec893863da3f
+cac44fb88bc3c87684783d52dd525d1e000d745d
 *2
 $8
 hostname
@@ -27,18 +27,18 @@ nodes
 $2
 id
 $40
-6e87eb390ae75fc1dba03856d9eaec893863da3f
+cac44fb88bc3c87684783d52dd525d1e000d745d
 $4
 port
 :6379
 $2
 ip
 $10
-172.17.0.2
+172.17.0.3
 $8
 endpoint
 $10
-172.17.0.2
+172.17.0.3
 $8
 hostname
 $26
@@ -55,5 +55,5 @@ health
 $6
 online
 $130
-6e87eb390ae75fc1dba03856d9eaec893863da3f 172.17.0.2:6379@16379,brr-shard-0-0.example.test myself,master - 0 0 0 connected 0-16383
+cac44fb88bc3c87684783d52dd525d1e000d745d 172.17.0.3:6379@16379,brr-shard-0-0.example.test myself,master - 0 0 0 connected 0-16383
 

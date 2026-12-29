@@ -1,4 +1,4 @@
-node_id=6e87eb390ae75fc1dba03856d9eaec893863da3f
-ip=172.17.0.2
+node_id=cac44fb88bc3c87684783d52dd525d1e000d745d
+ip=172.17.0.3
 port=6379
 version=8.0.14

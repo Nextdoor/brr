@@ -35,9 +35,9 @@ bench:key2
 $18
 bench:{same}:empty
 $17
-bench:{same}:key3
-$17
 bench:{same}:key2
+$17
+bench:{same}:key3
 $17
 bench:{same}:key1
 $10
@@ -53,9 +53,9 @@ bench:key2
 $18
 bench:{same}:empty
 $17
-bench:{same}:key3
-$17
 bench:{same}:key2
+$17
+bench:{same}:key3
 $17
 bench:{same}:key1
 $10
@@ -67,9 +67,9 @@ $1
 $18
 bench:{same}:empty
 $17
-bench:{same}:key3
-$17
 bench:{same}:key2
+$17
+bench:{same}:key3
 $17
 bench:{same}:key1
 *2

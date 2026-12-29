@@ -33,12 +33,16 @@
 8.0.14	command	resp3	COMMAND DOCS get	Keys	
 8.0.14	command	resp3	HELLO 3	Keys	
 8.0.14	command	resp3	HELLO 3	Value	.server
+8.0.14	errors	resp2	ASKING x	Type	
 8.0.14	errors	resp2	CLUSTER	Value	
 8.0.14	errors	resp2	CLUSTER FOO	Value	
 8.0.14	errors	resp2	CLUSTER KEYSLOT	Value	
+8.0.14	errors	resp2	CLUSTER KEYSLOT a b	Value	
+8.0.14	errors	resp2	CLUSTER SLOTS x	Type	
 8.0.14	errors	resp2	COMMAND FOO	Type	
 8.0.14	errors	resp2	ECHO	Value	
 8.0.14	errors	resp2	ECHO a b	Value	
+8.0.14	errors	resp2	EXISTS	Value	
 8.0.14	errors	resp2	FOO	Value	
 8.0.14	errors	resp2	GET	Value	
 8.0.14	errors	resp2	GET a b	Value	
@@ -47,17 +51,32 @@
 8.0.14	errors	resp2	MGET	Value	
 8.0.14	errors	resp2	PING a b	Type	
 8.0.14	errors	resp2	READONLY x	Type	
+8.0.14	errors	resp2	READWRITE x	Type	
 8.0.14	errors	resp2	SCAN	Value	
+8.0.14	errors	resp2	SCAN 0 COUNT	Value	
+8.0.14	errors	resp2	SCAN 0 COUNT +5	Type	
+8.0.14	errors	resp2	SCAN 0 COUNT -1	Value	
 8.0.14	errors	resp2	SCAN 0 COUNT 0	Type	
+8.0.14	errors	resp2	SCAN 0 COUNT 005	Type	
+8.0.14	errors	resp2	SCAN 0 COUNT 100001	Type	
+8.0.14	errors	resp2	SCAN 0 COUNT 18446744073709551615	Value	
+8.0.14	errors	resp2	SCAN 0 COUNT 9223372036854775807	Type	
 8.0.14	errors	resp2	SCAN 0 FOO	Value	
+8.0.14	errors	resp2	SCAN 0 MATCH	Value	
+8.0.14	errors	resp2	SCAN 0 TYPE string	Type	
 8.0.14	errors	resp2	SET scratch:x 1	Type	
+8.0.14	errors	resp2	cluster foo	Value	
 8.0.14	errors	resp2	foo bar	Value	
+8.0.14	errors	resp3	ASKING x	Type	
 8.0.14	errors	resp3	CLUSTER	Value	
 8.0.14	errors	resp3	CLUSTER FOO	Value	
 8.0.14	errors	resp3	CLUSTER KEYSLOT	Value	
+8.0.14	errors	resp3	CLUSTER KEYSLOT a b	Value	
+8.0.14	errors	resp3	CLUSTER SLOTS x	Type	
 8.0.14	errors	resp3	COMMAND FOO	Type	
 8.0.14	errors	resp3	ECHO	Value	
 8.0.14	errors	resp3	ECHO a b	Value	
+8.0.14	errors	resp3	EXISTS	Value	
 8.0.14	errors	resp3	FOO	Value	
 8.0.14	errors	resp3	GET	Value	
 8.0.14	errors	resp3	GET a b	Value	
@@ -68,10 +87,21 @@
 8.0.14	errors	resp3	MGET	Value	
 8.0.14	errors	resp3	PING a b	Type	
 8.0.14	errors	resp3	READONLY x	Type	
+8.0.14	errors	resp3	READWRITE x	Type	
 8.0.14	errors	resp3	SCAN	Value	
+8.0.14	errors	resp3	SCAN 0 COUNT	Value	
+8.0.14	errors	resp3	SCAN 0 COUNT +5	Type	
+8.0.14	errors	resp3	SCAN 0 COUNT -1	Value	
 8.0.14	errors	resp3	SCAN 0 COUNT 0	Type	
+8.0.14	errors	resp3	SCAN 0 COUNT 005	Type	
+8.0.14	errors	resp3	SCAN 0 COUNT 100001	Type	
+8.0.14	errors	resp3	SCAN 0 COUNT 18446744073709551615	Value	
+8.0.14	errors	resp3	SCAN 0 COUNT 9223372036854775807	Type	
 8.0.14	errors	resp3	SCAN 0 FOO	Value	
+8.0.14	errors	resp3	SCAN 0 MATCH	Value	
+8.0.14	errors	resp3	SCAN 0 TYPE string	Type	
 8.0.14	errors	resp3	SET scratch:x 1	Type	
+8.0.14	errors	resp3	cluster foo	Value	
 8.0.14	errors	resp3	foo bar	Value	
 8.0.14	hello	resp2	HELLO	Keys	
 8.0.14	hello	resp2	HELLO	Keys	
@@ -395,12 +425,16 @@
 9.2.2	command	resp3	COMMAND DOCS get	Keys	
 9.2.2	command	resp3	HELLO 3	Length	.modules
 9.2.2	command	resp3	HELLO 3	Value	.server
+9.2.2	errors	resp2	ASKING x	Type	
 9.2.2	errors	resp2	CLUSTER	Value	
 9.2.2	errors	resp2	CLUSTER FOO	Value	
 9.2.2	errors	resp2	CLUSTER KEYSLOT	Value	
+9.2.2	errors	resp2	CLUSTER KEYSLOT a b	Value	
+9.2.2	errors	resp2	CLUSTER SLOTS x	Type	
 9.2.2	errors	resp2	COMMAND FOO	Type	
 9.2.2	errors	resp2	ECHO	Value	
 9.2.2	errors	resp2	ECHO a b	Value	
+9.2.2	errors	resp2	EXISTS	Value	
 9.2.2	errors	resp2	FOO	Value	
 9.2.2	errors	resp2	GET	Value	
 9.2.2	errors	resp2	GET a b	Value	
@@ -409,17 +443,32 @@
 9.2.2	errors	resp2	MGET	Value	
 9.2.2	errors	resp2	PING a b	Type	
 9.2.2	errors	resp2	READONLY x	Type	
+9.2.2	errors	resp2	READWRITE x	Type	
 9.2.2	errors	resp2	SCAN	Value	
+9.2.2	errors	resp2	SCAN 0 COUNT	Value	
+9.2.2	errors	resp2	SCAN 0 COUNT +5	Type	
+9.2.2	errors	resp2	SCAN 0 COUNT -1	Value	
 9.2.2	errors	resp2	SCAN 0 COUNT 0	Type	
+9.2.2	errors	resp2	SCAN 0 COUNT 005	Type	
+9.2.2	errors	resp2	SCAN 0 COUNT 100001	Type	
+9.2.2	errors	resp2	SCAN 0 COUNT 18446744073709551615	Value	
+9.2.2	errors	resp2	SCAN 0 COUNT 9223372036854775807	Type	
 9.2.2	errors	resp2	SCAN 0 FOO	Value	
+9.2.2	errors	resp2	SCAN 0 MATCH	Value	
+9.2.2	errors	resp2	SCAN 0 TYPE string	Type	
 9.2.2	errors	resp2	SET scratch:x 1	Type	
+9.2.2	errors	resp2	cluster foo	Value	
 9.2.2	errors	resp2	foo bar	Value	
+9.2.2	errors	resp3	ASKING x	Type	
 9.2.2	errors	resp3	CLUSTER	Value	
 9.2.2	errors	resp3	CLUSTER FOO	Value	
 9.2.2	errors	resp3	CLUSTER KEYSLOT	Value	
+9.2.2	errors	resp3	CLUSTER KEYSLOT a b	Value	
+9.2.2	errors	resp3	CLUSTER SLOTS x	Type	
 9.2.2	errors	resp3	COMMAND FOO	Type	
 9.2.2	errors	resp3	ECHO	Value	
 9.2.2	errors	resp3	ECHO a b	Value	
+9.2.2	errors	resp3	EXISTS	Value	
 9.2.2	errors	resp3	FOO	Value	
 9.2.2	errors	resp3	GET	Value	
 9.2.2	errors	resp3	GET a b	Value	
@@ -430,10 +479,21 @@
 9.2.2	errors	resp3	MGET	Value	
 9.2.2	errors	resp3	PING a b	Type	
 9.2.2	errors	resp3	READONLY x	Type	
+9.2.2	errors	resp3	READWRITE x	Type	
 9.2.2	errors	resp3	SCAN	Value	
+9.2.2	errors	resp3	SCAN 0 COUNT	Value	
+9.2.2	errors	resp3	SCAN 0 COUNT +5	Type	
+9.2.2	errors	resp3	SCAN 0 COUNT -1	Value	
 9.2.2	errors	resp3	SCAN 0 COUNT 0	Type	
+9.2.2	errors	resp3	SCAN 0 COUNT 005	Type	
+9.2.2	errors	resp3	SCAN 0 COUNT 100001	Type	
+9.2.2	errors	resp3	SCAN 0 COUNT 18446744073709551615	Value	
+9.2.2	errors	resp3	SCAN 0 COUNT 9223372036854775807	Type	
 9.2.2	errors	resp3	SCAN 0 FOO	Value	
+9.2.2	errors	resp3	SCAN 0 MATCH	Value	
+9.2.2	errors	resp3	SCAN 0 TYPE string	Type	
 9.2.2	errors	resp3	SET scratch:x 1	Type	
+9.2.2	errors	resp3	cluster foo	Value	
 9.2.2	errors	resp3	foo bar	Value	
 9.2.2	hello	resp2	HELLO	Length	.modules
 9.2.2	hello	resp2	HELLO	Length	.modules
