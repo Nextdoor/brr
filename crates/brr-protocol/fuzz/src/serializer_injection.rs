@@ -47,8 +47,9 @@ impl<'a> Arbitrary<'a> for ArbRespValue {
 /// picks `byte % 8` (`byte % 6` past [`MAX_GEN_DEPTH`]), which is how the
 /// generator read its selector before `Verbatim` existed, so the committed
 /// regression seeds still decode to the values they were found as. The
-/// `fuzz_seed_replay` test `serializer_injection_seeds_decode_as_before`
-/// checks that no seed uses this byte.
+/// `fuzz_seed_replay` test
+/// `serializer_injection_pre_verbatim_seeds_decode_as_before` checks that none
+/// of those seeds uses this byte.
 const VERBATIM_SELECTOR: u8 = 0xFD;
 
 /// Build one `RespValue`, tracking `depth` so nesting stays under the parser's
@@ -116,8 +117,8 @@ fn serialize_with(value: &RespValue, protocol: ProtocolVersion) -> Vec<u8> {
 /// whose content split into extra frames — frame/response injection.
 ///
 /// This is a framing oracle only: it deliberately does not compare the re-parsed
-/// value to the original. Serializing a `SimpleString`/`Error` neutralizes any
-/// embedded CR/LF (so the content is intentionally not preserved), and value
+/// value to the original. Serializing a `SimpleString`/`Error` neutralizes every
+/// embedded CRLF (so the content is intentionally not preserved), and value
 /// equality for parser-derived values is already covered by `resp_roundtrip` /
 /// `resp3_roundtrip`.
 fn assert_single_frame(value: &RespValue, protocol: ProtocolVersion) {

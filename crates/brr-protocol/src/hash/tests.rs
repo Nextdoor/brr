@@ -34,6 +34,32 @@ fn matches_redis_cli() {
     );
 }
 
+/// Slots of the hash-tag edge cases, recorded with `CLUSTER KEYSLOT` from
+/// Valkey 9.0.1.
+#[test]
+fn edge_case_keys_match_valkey() {
+    for (key, slot) in [
+        (&b""[..], 0),
+        (b"{}", 15257),
+        (b"{}foo", 9500),
+        (b"foo{}bar", 14292),
+        (b"foo{}{bar}", 8363),
+        (b"{a}}b", 15495),
+        (b"a}b{c", 13587),
+        (b"{foo", 13308),
+        (b"}", 12090),
+        (b"{foo}bar{baz}", 12182),
+        (b"{{a}}", 10276),
+        (b"foo{{bar}}zap", 4015),
+        (b"foo{bar}{zap}", 5061),
+        (b"123456789", 12739),
+        (b"user:123", 12893),
+        (b"{user:123}:profile", 12893),
+    ] {
+        assert_eq!(compute_slot(key), slot, "{}", key.escape_ascii());
+    }
+}
+
 /// Keys sharing a hash tag always share a slot.
 #[test]
 fn hash_tag_colocates() {

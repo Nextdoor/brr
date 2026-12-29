@@ -132,6 +132,15 @@ fn main() {
         total += write_to(&seeds_root, "resp_pipeline", name, bytes);
     }
 
+    // A command cut before its final CRLF. Only `resp_command` gets it: the
+    // `commands` above are whole frames, and seed the other targets too.
+    total += write_to(
+        &seeds_root,
+        "resp_command",
+        "truncated_ping",
+        b"*1\r\n$4\r\nPING",
+    );
+
     println!("wrote {total} seed files under {}", seeds_root.display());
 }
 

@@ -62,6 +62,39 @@ fn test_parse_partial_line_only_cr() {
 }
 
 #[test]
+fn test_every_strict_prefix_is_incomplete() {
+    for frame in [
+        &b"+OK\r\n"[..],
+        b"-ERR message\r\n",
+        b":42\r\n",
+        b":-9223372036854775808\r\n",
+        b"$5\r\nhello\r\n",
+        b"$6\r\nhel\r\no\r\n",
+        b"$0\r\n\r\n",
+        b"$-1\r\n",
+        b"*-1\r\n",
+        b"*0\r\n",
+        b"*2\r\n$3\r\nfoo\r\n$3\r\nbar\r\n",
+        b"_\r\n",
+        b"%0\r\n",
+        b"%1\r\n+k\r\n*2\r\n:1\r\n_\r\n",
+        b"=4\r\ntxt:\r\n",
+        b"=9\r\ntxt:hello\r\n",
+    ] {
+        for cut in 0..frame.len() {
+            assert_eq!(
+                Parser::parse(&frame[..cut]),
+                Err(ParseError::Incomplete),
+                "first {cut} bytes of {}",
+                frame.escape_ascii()
+            );
+        }
+        let (_, consumed) = Parser::parse(frame).unwrap();
+        assert_eq!(consumed, frame.len(), "{}", frame.escape_ascii());
+    }
+}
+
+#[test]
 fn test_parse_empty_buffer() {
     assert_eq!(Parser::parse(b""), Err(ParseError::Incomplete));
 }
@@ -415,6 +448,30 @@ fn test_map_shares_the_depth_budget() {
 }
 
 #[test]
+fn test_nested_maps_draw_from_the_depth_budget_through_keys_and_values() {
+    // `levels` one-entry maps, each the value or the key of the one around it.
+    let through_values =
+        |levels: usize| [b"%1\r\n:0\r\n".repeat(levels), b":0\r\n".to_vec()].concat();
+    let through_keys = |levels: usize| {
+        [
+            b"%1\r\n".repeat(levels),
+            b":0\r\n".to_vec(),
+            b":0\r\n".repeat(levels),
+        ]
+        .concat()
+    };
+    for nested in [&through_values as &dyn Fn(usize) -> Vec<u8>, &through_keys] {
+        let at_limit = nested(MAX_DEPTH);
+        let (_, consumed) = Parser::parse(&at_limit).unwrap();
+        assert_eq!(consumed, at_limit.len());
+        assert_eq!(
+            Parser::parse(&nested(MAX_DEPTH + 1)),
+            Err(ParseError::Invalid("nesting too deep".to_string())),
+        );
+    }
+}
+
+#[test]
 fn test_large_array_count_parses_when_elements_present() {
     // A count well past MAX_PREALLOC must still parse correctly — the cap only
     // limits up-front reservation; the vec grows to hold the real elements.
@@ -473,6 +530,33 @@ fn test_parse_resp3_verbatim_invalid() {
         assert!(
             matches!(Parser::parse(bad), Err(ParseError::Invalid(_))),
             "{bad:?} must be invalid"
+        );
+    }
+}
+
+#[test]
+fn test_parse_resp3_verbatim_length_boundaries() {
+    for short in [
+        &b"=0\r\n\r\n"[..],
+        b"=1\r\nt\r\n",
+        b"=2\r\ntx\r\n",
+        b"=3\r\ntxt\r\n",
+    ] {
+        assert_eq!(
+            Parser::parse(short),
+            Err(ParseError::Invalid(
+                "verbatim string shorter than its format prefix".to_string()
+            )),
+            "{}",
+            short.escape_ascii()
+        );
+    }
+    // Adding the trailing CRLF to either length overflows a usize.
+    for len in [usize::MAX, usize::MAX - 1] {
+        assert_eq!(
+            Parser::parse(format!("={len}\r\ntxt:\r\n").as_bytes()),
+            Err(ParseError::Incomplete),
+            "{len}"
         );
     }
 }

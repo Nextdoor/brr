@@ -6,8 +6,10 @@
 //! tens of MB of reserved-but-unused capacity. Sustained, that churn is what
 //! exhausted RSS during fuzzing (the crashes were attributed to whatever input
 //! happened to be running when the limit was crossed — including the empty
-//! seed). This test feeds a deliberately amplifying frame and asserts the
-//! parser's allocation stays within a small multiple of the input size.
+//! seed). This test feeds deliberately amplifying frames and asserts the
+//! parser's allocation stays within a small multiple of the input size. It also
+//! checks that `parse_command`, which reserves a slot per declared argument,
+//! refuses a count the buffer cannot hold before reserving anything.
 //!
 //! Measuring allocation requires a custom global allocator, which is `unsafe`
 //! by definition — the only place `unsafe` is permitted in this otherwise
@@ -17,6 +19,7 @@
 use std::alloc::{GlobalAlloc, Layout, System};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
+use brr_protocol::parser::ParseError;
 use brr_protocol::{parse_command, Parser};
 
 /// Global allocator that tallies total bytes handed out. The counter is
@@ -43,21 +46,20 @@ unsafe impl GlobalAlloc for Counting {
 #[global_allocator]
 static ALLOC: Counting = Counting;
 
-/// Build a nested array bomb, inside-out, so every level declares the largest
-/// element count its remaining buffer permits (`count == remaining/3`, which
-/// clears the `count > remaining/3` guard). Parsing recurses to the bottom,
-/// reserving capacity at every level simultaneously, before the invalid filler
-/// at the core forces an error and the stack unwinds. Without a cap on
-/// pre-allocation, peak memory is quadratic in the input size.
-fn array_bomb(levels: usize, filler: usize) -> Vec<u8> {
+/// Build a nested aggregate bomb, inside-out, so every level declares the
+/// largest element count its remaining buffer permits: `remaining / 3` for an
+/// array (`*`), `remaining / 6` for a map (`%`), which just clears the parser's
+/// guard. Parsing recurses to the bottom, reserving capacity at every level
+/// simultaneously, before the invalid filler at the core forces an error and the
+/// stack unwinds. Without a cap on pre-allocation, peak memory is quadratic in
+/// the input size.
+fn bomb(type_byte: char, min_element_len: usize, levels: usize, filler: usize) -> Vec<u8> {
     // Invalid trailing bytes: the innermost element parse fails immediately,
     // but only after every enclosing level has reserved its capacity.
     let mut buf = vec![b'a'; filler];
     for _ in 0..levels {
-        let count = buf.len() / 3; // largest count that clears the guard
-        let header = format!("*{count}\r\n").into_bytes();
-        let mut next = Vec::with_capacity(header.len() + buf.len());
-        next.extend_from_slice(&header);
+        let count = buf.len() / min_element_len;
+        let mut next = format!("{type_byte}{count}\r\n").into_bytes();
         next.extend_from_slice(&buf);
         buf = next;
     }
@@ -82,25 +84,32 @@ fn bytes_allocated_parsing(input: &[u8], parse: fn(&[u8])) -> usize {
 
 #[test]
 fn parser_allocation_is_bounded_by_input() {
-    let input = array_bomb(256, 3072);
-    let allocated = bytes_allocated_parsing(&input, |buf| {
-        assert!(Parser::parse(buf).is_err());
-    });
-    eprintln!(
-        "input = {} bytes, allocated = {} bytes ({}x)",
-        input.len(),
-        allocated,
-        allocated / input.len().max(1),
-    );
+    // 100 levels stay under the parser's nesting limit, so it is the filler at
+    // the core that fails, after every level has reserved.
+    for (type_byte, min_element_len) in [('*', 3), ('%', 6)] {
+        let input = bomb(type_byte, min_element_len, 100, 3072);
+        let allocated = bytes_allocated_parsing(&input, |buf| {
+            assert_eq!(
+                Parser::parse(buf),
+                Err(ParseError::Invalid("unknown type byte: 97".to_string()))
+            );
+        });
+        eprintln!(
+            "{type_byte}: input = {} bytes, allocated = {} bytes ({}x)",
+            input.len(),
+            allocated,
+            allocated / input.len(),
+        );
 
-    // A handful-of-KB frame must stay within a small multiple of its own size.
-    // The unfixed parser overshoots this by orders of magnitude (~2800x).
-    let ceiling = input.len() * 64;
-    assert!(
-        allocated <= ceiling,
-        "parser allocated {allocated} bytes for a {}-byte input (ceiling {ceiling})",
-        input.len(),
-    );
+        // A handful-of-KB frame must stay within a small multiple of its own
+        // size. A parser that trusts the counts overshoots by far.
+        let ceiling = input.len() * 64;
+        assert!(
+            allocated <= ceiling,
+            "{type_byte}: parser allocated {allocated} bytes for a {}-byte input (ceiling {ceiling})",
+            input.len(),
+        );
+    }
 
     // `parse_command` reserves a slot per declared argument, so it must refuse
     // a count the buffer cannot hold (6 bytes per argument) before reserving

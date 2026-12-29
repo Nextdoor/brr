@@ -50,29 +50,6 @@ fn test_parse_cluster_keyslot() {
     assert_eq!(cmd, Command::ClusterKeyslot { key: b"mykey" });
 }
 
-#[test]
-fn test_parse_unknown_command() {
-    let value = make_cmd(&[b"UNKNOWN"]);
-    let result = Command::parse(&value);
-    assert!(result.is_err());
-}
-
-// GET command tests
-#[test]
-fn test_parse_get_wrong_args_none() {
-    let value = make_cmd(&[b"GET"]);
-    let result = Command::parse(&value);
-    assert!(result.is_err());
-    assert!(result.unwrap_err().message.contains("wrong number"));
-}
-
-#[test]
-fn test_parse_get_wrong_args_multiple() {
-    let value = make_cmd(&[b"GET", b"key1", b"key2"]);
-    let result = Command::parse(&value);
-    assert!(result.is_err());
-}
-
 // MGET command tests
 #[test]
 fn test_parse_mget_single_key() {
@@ -84,13 +61,6 @@ fn test_parse_mget_single_key() {
             keys: vec![&b"key1"[..]]
         }
     );
-}
-
-#[test]
-fn test_parse_mget_no_keys() {
-    let value = make_cmd(&[b"MGET"]);
-    let result = Command::parse(&value);
-    assert!(result.is_err());
 }
 
 // EXISTS command tests
@@ -118,13 +88,6 @@ fn test_parse_exists_multiple() {
     );
 }
 
-#[test]
-fn test_parse_exists_no_keys() {
-    let value = make_cmd(&[b"EXISTS"]);
-    let result = Command::parse(&value);
-    assert!(result.is_err());
-}
-
 // ECHO command tests
 #[test]
 fn test_parse_echo() {
@@ -133,26 +96,19 @@ fn test_parse_echo() {
     assert_eq!(cmd, Command::Echo { message: b"hello" });
 }
 
-#[test]
-fn test_parse_echo_no_message() {
-    let value = make_cmd(&[b"ECHO"]);
-    let result = Command::parse(&value);
-    assert!(result.is_err());
-}
-
-#[test]
-fn test_parse_echo_multiple_args() {
-    let value = make_cmd(&[b"ECHO", b"hello", b"world"]);
-    let result = Command::parse(&value);
-    assert!(result.is_err());
-}
-
 // PING command edge cases
 #[test]
 fn test_parse_ping_with_multiple_args() {
     let value = make_cmd(&[b"PING", b"hello", b"world"]);
-    let result = Command::parse(&value);
-    assert!(result.is_ok()); // PING accepts any number of args (Valkey behavior)
+    let cmd = Command::parse(&value).unwrap();
+    // Differs from Valkey, which rejects extra arguments; a known exception in
+    // valkey_golden.rs (#56).
+    assert_eq!(
+        cmd,
+        Command::Ping {
+            message: Some(&b"hello"[..])
+        }
+    );
 }
 
 // CLUSTER command tests
@@ -184,31 +140,6 @@ fn test_parse_cluster_info() {
     assert_eq!(cmd, Command::ClusterInfo);
 }
 
-#[test]
-fn test_parse_cluster_keyslot_no_key() {
-    let value = make_cmd(&[b"CLUSTER", b"KEYSLOT"]);
-    let result = Command::parse(&value);
-    assert!(result.is_err());
-}
-
-#[test]
-fn test_parse_cluster_unknown_subcommand() {
-    let value = make_cmd(&[b"CLUSTER", b"UNKNOWN"]);
-    let result = Command::parse(&value);
-    assert!(result.is_err());
-    assert!(result
-        .unwrap_err()
-        .message
-        .contains("unknown CLUSTER subcommand"));
-}
-
-#[test]
-fn test_parse_cluster_no_subcommand() {
-    let value = make_cmd(&[b"CLUSTER"]);
-    let result = Command::parse(&value);
-    assert!(result.is_err());
-}
-
 // Replica commands tests
 #[test]
 fn test_parse_readonly() {
@@ -235,7 +166,9 @@ fn test_parse_asking() {
 fn test_parse_readonly_with_args() {
     let value = make_cmd(&[b"READONLY", b"extra"]);
     let cmd = Command::parse(&value).unwrap();
-    assert_eq!(cmd, Command::Readonly); // Extra args ignored (Valkey behavior)
+    // Differs from Valkey, which rejects extra arguments; a known exception in
+    // valkey_golden.rs (#56).
+    assert_eq!(cmd, Command::Readonly);
 }
 
 // INFO command tests
@@ -304,24 +237,6 @@ fn test_parse_brr_status_case_insensitive() {
     assert_eq!(cmd, Command::BrrStatus);
 }
 
-#[test]
-fn test_parse_brr_unknown_subcommand() {
-    let value = make_cmd(&[b"BRR", b"UNKNOWN"]);
-    let result = Command::parse(&value);
-    assert!(result.is_err());
-    assert!(result
-        .unwrap_err()
-        .message
-        .contains("unknown BRR subcommand"));
-}
-
-#[test]
-fn test_parse_brr_no_subcommand() {
-    let value = make_cmd(&[b"BRR"]);
-    let result = Command::parse(&value);
-    assert!(result.is_err());
-}
-
 // Case insensitivity tests
 #[test]
 fn test_parse_lowercase_command() {
@@ -344,46 +259,229 @@ fn test_parse_lowercase_cluster_subcommand() {
     assert_eq!(cmd, Command::ClusterSlots);
 }
 
+#[test]
+fn test_names_are_case_insensitive() {
+    // GET, SCAN, HELLO and BRR STATUS have tests of their own.
+    let cases: &[(&[&[u8]], Command)] = &[
+        (&[b"mget", b"k"], Command::MGet { keys: vec![b"k"] }),
+        (&[b"exists", b"k"], Command::Exists { keys: vec![b"k"] }),
+        (&[b"ping"], Command::Ping { message: None }),
+        (&[b"echo", b"m"], Command::Echo { message: b"m" }),
+        (&[b"readonly"], Command::Readonly),
+        (&[b"readwrite"], Command::Readwrite),
+        (&[b"asking"], Command::Asking),
+        (&[b"info"], Command::Info { section: None }),
+        (&[b"cluster", b"shards"], Command::ClusterShards),
+        (&[b"cluster", b"nodes"], Command::ClusterNodes),
+        (&[b"cluster", b"info"], Command::ClusterInfo),
+        (
+            &[b"cluster", b"keyslot", b"k"],
+            Command::ClusterKeyslot { key: b"k" },
+        ),
+        (
+            &[b"command", b"docs", b"get"],
+            Command::CommandDocs {
+                commands: vec!["get"],
+            },
+        ),
+    ];
+    for (args, want) in cases {
+        assert_eq!(Command::from_args(args).unwrap(), *want, "{want:?}");
+    }
+}
+
+#[test]
+fn test_command_ignores_an_unknown_subcommand() {
+    // Differs from Valkey: `ERR unknown subcommand 'FOO'. Try COMMAND HELP.`; a
+    // known exception in valkey_golden.rs (#56).
+    assert_eq!(
+        Command::from_args(&[b"COMMAND", b"FOO"]).unwrap(),
+        Command::Command
+    );
+}
+
 // Error handling tests
 #[test]
 fn test_parse_empty_array() {
     let value = RespValue::Array(Some(vec![]));
-    let result = Command::parse(&value);
-    assert!(result.is_err());
-    assert!(result
-        .unwrap_err()
-        .message
-        .contains("expected non-empty array"));
+    let err = Command::parse(&value).unwrap_err();
+    assert_eq!(err.reply_text(), "ERR expected non-empty array");
 }
 
 #[test]
 fn test_parse_non_array() {
     let value = RespValue::SimpleString("GET".to_string());
-    let result = Command::parse(&value);
-    assert!(result.is_err());
+    let err = Command::parse(&value).unwrap_err();
+    assert_eq!(err.reply_text(), "ERR expected non-empty array");
 }
 
 #[test]
 fn test_parse_null_array() {
     let value = RespValue::Array(None);
-    let result = Command::parse(&value);
-    assert!(result.is_err());
+    let err = Command::parse(&value).unwrap_err();
+    assert_eq!(err.reply_text(), "ERR expected non-empty array");
 }
 
 #[test]
-fn test_parse_integer_as_command() {
-    let value = RespValue::Array(Some(vec![RespValue::Integer(42)]));
-    let result = Command::parse(&value);
-    assert!(result.is_err());
+fn test_parse_non_string_elements() {
+    for element in [
+        RespValue::Integer(42),
+        RespValue::BulkString(None),
+        RespValue::Null,
+        RespValue::Array(Some(vec![])),
+    ] {
+        let value = RespValue::Array(Some(vec![element]));
+        let err = Command::parse(&value).unwrap_err();
+        assert_eq!(err.reply_text(), "ERR expected bulk string", "{value:?}");
+    }
 }
 
 #[test]
-fn test_parse_non_utf8_command_name() {
-    let invalid_utf8 = vec![0xFF, 0xFE, 0xFD];
-    let value = RespValue::Array(Some(vec![RespValue::BulkString(Some(invalid_utf8.into()))]));
-    let result = Command::parse(&value);
-    assert!(result.is_err());
-    assert!(result.unwrap_err().message.contains("unknown command"));
+fn test_parse_simple_string_as_command_name() {
+    let value = RespValue::Array(Some(vec![RespValue::SimpleString("PING".to_string())]));
+    assert_eq!(
+        Command::parse(&value).unwrap(),
+        Command::Ping { message: None }
+    );
+}
+
+#[test]
+fn test_from_args_without_arguments() {
+    let err = Command::from_args(&[]).unwrap_err();
+    assert_eq!(err.reply_text(), "ERR expected non-empty array");
+}
+
+/// Error replies, byte for byte. Those for a bad `HELLO` version and for a
+/// `RespValue` that is not a command have tests of their own.
+///
+/// Except where a comment says otherwise, a reply that differs from Valkey
+/// does so only in wording, a known exception in `valkey_golden.rs` (#55).
+/// `BRR` is brr's own command.
+#[test]
+fn test_error_replies_are_exact() {
+    let cases: &[(&[&[u8]], &str)] = &[
+        (&[b"GET"], "ERR wrong number of arguments for 'GET' command"),
+        (
+            &[b"GET", b"key1", b"key2"],
+            "ERR wrong number of arguments for 'GET' command",
+        ),
+        (
+            &[b"MGET"],
+            "ERR wrong number of arguments for 'MGET' command",
+        ),
+        // Differs from Valkey: `ERR wrong number of arguments for 'exists'
+        // command`.
+        (
+            &[b"EXISTS"],
+            "ERR wrong number of arguments for 'EXISTS' command",
+        ),
+        (
+            &[b"ECHO"],
+            "ERR wrong number of arguments for 'ECHO' command",
+        ),
+        (
+            &[b"ECHO", b"hello", b"world"],
+            "ERR wrong number of arguments for 'ECHO' command",
+        ),
+        (
+            &[b"CLUSTER"],
+            "ERR wrong number of arguments for 'CLUSTER' command",
+        ),
+        (
+            &[b"CLUSTER", b"KEYSLOT"],
+            "ERR wrong number of arguments for 'CLUSTER KEYSLOT' command",
+        ),
+        // Differs from Valkey: `ERR wrong number of arguments for
+        // 'cluster|keyslot' command`.
+        (
+            &[b"CLUSTER", b"KEYSLOT", b"a", b"b"],
+            "ERR wrong number of arguments for 'CLUSTER KEYSLOT' command",
+        ),
+        (
+            &[b"CLUSTER", b"UNKNOWN"],
+            "ERR unknown CLUSTER subcommand 'UNKNOWN'",
+        ),
+        (
+            &[b"cluster", b"foo"],
+            "ERR unknown CLUSTER subcommand 'FOO'",
+        ),
+        (&[b"BRR"], "ERR wrong number of arguments for 'BRR' command"),
+        (
+            &[b"BRR", b"UNKNOWN"],
+            "ERR unknown BRR subcommand 'UNKNOWN'",
+        ),
+        (&[b"brr", b"foo"], "ERR unknown BRR subcommand 'FOO'"),
+        (&[b"UNKNOWN"], "ERR unknown command 'UNKNOWN'"),
+        (&[b"foo", b"bar"], "ERR unknown command 'FOO'"),
+        (&[b""], "ERR unknown command ''"),
+        // Differs from Valkey, which echoes the raw bytes: `ERR unknown command
+        // '\xff\xfe', with args beginning with: `.
+        (&[b"\xff\xfe"], "ERR unknown command '\u{fffd}\u{fffd}'"),
+        (
+            &[b"\xff\xfe\xfd"],
+            "ERR unknown command '\u{fffd}\u{fffd}\u{fffd}'",
+        ),
+        (
+            &[b"SCAN"],
+            "ERR wrong number of arguments for 'SCAN' command",
+        ),
+        // Differs from Valkey, where TYPE is a valid option: it replies with a
+        // SCAN page.
+        (
+            &[b"SCAN", b"0", b"TYPE", b"string"],
+            "ERR syntax error: unexpected argument 'TYPE'",
+        ),
+        (
+            &[b"SCAN", b"0", b"MATCH", b"ns:*", b"TYPE", b"string"],
+            "ERR syntax error: unexpected argument 'TYPE'",
+        ),
+        // Differs from Valkey: `ERR syntax error`.
+        (
+            &[b"SCAN", b"0", b"MATCH"],
+            "ERR syntax error: MATCH requires a pattern argument",
+        ),
+        (
+            &[b"SCAN", b"0", b"COUNT"],
+            "ERR syntax error: COUNT requires a numeric argument",
+        ),
+        (
+            &[b"SCAN", b"0", b"MATCH", b"ns:*", b"COUNT"],
+            "ERR syntax error: COUNT requires a numeric argument",
+        ),
+        // Same as Valkey.
+        (
+            &[b"SCAN", b"0", b"COUNT", b"abc"],
+            "ERR value is not an integer or out of range",
+        ),
+        (
+            &[b"SCAN", b"0", b"MATCH", b"ns:*", b"COUNT", b"abc"],
+            "ERR value is not an integer or out of range",
+        ),
+        (
+            &[b"SCAN", b"0", b"COUNT", b"18446744073709551616"],
+            "ERR value is not an integer or out of range",
+        ),
+        // Differs from Valkey: `ERR syntax error`.
+        (
+            &[b"SCAN", b"0", b"COUNT", b"-1"],
+            "ERR value is not an integer or out of range",
+        ),
+        // Differs from Valkey: `ERR value is not an integer or out of range`.
+        (&[b"SCAN", b"0", b"COUNT", b"\xff"], "ERR invalid UTF-8"),
+        // Differs from Valkey: an empty payload, as for any unknown section
+        // (`$0`, or `=4 txt:` on RESP3).
+        (&[b"INFO", b"\xff"], "ERR invalid UTF-8"),
+        // Differs from Valkey: `*0` (`%0` on RESP3), as for any unknown name.
+        (&[b"COMMAND", b"DOCS", b"\xff"], "ERR invalid UTF-8"),
+        // Differs from Valkey: `ERR Protocol version is not an integer or out
+        // of range`.
+        (&[b"HELLO", b"\xff"], "ERR invalid UTF-8"),
+    ];
+    for (args, want) in cases {
+        let shown: Vec<String> = args.iter().map(|a| a.escape_ascii().to_string()).collect();
+        let err = Command::from_args(args).expect_err(&shown.join(" "));
+        assert_eq!(err.reply_text(), *want, "{shown:?}");
+    }
 }
 
 // Binary key tests
@@ -534,43 +632,46 @@ fn test_parse_scan_no_match_with_count() {
 }
 
 #[test]
-fn test_parse_scan_missing_cursor() {
-    let value = make_cmd(&[b"SCAN"]);
-    let result = Command::parse(&value);
-    assert!(result.is_err());
-    assert!(result.unwrap_err().message.contains("wrong number"));
+fn test_scan_last_repeated_option_wins() {
+    let args: &[&[u8]] = &[
+        b"SCAN", b"0", b"MATCH", b"a", b"COUNT", b"1", b"MATCH", b"b", b"COUNT", b"2",
+    ];
+    assert_eq!(
+        Command::from_args(args).unwrap(),
+        Command::Scan {
+            cursor: b"0",
+            match_pattern: Some(b"b"),
+            count: Some(2),
+        }
+    );
 }
 
 #[test]
-fn test_parse_scan_invalid_count() {
-    let value = make_cmd(&[b"SCAN", b"0", b"MATCH", b"ns:*", b"COUNT", b"abc"]);
-    let result = Command::parse(&value);
-    assert!(result.is_err());
-    assert!(result.unwrap_err().message.contains("not an integer"));
-}
-
-#[test]
-fn test_parse_scan_match_missing_pattern() {
-    let value = make_cmd(&[b"SCAN", b"0", b"MATCH"]);
-    let result = Command::parse(&value);
-    assert!(result.is_err());
-    assert!(result.unwrap_err().message.contains("MATCH requires"));
-}
-
-#[test]
-fn test_parse_scan_count_missing_value() {
-    let value = make_cmd(&[b"SCAN", b"0", b"MATCH", b"ns:*", b"COUNT"]);
-    let result = Command::parse(&value);
-    assert!(result.is_err());
-    assert!(result.unwrap_err().message.contains("COUNT requires"));
-}
-
-#[test]
-fn test_parse_scan_unexpected_arg() {
-    let value = make_cmd(&[b"SCAN", b"0", b"MATCH", b"ns:*", b"TYPE", b"string"]);
-    let result = Command::parse(&value);
-    assert!(result.is_err());
-    assert!(result.unwrap_err().message.contains("unexpected argument"));
+fn test_scan_count_boundaries() {
+    for (count, want) in [
+        // Differs from Valkey: `ERR syntax error`; a known exception in
+        // valkey_golden.rs (#56).
+        (&b"0"[..], 0),
+        (b"255", 255),
+        (b"256", 256),
+        (b"9223372036854775807", i64::MAX as u64),
+        // Differs from Valkey: `ERR value is not an integer or out of range`
+        // for a count above i64::MAX, a sign or a leading zero.
+        (b"18446744073709551615", u64::MAX),
+        (b"+5", 5),
+        (b"007", 7),
+    ] {
+        assert_eq!(
+            Command::from_args(&[b"SCAN", b"0", b"COUNT", count]).unwrap(),
+            Command::Scan {
+                cursor: b"0",
+                match_pattern: None,
+                count: Some(want),
+            },
+            "{}",
+            count.escape_ascii()
+        );
+    }
 }
 
 // HELLO command tests
@@ -644,11 +745,4 @@ fn test_parse_hello_non_canonical_version_is_not_an_integer() {
             "{version:?}"
         );
     }
-}
-
-#[test]
-fn test_parse_hello_invalid_version() {
-    let value = make_cmd(&[b"HELLO", b"abc"]);
-    let result = Command::parse(&value);
-    assert!(result.is_err());
 }

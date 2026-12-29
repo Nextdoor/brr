@@ -173,7 +173,7 @@ fn test_parse_unknown_command() {
     let buf = b"*1\r\n$7\r\nUNKNOWN\r\n";
     let (err, consumed) = parse_err(buf);
     assert_eq!(consumed, buf.len());
-    assert!(err.message.contains("unknown command"));
+    assert_eq!(err.reply_text(), "ERR unknown command 'UNKNOWN'");
 }
 
 #[test]
@@ -181,7 +181,10 @@ fn test_parse_get_wrong_arg_count() {
     let buf = b"*3\r\n$3\r\nGET\r\n$4\r\nkey1\r\n$4\r\nkey2\r\n";
     let (err, consumed) = parse_err(buf);
     assert_eq!(consumed, buf.len());
-    assert!(err.message.contains("wrong number"));
+    assert_eq!(
+        err.reply_text(),
+        "ERR wrong number of arguments for 'GET' command"
+    );
 }
 
 #[test]
@@ -190,6 +193,151 @@ fn test_parse_incomplete() {
     assert!(parse_command(b"*2\r\n$3\r\nGET\r").is_none());
     assert!(parse_command(b"*2\r\n").is_none());
     assert!(parse_command(b"").is_none());
+}
+
+/// The wire form of a command: an array of bulk strings.
+fn frame(args: &[&[u8]]) -> Vec<u8> {
+    let mut out = format!("*{}\r\n", args.len()).into_bytes();
+    for arg in args {
+        out.extend_from_slice(format!("${}\r\n", arg.len()).as_bytes());
+        out.extend_from_slice(arg);
+        out.extend_from_slice(b"\r\n");
+    }
+    out
+}
+
+const PING: &[u8] = b"*1\r\n$4\r\nPING\r\n";
+
+#[test]
+fn test_every_strict_prefix_is_incomplete() {
+    // TCP can split a frame anywhere, including inside the final CRLF.
+    let long_key = [b'k'; 300];
+    for args in [
+        &[&b"GET"[..], b"foo"][..],
+        &[b"PING"],
+        &[b"ECHO", b""],
+        &[b"MGET", b"a", b"bb", b"ccc"],
+        &[b"MGET", b"", b"", b"", b""],
+        &[b"GET", &long_key],
+        &[b"SCAN", b"0", b"MATCH", b"a\r\nb", b"COUNT", b"10"],
+    ] {
+        let buf = frame(args);
+        for cut in 0..buf.len() {
+            assert!(
+                parse_command(&buf[..cut]).is_none(),
+                "first {cut} bytes of {}",
+                buf.escape_ascii()
+            );
+        }
+        let (cmd, consumed) = parse_ok(&buf);
+        assert_eq!(cmd, Command::from_args(args).unwrap());
+        assert_eq!(consumed, buf.len());
+    }
+}
+
+#[test]
+fn test_malformed_frames_are_not_commands() {
+    // Every row differs from Valkey, which never waits for more data here; the
+    // comments say what it does. The PING behind each frame tells a parser that
+    // skips the bad frame from one that stalls on it.
+    for bad in [
+        // `-ERR Protocol error: expected '$', got ':'`, closes.
+        &b"*1\r\n:1\r\n"[..],
+        // `-ERR Protocol error: expected '$', got '='`, closes.
+        b"*1\r\n=4\r\nPING\r\n",
+        // `-ERR Protocol error: invalid multibulk length`, closes.
+        b"*abc\r\n",
+        b"*1x\n$4\r\nPING\r\n",
+        b"*a1\r\n$4\r\nPING\r\n",
+        b"*1a\r\n$4\r\nPING\r\n",
+        b"* 1\r\n$4\r\nPING\r\n",
+        b"*+1\r\n$4\r\nPING\r\n",
+        // No reply; skips the frame and answers the PING.
+        b"*-1\r\n",
+        // `-ERR Protocol error: invalid bulk length`, closes.
+        b"*1\r\n$-1\r\n",
+        b"*1\r\n$4x\r\nPING\r\n",
+        b"*1\r\n$ 4\r\nPING\r\n",
+        // `+PONG`: it does not check the two bytes after the data.
+        b"*1\r\n$4\r\nPINGxx",
+        b"*1\r\n$4\r\nPING\rx",
+        b"*1\r\n$4\r\nPINGx\n",
+        // `+PONG`: it does not check the byte after the header's `\r`.
+        b"*1\rx$4\r\nPING\r\n",
+        // Read as an inline command: an unknown-command error for `+OK`.
+        b"+OK\r\n",
+        // Read as an inline command: `+PONG`.
+        b"PING\r\n",
+        // A valid frame but for its first byte, so only the `*` check rejects
+        // it. Read as two inline commands: unknown-command errors for `$1`
+        // and `$4`, then `+PONG`.
+        b"$1\r\n$4\r\nPING\r\n",
+    ] {
+        let buf = [bad, PING].concat();
+        assert!(parse_command(&buf).is_none(), "{}", bad.escape_ascii());
+    }
+}
+
+#[test]
+fn test_empty_and_zero_padded_lengths_are_accepted() {
+    // Differs from Valkey, which replies `-ERR Protocol error: invalid
+    // multibulk length` to these counts and `invalid bulk length` to these bulk
+    // lengths, and closes. An empty length reads as 0.
+    for (bad, want) in [
+        (&b"*\r\n"[..], Err("ERR expected non-empty array")),
+        (
+            b"*01\r\n$4\r\nPING\r\n",
+            Ok(Command::Ping { message: None }),
+        ),
+        (
+            b"*1\r\n$04\r\nPING\r\n",
+            Ok(Command::Ping { message: None }),
+        ),
+        (b"*1\r\n$\r\n\r\n", Err("ERR unknown command ''")),
+    ] {
+        let buf = [bad, PING].concat();
+        let (result, consumed) = parse_command(&buf).expect("a complete frame");
+        let result = result.map_err(|e| e.reply_text());
+        let want = want.map_err(str::to_string);
+        assert_eq!(result, want, "{}", bad.escape_ascii());
+        assert_eq!(consumed, bad.len(), "{}", bad.escape_ascii());
+    }
+}
+
+#[test]
+fn test_length_limits() {
+    // Differs from Valkey, which replies `-ERR Protocol error: invalid
+    // multibulk length` to the counts and `invalid bulk length` to the bulk
+    // lengths, and closes.
+    for header in [
+        "*18446744073709551615\r\n",       // usize::MAX
+        "*18446744073709551617\r\n",       // usize::MAX + 2, which wraps to 1
+        "*1000000000000\r\n",              // fits a usize, but not the buffer
+        "*1\r\n$18446744073709551615\r\n", // usize::MAX
+        // Wraps to an end two bytes before the data starts, on the header's own
+        // CRLF, so the trailing-CRLF check would pass and the slice would panic.
+        "*1\r\n$18446744073709551614\r\n",
+        // The data would start at byte 23, so it ends at usize::MAX and only
+        // adding the trailing CRLF overflows.
+        "*1\r\n$18446744073709551592\r\n",
+    ] {
+        let tail = if header.contains('$') {
+            "PING\r\n"
+        } else {
+            "$4\r\nPING\r\n"
+        };
+        let buf = format!("{header}{tail}");
+        assert!(parse_command(buf.as_bytes()).is_none(), "{buf:?}");
+    }
+}
+
+#[test]
+fn test_empty_array_is_an_error_that_consumes_its_header() {
+    // Differs from Valkey, which sends no reply to `*0` and answers the PING.
+    let buf = [b"*0\r\n", PING].concat();
+    let (err, consumed) = parse_err(&buf);
+    assert_eq!(err.reply_text(), "ERR expected non-empty array");
+    assert_eq!(consumed, 4);
 }
 
 #[test]
@@ -214,12 +362,6 @@ fn test_parse_mget_of_empty_keys() {
             keys: vec![&b""[..]; 4]
         }
     );
-    for cut in 0..buf.len() {
-        assert!(
-            parse_command(&buf[..cut]).is_none(),
-            "prefix of {cut} bytes"
-        );
-    }
 }
 
 #[test]
