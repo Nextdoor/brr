@@ -173,7 +173,7 @@ Compounding factors:
   by neutralizing the embedded `\r\n` *sequence* in these two line-delimited types
   on serialize (`neutralize_crlf` in `resp.rs`). Only the two-byte sequence is
   touched — a lone `\r` or `\n` is not a frame delimiter and is left intact, so
-  serialization stays a faithful inverse of the (lenient) parser and the
+  serialization stays a faithful inverse of the parser, which keeps them, and the
   `resp_roundtrip` / `resp3_roundtrip` equality oracles keep holding.
   Length-prefixed bulk strings are unaffected.
 - ✅ **Dictionary decompression** — *closed by the `decompress_dict` target.* The
