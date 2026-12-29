@@ -17,7 +17,7 @@
 use std::alloc::{GlobalAlloc, Layout, System};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-use brr_protocol::Parser;
+use brr_protocol::{parse_command, Parser};
 
 /// Global allocator that tallies total bytes handed out. The counter is
 /// monotonic (only `alloc`/`realloc` bump it), so it never underflows; for the
@@ -64,7 +64,7 @@ fn array_bomb(levels: usize, filler: usize) -> Vec<u8> {
     buf
 }
 
-fn bytes_allocated_parsing(input: &[u8]) -> usize {
+fn bytes_allocated_parsing(input: &[u8], parse: fn(&[u8])) -> usize {
     // Run on a thread with a large stack so the parser recursion cannot
     // overflow the default 2 MiB test stack and mask the allocation.
     let input = input.to_vec();
@@ -72,7 +72,7 @@ fn bytes_allocated_parsing(input: &[u8]) -> usize {
         .stack_size(64 * 1024 * 1024)
         .spawn(move || {
             ALLOCATED.store(0, Ordering::Relaxed);
-            let _ = Parser::parse(&input);
+            parse(&input);
             ALLOCATED.load(Ordering::Relaxed)
         })
         .unwrap()
@@ -81,9 +81,11 @@ fn bytes_allocated_parsing(input: &[u8]) -> usize {
 }
 
 #[test]
-fn parser_allocation_is_proportional_to_input() {
+fn parser_allocation_is_bounded_by_input() {
     let input = array_bomb(256, 3072);
-    let allocated = bytes_allocated_parsing(&input);
+    let allocated = bytes_allocated_parsing(&input, |buf| {
+        assert!(Parser::parse(buf).is_err());
+    });
     eprintln!(
         "input = {} bytes, allocated = {} bytes ({}x)",
         input.len(),
@@ -99,4 +101,20 @@ fn parser_allocation_is_proportional_to_input() {
         "parser allocated {allocated} bytes for a {}-byte input (ceiling {ceiling})",
         input.len(),
     );
+
+    // `parse_command` reserves a slot per declared argument, so it must refuse
+    // a count the buffer cannot hold (6 bytes per argument) before reserving
+    // anything. Measured in this test, not its own: both share one counter.
+    // The filler is complete empty arguments, one fewer than the smallest
+    // count, so a parser that reserved only after reading some of them would
+    // allocate too.
+    let filler = 6000;
+    for count in [filler / 6 + 1, filler, 1_000_000] {
+        let mut input = format!("*{count}\r\n").into_bytes();
+        input.extend(b"$0\r\n\r\n".repeat(filler / 6));
+        let allocated = bytes_allocated_parsing(&input, |buf| {
+            assert!(parse_command(buf).is_none());
+        });
+        assert_eq!(allocated, 0, "parse_command reserved for {count} arguments");
+    }
 }

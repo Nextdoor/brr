@@ -33,10 +33,12 @@ pub fn parse_command(buf: &[u8]) -> Option<(Result<Command<'_>, CommandError>, u
         return Some((Err(CommandError::new("expected non-empty array")), pos));
     }
 
-    // Each bulk string element needs at least 7 bytes (`$1\r\nX\r\n`).
-    // Reject early to avoid allocating based on an untrusted header.
+    // The smallest bulk string element, an empty one, is 6 bytes
+    // (`$0\r\n\r\n`), so a buffer holding fewer than 6 bytes per element is
+    // incomplete. Returning here also keeps the reservation below bounded by
+    // the bytes received, not by an untrusted header.
     let remaining = buf.len().saturating_sub(pos);
-    if count > remaining / 7 {
+    if count > remaining / 6 {
         return None; // incomplete
     }
 

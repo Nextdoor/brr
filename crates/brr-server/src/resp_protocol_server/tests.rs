@@ -3859,6 +3859,41 @@ fn test_uring_zero_array_command_returns_error_and_continues() {
 }
 
 #[test]
+fn test_uring_empty_arguments_are_answered_without_more_input() {
+    // Complete frames made mostly of empty arguments, each sent with nothing
+    // behind it. The reply must not wait for the next command's bytes.
+    brr_testutil::uring::start(async {
+        for (frame, want) in [
+            (
+                &b"*1\r\n$0\r\n\r\n"[..],
+                &b"-ERR unknown command ''\r\n"[..],
+            ),
+            (
+                b"*5\r\n$4\r\nMGET\r\n$0\r\n\r\n$0\r\n\r\n$0\r\n\r\n$0\r\n\r\n",
+                b"-ERR invalid key format: missing keyspace prefix\r\n",
+            ),
+        ] {
+            let (state, _tmp) = make_state_with_data().await;
+            let (mut client, server) = spawn_uring_handler(Arc::new(state)).await;
+
+            let BufResult(result, _) = client.write_all(frame.to_vec()).await;
+            result.unwrap();
+
+            let data = uring_read_until(&mut client, want.len(), Duration::from_secs(2)).await;
+            assert_eq!(
+                data,
+                want,
+                "reply to {:?}",
+                frame.escape_ascii().to_string()
+            );
+
+            client.shutdown().await.unwrap();
+            server.await.unwrap();
+        }
+    });
+}
+
+#[test]
 fn test_uring_immediate_eof_no_data() {
     // Client connects and half-closes immediately. The handler's
     // first `read()` returns 0 and the task must exit cleanly
