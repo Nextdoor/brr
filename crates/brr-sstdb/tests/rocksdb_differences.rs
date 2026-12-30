@@ -219,7 +219,11 @@ fn merge_operand_is_combined_by_rocksdb_and_fails_reads_in_brr() {
     brr_testutil::uring::start(async {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("merge.sst");
-        let writer_opts = Options::default();
+        // One entry per block, so the operand is alone in the middle block.
+        let mut block_opts = BlockBasedOptions::default();
+        block_opts.set_block_size(1);
+        let mut writer_opts = Options::default();
+        writer_opts.set_block_based_table_factory(&block_opts);
         let mut writer = rocksdb::SstFileWriter::create(&writer_opts);
         writer.open(&path).unwrap();
         writer.put(b"a", b"1").unwrap();
@@ -248,6 +252,17 @@ fn merge_operand_is_combined_by_rocksdb_and_fails_reads_in_brr() {
         .await;
         assert_eq!(handle.get(b"a").await.unwrap().as_deref(), Some(&b"1"[..]));
         assert_eq!(handle.get(b"c").await.unwrap().as_deref(), Some(&b"3"[..]));
+        assert_eq!(handle.store().num_blocks(), 3, "one block per entry");
+        // A batch fails as a whole, whether the operand's block comes before
+        // or after the blocks that can be read.
+        let batches: [&[&[u8]]; 3] = [&[b"a", b"b"], &[b"b", b"c"], &[b"a", b"b", b"c"]];
+        for batch in batches {
+            let err = handle.multi_get(batch).await.err();
+            assert!(
+                matches!(err, Some(Error::UnsupportedEntryType(0x02))),
+                "{batch:?}: {err:?}"
+            );
+        }
     });
 }
 

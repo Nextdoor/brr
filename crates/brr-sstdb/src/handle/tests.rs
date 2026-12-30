@@ -944,11 +944,17 @@ async fn test_unusable_data_block_fails_every_operation() {
             let get = inner.get(b"b").await.err();
             let exists = inner.exists(b"b").await.err();
             let multi_get = inner.multi_get(&[b"b"]).await.err();
-            let expected_reads = if resident { 0 } else { 3 };
-            assert_eq!(inner.readers[0].reads.get(), expected_reads, "{name}");
+            let reads = || inner.readers[0].reads.replace(0);
+            assert_eq!(reads(), if resident { 0 } else { 3 }, "{name}");
+            // A scan reads its blocks without asking whether they are
+            // resident: one read for each block up to the unusable one, and
+            // none to try that block again.
             let scan = inner.scan(b"b", b"c", 10).await.err();
+            assert_eq!(reads(), 1, "{name}: scan");
             let from_start = inner.scan_positioned(EngineScanCursor::START, 10).await;
+            assert_eq!(reads(), 2, "{name}: scan_positioned from the start");
             let from_damage = inner.scan_positioned(encode_position(1, 0, 3), 10).await;
+            assert_eq!(reads(), 1, "{name}: scan_positioned from the damaged block");
             for (op, err) in [
                 ("get", get),
                 ("exists", exists),
