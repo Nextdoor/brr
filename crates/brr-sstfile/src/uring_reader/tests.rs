@@ -1,10 +1,9 @@
-use super::residency::{
-    cachestat_available, cachestat_resident, mincore_resident, pages_resident, CACHESTAT_MAX_PAGES,
-};
+use super::residency::{cachestat_resident, mincore_resident, pages_resident, CACHESTAT_MAX_PAGES};
 // `use super::*` re-exports the compio buffer traits (IoBuf, IoBufMut, SetLen)
 // that uring_reader.rs imports, so the buffer-trait tests below can call
 // `buf_len`, `buf_capacity`, `as_uninit`, and `set_len` directly.
 use super::*;
+use crate::pagecache::tests::{file_with_one_cached_page, kernel_has_cachestat};
 
 #[test]
 #[cfg_attr(miri, ignore = "needs real I/O / syscalls")]
@@ -191,34 +190,97 @@ fn test_mincore_resident_heap_buf_path() {
     assert!(mincore_resident(&mmap, 0, ps * num_pages));
 }
 
+/// A range is resident only when every page it touches is in the page cache.
 #[test]
 #[cfg_attr(miri, ignore = "needs real I/O / syscalls")]
-fn test_cachestat_resident_on_populated_file() {
-    // Skip on kernels without cachestat(2) (< 6.5); the mincore tests cover
-    // those.
-    if !cachestat_available() {
+fn test_partly_cached_ranges_are_not_resident() {
+    // More pages than `mincore_resident` keeps on the stack, and more than
+    // `pages_resident` gives to cachestat.
+    let pages = CACHESTAT_MAX_PAGES as usize + 1;
+    let file = file_with_one_cached_page(pages, 1);
+    let fd = file.as_raw_fd();
+    // SAFETY: nothing writes to the file while it is mapped.
+    #[allow(unsafe_code)]
+    let mmap = unsafe { memmap2::MmapOptions::new().map(&file).unwrap() };
+    let use_cachestat = kernel_has_cachestat();
+
+    let ps = page_size();
+    for (offset, len, resident) in [
+        (ps, ps, true),
+        (ps + 100, 200, true),
+        (2 * ps - 1, 1, true),
+        (0, ps, false),
+        (2 * ps, ps, false),
+        (0, 2 * ps, false),
+        (ps, 2 * ps, false),
+        (ps - 1, 2, false),
+        (2 * ps - 1, 2, false),
+        (0, pages * ps, false),
+        // An empty range touches no page.
+        (0, 0, true),
+    ] {
+        let case = format!("{len} bytes at {offset}");
+        assert_eq!(mincore_resident(&mmap, offset, len), resident, "{case}");
+        assert_eq!(pages_resident(fd, &mmap, offset, len), resident, "{case}");
+        if use_cachestat {
+            assert_eq!(cachestat_resident(fd, offset, len), resident, "{case}");
+        }
+    }
+}
+
+/// Env var that tells the re-executed test binary to run the child half of
+/// [`test_pages_resident_picks_the_backend_by_page_count`].
+const BACKEND_CHILD_ENV: &str = "BRR_SSTFILE_BACKEND_CHILD";
+
+/// Small ranges go to cachestat, which reads the descriptor, and larger ones to
+/// mincore, which reads the mapping. Here those belong to different files, and
+/// only the mapped one is cached, so the answer shows which call was made.
+#[test]
+#[cfg_attr(miri, ignore = "needs real I/O / syscalls")]
+fn test_pages_resident_picks_the_backend_by_page_count() {
+    // The first availability probe in a process decides for all of it. This
+    // test needs the answer for `/dev/shm`, and the others need the one for the
+    // temp directory, so it runs in a process of its own.
+    if std::env::var_os(BACKEND_CHILD_ENV).is_some() {
+        backend_child();
         return;
     }
+    run_in_child(
+        "uring_reader::tests::test_pages_resident_picks_the_backend_by_page_count",
+        BACKEND_CHILD_ENV,
+    );
+}
 
-    let dir = tempfile::tempdir().unwrap();
-    let path = dir.path().join("cachestat.dat");
-    let data = vec![0xABu8; 8192]; // 2 pages
-    std::fs::write(&path, &data).unwrap();
+fn backend_child() {
+    use std::os::unix::fs::FileExt;
 
-    let file = std::fs::File::open(&path).unwrap();
-    let fd = file.as_raw_fd();
+    let has_cachestat = crate::pagecache::probe_cachestat_in(Path::new("/dev/shm"));
+    if !has_cachestat {
+        eprintln!("PARTLY SKIPPED: cachestat(2) is off, so every range goes to mincore");
+    }
 
-    // Populate the page cache for this file's offsets.
-    let _warm = std::fs::read(&path).unwrap();
+    let ps = page_size();
+    let most = CACHESTAT_MAX_PAGES as usize;
+    let uncached = file_with_one_cached_page(most + 2, most + 1);
+    let cached = file_with_one_cached_page(most + 2, 0);
+    cached.write_all_at(&vec![1; (most + 2) * ps], 0).unwrap();
+    // SAFETY: nothing writes to the file while it is mapped.
+    #[allow(unsafe_code)]
+    let mmap = unsafe { memmap2::MmapOptions::new().map(&cached).unwrap() };
 
-    // Full range, sub-ranges, and a non-page-aligned offset should all report
-    // resident.
-    assert!(cachestat_resident(fd, 0, 8192));
-    assert!(cachestat_resident(fd, 0, 4096));
-    assert!(cachestat_resident(fd, 4096, 4096));
-    assert!(cachestat_resident(fd, 100, 4096));
-    // Zero-length is trivially resident.
-    assert!(cachestat_resident(fd, 0, 0));
+    for (offset, len, uses_mincore) in [
+        (0, 1, !has_cachestat),
+        (0, most * ps, !has_cachestat),
+        (0, most * ps + 1, true),
+        // The same length touches one more page when it starts inside one.
+        (1, most * ps, true),
+    ] {
+        assert_eq!(
+            pages_resident(uncached.as_raw_fd(), &mmap, offset, len),
+            uses_mincore,
+            "{len} bytes at {offset}"
+        );
+    }
 }
 
 #[test]
@@ -387,6 +449,91 @@ fn test_read_dispatch_reports_cache_outcome() {
     });
 }
 
+/// File contents in which every aligned 4-byte word is different, so a read from
+/// the wrong place cannot match.
+fn numbered_bytes(len: usize) -> Vec<u8> {
+    (0u32..).flat_map(u32::to_le_bytes).take(len).collect()
+}
+
+/// Once a read has cached the pages, `resident_slice` lends them out.
+#[test]
+#[cfg_attr(miri, ignore = "needs real I/O / syscalls")]
+fn test_resident_slice_borrows_cached_bytes() {
+    brr_testutil::uring::start_compio(async {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("resident.dat");
+        let contents = numbered_bytes(3 * page_size());
+        std::fs::write(&path, &contents).unwrap();
+
+        let reader = UringBlockReader::open(&path, false, true).await.unwrap();
+        let primed = reader.read_exact_at(0, contents.len()).await.unwrap();
+        assert_eq!(primed, contents);
+        for (offset, len) in [(0, contents.len()), (page_size() - 3, 10), (5, 1)] {
+            assert_eq!(
+                reader.resident_slice(offset as u64, len),
+                Some(&contents[offset..offset + len]),
+                "{len} bytes at {offset}"
+            );
+        }
+        let end = contents.len() as u64;
+        assert_eq!(reader.resident_slice(end - 1, 2), None);
+        assert_eq!(reader.resident_slice(u64::MAX, 2), None);
+
+        // Direct reads bypass the page cache even when the pages are in it.
+        let direct = UringBlockReader::open(&path, true, true).await.unwrap();
+        assert_eq!(direct.resident_slice(0, 10), None);
+    });
+}
+
+/// Direct reads return the requested bytes although the device is read in
+/// aligned units. There is no buffered fallback, so this fails where the temp
+/// directory does not support `O_DIRECT`.
+#[test]
+#[cfg_attr(miri, ignore = "needs real I/O / syscalls")]
+fn test_direct_read_returns_unaligned_ranges() {
+    brr_testutil::uring::start_compio(async {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("direct.dat");
+        // The last page is partial, as in almost every SST.
+        let size = 3 * 4096 + 777;
+        let contents = numbered_bytes(size);
+        std::fs::write(&path, &contents).unwrap();
+
+        let reader = UringBlockReader::open(&path, true, true).await.unwrap();
+        assert!(reader.direct_io);
+        for (offset, len) in [
+            (0, 4096),
+            (0, 10),
+            (4096, 4096),
+            (1, 4095),
+            (511, 2),
+            (513, 5000),
+            (4090, 12),
+            (4095, 4098),
+            (size - 1, 1),
+            (size - 777, 777),
+            (size - 1000, 1000),
+            (0, size),
+        ] {
+            let data = reader.read_exact_at(offset as u64, len).await.unwrap();
+            assert_eq!(
+                data,
+                contents[offset..offset + len],
+                "{len} bytes at {offset}"
+            );
+        }
+
+        for (offset, len) in [(size - 10, 11), (0, size + 1), (size, 1), (size + 8192, 1)] {
+            let err = reader.read_exact_at(offset as u64, len).await.unwrap_err();
+            assert_eq!(
+                err.kind(),
+                io::ErrorKind::UnexpectedEof,
+                "{len} bytes at {offset}: {err}"
+            );
+        }
+    });
+}
+
 #[test]
 #[cfg_attr(miri, ignore = "needs real I/O / syscalls")]
 fn test_buffered_read_without_mmap_reports_unexpected_eof() {
@@ -460,24 +607,26 @@ fn test_uring_open_mmap_survives_descriptor_exhaustion() {
         fd_exhaustion_child();
         return;
     }
+    run_in_child(
+        "uring_reader::tests::test_uring_open_mmap_survives_descriptor_exhaustion",
+        FD_EXHAUSTION_CHILD_ENV,
+    );
+}
+
+/// Run one test of this binary in a new process with `env` set, and pass on
+/// what it prints to stderr.
+fn run_in_child(test: &str, env: &str) {
     let output = std::process::Command::new(std::env::current_exe().unwrap())
-        .args([
-            "--exact",
-            "uring_reader::tests::test_uring_open_mmap_survives_descriptor_exhaustion",
-            "--test-threads=1",
-            "--nocapture",
-        ])
-        .env(FD_EXHAUSTION_CHILD_ENV, "1")
+        .args(["--exact", test, "--test-threads=1", "--nocapture"])
+        .env(env, "1")
         .output()
         .unwrap();
     let stdout = String::from_utf8_lossy(&output.stdout);
-    assert!(
-        output.status.success(),
-        "child failed:\n{stdout}\n{}",
-        String::from_utf8_lossy(&output.stderr)
-    );
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(output.status.success(), "child failed:\n{stdout}\n{stderr}");
     // Guard against the filter matching nothing and the child passing vacuously.
     assert!(stdout.contains("1 passed"), "child ran no test:\n{stdout}");
+    eprint!("{stderr}");
 }
 
 fn fd_exhaustion_child() {

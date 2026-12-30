@@ -337,17 +337,13 @@ fn uring_read_with_mmap_enabled() {
     });
 }
 
-/// Warm (page-cache-resident) read path: `get`'s borrowed-mmap fast
-/// path is only taken when the residency probe reports the block's pages
-/// resident, and a single read of a key may still miss (cold page cache). This
-/// primes each key
-/// with a first GET, then re-reads it: the second GET deterministically finds
-/// the block resident and takes the zero-copy borrowed decode. Asserting the
-/// value on the re-read guards that path end-to-end — a bug in the borrowed
-/// `BlockMeta::parse`, the trailer-offset arithmetic, or the in-place
-/// `get_in_block` would surface here as a wrong or missing value.
+/// A second GET of each key, by then in the page cache, returns the same value.
+///
+/// This checks values only. That a cached block is borrowed instead of read is
+/// checked by `resident_slice` tests in brr-sstfile and by the counting-reader
+/// tests in `handle/tests.rs`.
 #[test]
-fn uring_warm_reread_takes_borrowed_resident_path() {
+fn uring_warm_reread_returns_same_values() {
     use brr_sstdb::StoreHandle;
     use std::sync::Arc;
 
@@ -374,14 +370,74 @@ fn uring_warm_reread_takes_borrowed_resident_path() {
             // Prime: the first GET populates the page cache for this block.
             let primed = handle.get(key.as_bytes()).await.unwrap();
             assert_eq!(primed.as_deref(), Some(expected.as_bytes()));
-            // Re-read: the block is now resident, so this GET takes the borrowed
-            // resident path. The value must still be correct.
             let warm = handle.get(key.as_bytes()).await.unwrap();
             assert_eq!(
                 warm.as_deref(),
                 Some(expected.as_bytes()),
                 "warm re-read mismatch for key {key}"
             );
+        }
+    });
+}
+
+/// Status flags of every descriptor this process has open on `path`.
+fn open_flags(path: &std::path::Path) -> Vec<i32> {
+    let target = std::fs::canonicalize(path).unwrap();
+    std::fs::read_dir("/proc/self/fd")
+        .unwrap()
+        .filter_map(|entry| {
+            // Other tests' descriptors can close during the walk.
+            let fd = entry.unwrap().path();
+            (std::fs::read_link(&fd).ok()? == target).then_some(fd)
+        })
+        .map(|fd| {
+            let name = fd.file_name().unwrap().to_str().unwrap();
+            let info = std::fs::read_to_string(format!("/proc/self/fdinfo/{name}")).unwrap();
+            let flags = info
+                .lines()
+                .find_map(|line| line.strip_prefix("flags:"))
+                .unwrap();
+            i32::from_str_radix(flags.trim(), 8).unwrap()
+        })
+        .collect()
+}
+
+/// A store's readers use `O_DIRECT` exactly when the store asks for it, and
+/// return the same values either way. There is no fallback to buffered reads,
+/// so this fails where the temp directory does not support `O_DIRECT`.
+#[test]
+fn store_passes_direct_io_to_its_readers() {
+    use brr_sstdb::StoreHandle;
+    use std::sync::Arc;
+
+    brr_testutil::uring::start(async {
+        for direct_io in [false, true] {
+            let dir = tempfile::tempdir().unwrap();
+            let sst_path = generate_sst(dir.path(), "direct.sst", "d", 200);
+            let store = ReadOnlySstStore::open(
+                std::slice::from_ref(&sst_path),
+                direct_io,
+                true,
+                false,
+                true,
+                EntrySizeLimits::default(),
+            )
+            .await
+            .unwrap();
+            let handle = StoreHandle::open(Arc::new(store)).await.unwrap();
+
+            let direct: Vec<bool> = open_flags(&sst_path)
+                .into_iter()
+                .map(|flags| flags & libc::O_DIRECT != 0)
+                .collect();
+            assert_eq!(direct, [direct_io]);
+
+            for i in 0..200 {
+                let value = handle.get(format!("d{i:03}").as_bytes()).await.unwrap();
+                let expected = format!("val-d{i:03}");
+                assert_eq!(value.as_deref(), Some(expected.as_bytes()));
+            }
+            assert_eq!(handle.get(b"d0005").await.unwrap(), None);
         }
     });
 }
