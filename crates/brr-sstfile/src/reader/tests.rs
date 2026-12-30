@@ -905,6 +905,23 @@ fn test_validate_filter_properties_allows_disabled_whole_key_filtering_without_p
     assert!(!props.index_values_include_first_key);
 }
 
+/// RocksDB names a missing prefix extractor "nullptr". A no-op extractor adds
+/// whole keys, so its filter is usable too.
+#[test]
+fn test_validate_filter_properties_rejects_only_real_prefix_extractors() {
+    for (extractor, supported) in [
+        (None, true),
+        (Some("nullptr"), true),
+        (Some("rocksdb.Noop"), true),
+        (Some("rocksdb.FixedPrefix.1"), false),
+        (Some("custom"), false),
+    ] {
+        let result = validate_filter_properties(extractor, false);
+        assert_eq!(result.is_ok(), supported, "{extractor:?}: {result:?}");
+        validate_filter_properties(extractor, true).unwrap();
+    }
+}
+
 #[test]
 fn test_parse_properties_block_ignores_filter_policy_name() {
     let props_block = build_properties_block(&[(b"rocksdb.filter.policy", b"customfiltx")]);

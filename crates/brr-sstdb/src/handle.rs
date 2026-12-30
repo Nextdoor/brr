@@ -467,9 +467,9 @@ impl<R: BlockReader> StoreHandleInner<R> {
             .filter(|_| self.store.use_bloom_filters);
 
         // Bloom-first ordering: probe before the resident mmap check. A
-        // negative is treated as definitive (no false negatives over a complete
-        // snapshot), so it skips the residency-probe syscall outright, at
-        // the cost of one probe on every hit.
+        // negative is treated as definitive (sstdb.md's "Bloom-First Ordering"
+        // gives the one exception), so it skips the residency-probe syscall
+        // outright, at the cost of one probe on every hit.
         if self.store.bloom_filters_first {
             if let Some(bloom) = bloom {
                 if !bloom.may_contain(key) {

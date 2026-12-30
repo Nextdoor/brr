@@ -1,4 +1,4 @@
-//! Committed fixture tests: verify brr-sstfile against pre-generated golden
+//! Committed fixture tests: verify brr-sstdb against pre-generated golden
 //! SST files with known expected outputs.
 //!
 //! Each fixture is an SST file + a JSON manifest listing expected key→value pairs.
@@ -131,7 +131,9 @@ fn all_fixture_configs() -> Vec<FixtureConfig> {
             compression: rocksdb::DBCompressionType::Zstd,
             checksum: Checksum::CRC32c,
             dict_bytes: 16384,
-            dict_train_bytes: 65536,
+            // These entries are too few to train a dictionary, and RocksDB then
+            // writes none. Without training it uses the entries themselves.
+            dict_train_bytes: 0,
             deletes: vec![],
             index_type: rocksdb::BlockBasedIndexType::TwoLevelIndexSearch,
         },
@@ -193,6 +195,14 @@ fn all_fixture_configs() -> Vec<FixtureConfig> {
     ]
 }
 
+/// Without its dictionary, a dictionary fixture tests nothing extra.
+fn assert_dictionary_matches_config(config: &FixtureConfig, sst_path: &Path) {
+    let name = b"rocksdb.compression_dict";
+    let sst = std::fs::read(sst_path).unwrap();
+    let has_dictionary = sst.windows(name.len()).any(|window| window == name);
+    assert_eq!(has_dictionary, config.dict_bytes > 0, "{}", config.name);
+}
+
 /// Generate a single fixture SST + JSON manifest.
 fn generate_fixture(config: &FixtureConfig) {
     let dir = fixtures_dir();
@@ -222,8 +232,7 @@ fn generate_fixture(config: &FixtureConfig) {
     opts.set_compression_type(config.compression);
     if config.dict_bytes > 0 {
         opts.set_compression_options(-14, 6, 0, config.dict_bytes);
-        // Despite the method name, this controls dictionary training for all
-        // algorithms — RocksDB always uses ZDICT_trainFromBuffer internally.
+        // Only Zstd trains a dictionary. LZ4 uses the entries themselves.
         opts.set_zstd_max_train_bytes(config.dict_train_bytes);
     }
 
@@ -243,6 +252,7 @@ fn generate_fixture(config: &FixtureConfig) {
         }
     }
     builder.finish().unwrap();
+    assert_dictionary_matches_config(config, &sst_path);
 
     // Also add some negative lookups to the manifest
     for neg_key in &[b"aaa".as_ref(), b"zzz".as_ref(), b"fk999999".as_ref()] {
@@ -258,7 +268,7 @@ fn generate_fixture(config: &FixtureConfig) {
 }
 
 /// Regenerate all fixture files. Run with:
-/// `cargo test -p brr-sstfile --test fixtures -- --ignored generate_fixtures`
+/// `cargo test -p brr-sstdb --test fixtures -- --ignored generate_fixtures`
 #[test]
 #[ignore]
 fn generate_fixtures() {
@@ -275,8 +285,12 @@ async fn verify_fixture(name: &str) {
 
     assert!(
         sst_path.exists(),
-        "fixture SST missing: {sst_path:?} (run `cargo test -p brr-sstfile --test fixtures -- --ignored generate_fixtures` to generate)"
+        "fixture SST missing: {sst_path:?} (run `cargo test -p brr-sstdb --test fixtures -- --ignored generate_fixtures` to generate)"
     );
+
+    let configs = all_fixture_configs();
+    let config = configs.iter().find(|config| config.name == name).unwrap();
+    assert_dictionary_matches_config(config, &sst_path);
 
     let manifest: FixtureManifest =
         serde_json::from_str(&std::fs::read_to_string(&json_path).unwrap()).unwrap();
@@ -336,7 +350,7 @@ fn fixture_v5_with_deletes_rejected() {
         let sst_path = fixtures_dir().join("v5_with_deletes.sst");
         assert!(
             sst_path.exists(),
-            "fixture SST missing: {sst_path:?} (run `cargo test -p brr-sstfile --test fixtures -- --ignored generate_fixtures` to generate)"
+            "fixture SST missing: {sst_path:?} (run `cargo test -p brr-sstdb --test fixtures -- --ignored generate_fixtures` to generate)"
         );
         let err = match ReadOnlySstStore::open_with_handle(&[sst_path], false, true).await {
             Err(err) => err,

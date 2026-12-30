@@ -9,8 +9,8 @@ use super::*;
 #[test]
 #[cfg_attr(miri, ignore = "needs real I/O / syscalls")]
 fn test_detect_alignment_on_real_file() {
-    // Use this source file as a real path on a real device.
-    let alignment = detect_alignment(Path::new(file!()));
+    let file = tempfile::NamedTempFile::new().unwrap();
+    let alignment = detect_alignment(file.path());
     // Must be a power of 2, at least 512.
     assert!(alignment >= MIN_DIRECT_IO_ALIGN);
     assert!(alignment.is_power_of_two());
