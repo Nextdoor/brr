@@ -195,6 +195,8 @@ token, not an exact item identifier.
   block.
 - As a result, resumed scans may return duplicates.
 - Resumed scans must not skip unread keys for a stable snapshot.
+- A cursor from another snapshot that passes the version check resumes at an
+  arbitrary place, so that scan can repeat or skip keys, or end early.
 - If stopping exactly at the requested `limit` would return the same coarse
   resume token, the engine continues scanning within the current bucket and may
   return more than `limit` keys so the next cursor advances.
