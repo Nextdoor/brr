@@ -3,7 +3,8 @@
 //! `compatibility.rs` and `proptest_differential.rs` check that both engines
 //! agree. Each test here gives both engines the same file and checks both
 //! sides, so it fails when brr starts to accept what it must reject, and also
-//! when RocksDB changes and the difference no longer exists.
+//! when RocksDB changes and the difference no longer exists. Two tests cover
+//! close relatives of a rejected file that both engines must read alike.
 //!
 //! Differences in how a single file is parsed, such as unsupported filters and
 //! index types, are checked in `brr-sstfile`'s `tests/rejection.rs`.
@@ -322,6 +323,42 @@ fn overlapping_files_are_layered_by_rocksdb_and_rejected_by_brr() {
                 (b"z", b"next")
             ])
         );
+    });
+}
+
+/// Versions of one key inside a block leave the index usable. Both engines read
+/// the newest version and return the key once.
+#[test]
+fn versions_inside_a_block_are_read_alike_by_both_engines() {
+    brr_testutil::uring::start(async {
+        let dir = tempfile::tempdir().unwrap();
+        let mut opts = Options::default();
+        opts.create_if_missing(true);
+        let db = DB::open(&opts, dir.path().join("db")).unwrap();
+        db.put(b"a", b"old").unwrap();
+        // The snapshot keeps the old version alive through the flush.
+        let snapshot = db.snapshot();
+        db.put(b"a", b"new").unwrap();
+        db.put(b"b", b"1").unwrap();
+        let path = flush_to_single_sst(&db);
+        assert_eq!(snapshot.get(b"a").unwrap().as_deref(), Some(&b"old"[..]));
+        assert_eq!(db.live_files().unwrap()[0].num_entries, 3);
+
+        let expected = entries(&[(b"a", b"new"), (b"b", b"1")]);
+        assert_eq!(rocksdb_entries(&db), expected);
+        let handle = open(&[path]).await.unwrap();
+        assert_eq!(brr_entries(&handle).await, expected);
+        let values = handle.multi_get(&[b"a", b"b"]).await.unwrap();
+        for ((key, value), from_multi_get) in expected.iter().zip(values) {
+            assert_eq!(from_multi_get.as_deref(), Some(value.as_slice()));
+            assert_eq!(handle.get(key).await.unwrap().as_deref(), Some(&value[..]));
+        }
+        let page = handle
+            .scan_positioned(EngineScanCursor::START, 10)
+            .await
+            .unwrap();
+        assert_eq!(page.keys, [b"a", b"b"]);
+        assert_eq!(page.next, None);
     });
 }
 

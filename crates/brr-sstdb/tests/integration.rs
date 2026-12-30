@@ -122,8 +122,8 @@ fn test_differential_rocksdb_vs_sstable() {
 }
 
 /// Flushing an overwritten key that no snapshot holds leaves only its newest
-/// version in the SST, so brr reads the file as RocksDB does. A file that keeps
-/// both versions is rejected; see `rocksdb_differences.rs`.
+/// version in the SST, so brr reads the file as RocksDB does. For files that
+/// keep several versions, see `rocksdb_differences.rs`.
 #[test]
 fn test_flushed_sst_with_overwritten_key_matches_rocksdb() {
     brr_testutil::uring::start(async {

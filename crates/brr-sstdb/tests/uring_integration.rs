@@ -493,15 +493,15 @@ fn handles_share_the_store_they_were_opened_from() {
     });
 }
 
-/// Only a store that maps its files has mappings to reclaim. Direct I/O turns
-/// mmap off.
+/// Handles map their files only when the store asks for mmap without direct I/O,
+/// and only then is there a reclaimer for the mappings.
 #[test]
-fn only_mapped_stores_have_a_reclaimer() {
+fn files_are_mapped_only_with_mmap_and_buffered_io() {
     use brr_sstdb::StoreHandle;
     use std::sync::Arc;
 
     brr_testutil::uring::start(async {
-        for (direct_io, enable_mmap, has_reclaimer) in [
+        for (direct_io, enable_mmap, mapped) in [
             (false, false, false),
             (false, true, true),
             (true, false, false),
@@ -510,7 +510,7 @@ fn only_mapped_stores_have_a_reclaimer() {
             let dir = tempfile::tempdir().unwrap();
             let path = generate_sst(dir.path(), "mapped.sst", "k", 10);
             let store = ReadOnlySstStore::open(
-                &[path],
+                std::slice::from_ref(&path),
                 direct_io,
                 true,
                 enable_mmap,
@@ -521,7 +521,10 @@ fn only_mapped_stores_have_a_reclaimer() {
             .unwrap();
             let handle = StoreHandle::open(Arc::new(store)).await.unwrap();
             let case = format!("direct_io={direct_io} enable_mmap={enable_mmap}");
-            assert_eq!(handle.mmap_reclaimer().is_some(), has_reclaimer, "{case}");
+            assert_eq!(handle.mmap_reclaimer().is_some(), mapped, "{case}");
+            let path = std::fs::canonicalize(&path).unwrap();
+            let maps = std::fs::read_to_string("/proc/self/maps").unwrap();
+            assert_eq!(maps.contains(path.to_str().unwrap()), mapped, "{case}");
             assert_eq!(
                 handle.get(b"k005").await.unwrap(),
                 Some(Bytes::from_static(b"val-k005")),

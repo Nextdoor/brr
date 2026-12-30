@@ -1039,3 +1039,43 @@ async fn test_unexpected_tombstone_is_absent_and_logged() {
         assert_eq!(take_warned(), ["omega"]);
     }
 }
+
+/// Every handle identifies a file by the ID the store gave it at open, so that
+/// diagnostics from different threads name the same file.
+#[test]
+#[cfg_attr(miri, ignore = "needs real I/O / syscalls")]
+fn test_handles_reuse_the_file_ids_of_the_store() {
+    brr_testutil::uring::start(async {
+        let dir = tempfile::tempdir().unwrap();
+        let paths = ["a", "b"].map(|key| {
+            let path = dir.path().join(key);
+            brr_testutil::sst::create_sst_file(&path, vec![(key.into(), key.into())]).unwrap()
+        });
+        for enable_mmap in [false, true] {
+            let limits = brr_sstfile::EntrySizeLimits::default();
+            let store = ReadOnlySstStore::open(&paths, false, true, enable_mmap, true, limits)
+                .await
+                .unwrap();
+            let store = Arc::new(store);
+            let expected: Vec<u64> = store.metas.iter().map(|meta| meta.file_id).collect();
+            assert_ne!(expected[0], expected[1]);
+
+            let uring = StoreHandle::open(Arc::clone(&store)).await.unwrap();
+            let ids: Vec<u64> = uring
+                .inner
+                .readers
+                .iter()
+                .map(BlockReader::file_id)
+                .collect();
+            assert_eq!(ids, expected, "uring, enable_mmap={enable_mmap}");
+            let tokio = TokioStoreHandle::open(store).await.unwrap();
+            let ids: Vec<u64> = tokio
+                .inner
+                .readers
+                .iter()
+                .map(BlockReader::file_id)
+                .collect();
+            assert_eq!(ids, expected, "tokio");
+        }
+    });
+}
