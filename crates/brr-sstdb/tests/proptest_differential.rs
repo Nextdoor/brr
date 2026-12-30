@@ -434,20 +434,26 @@ async fn run_snapshot_differential(scenario: SnapshotScenario) {
         .collect();
     for limit in [1, 3, 10_000] {
         let mut cursor = EngineScanCursor::START;
-        let mut pages = oracle.chunks(limit).peekable();
-        while let Some(expected) = pages.next() {
+        let mut pages = oracle.chunks(limit);
+        // An empty snapshot still gets one call, which must end the scan.
+        loop {
             let page = handle.scan_positioned(cursor, limit).await.unwrap();
+            // `limit` is not a hard cap: a page grows past it when a block holds
+            // more entries than the cursor has positions for. No block here is
+            // that large, so each page is exactly the next `limit` keys.
+            let expected = pages.next().unwrap_or_default();
             assert_eq!(
                 expected, page.keys,
                 "scan_positioned mismatch with limit={limit} under {scenario:?}"
             );
             assert_eq!(
-                pages.peek().is_none(),
+                pages.len() == 0,
                 page.next.is_none(),
                 "scan_positioned must end with the last key, limit={limit} under {scenario:?}"
             );
+            let Some(next) = page.next else { break };
             // The server keeps a cursor as a number between calls.
-            cursor = EngineScanCursor::from_raw(page.next.unwrap_or_default().to_raw());
+            cursor = EngineScanCursor::from_raw(next.to_raw());
         }
     }
 }
@@ -513,6 +519,24 @@ fn exhaustive_tiny_snapshot_store_matches_rocksdb() {
 #[ignore = "expensive multi-file exhaustive differential sweep"]
 fn exhaustive_tiny_multifile_snapshot_store_matches_rocksdb() {
     run_exhaustive_tiny_snapshot_store(2);
+}
+
+/// A snapshot without files answers like an empty RocksDB: every lookup
+/// misses and the first positioned scan call ends the scan.
+#[test]
+fn empty_snapshot_store_matches_rocksdb() {
+    run_on_tokio(run_snapshot_differential(SnapshotScenario {
+        config: SnapshotConfig {
+            format_version: 7,
+            compression: DBCompressionType::None,
+            block_size: 512,
+            index_block_restart_interval: 4,
+            use_partitioned_index: false,
+            data_block_hash_index: false,
+        },
+        entries: Vec::new(),
+        file_count: 0,
+    }));
 }
 
 #[test]

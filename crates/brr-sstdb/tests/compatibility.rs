@@ -225,18 +225,27 @@ async fn run_differential_test(config: &SstConfig) {
 
     let limit = 7;
     let mut cursor = EngineScanCursor::START;
-    let mut pages = rocks_scan.chunks(limit).peekable();
-    while let Some(expected) = pages.next() {
+    let mut pages = rocks_scan.chunks(limit);
+    loop {
         let page = store.scan_positioned(cursor, limit).await.unwrap();
-        let expected: Vec<&[u8]> = expected.iter().map(|(key, _)| key.as_slice()).collect();
+        // `limit` is not a hard cap: a page grows past it when a block holds
+        // more entries than the cursor has positions for. No block here is
+        // that large, so each page is exactly the next `limit` keys.
+        let expected: Vec<&[u8]> = pages
+            .next()
+            .unwrap_or_default()
+            .iter()
+            .map(|(key, _)| key.as_slice())
+            .collect();
         assert_eq!(expected, page.keys, "[{}] page mismatch", config.name);
         assert_eq!(
-            pages.peek().is_none(),
+            pages.len() == 0,
             page.next.is_none(),
             "[{}] scan must end with the last key",
             config.name
         );
-        cursor = page.next.unwrap_or_default();
+        let Some(next) = page.next else { break };
+        cursor = next;
     }
 }
 

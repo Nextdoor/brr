@@ -766,7 +766,9 @@ async fn test_positioned_scan_with_zero_limit_keeps_the_cursor() {
     write_scan_sst(&path, 50, 64);
     let inner = open_counting_store(&path, true, false, false).await;
 
-    for cursor in [EngineScanCursor::START, encode_position(1, 1, 50)] {
+    let num_blocks = inner.store().num_blocks();
+    assert!(num_blocks > 1, "the cursor below needs a second block");
+    for cursor in [EngineScanCursor::START, encode_position(1, 1, num_blocks)] {
         let result = inner.scan_positioned(cursor, 0).await.unwrap();
         assert!(result.keys.is_empty());
         assert_eq!(result.next, Some(cursor));

@@ -45,8 +45,12 @@ struct MemoryReader(Bytes);
 
 impl BlockReader for MemoryReader {
     async fn read_exact_at(&self, offset: u64, len: usize) -> std::io::Result<Bytes> {
-        let start = offset as usize;
-        Ok(self.0.slice(start..start + len))
+        let start = usize::try_from(offset).ok();
+        let end = start.and_then(|start| start.checked_add(len));
+        match (start, end) {
+            (Some(start), Some(end)) if end <= self.0.len() => Ok(self.0.slice(start..end)),
+            _ => Err(std::io::ErrorKind::UnexpectedEof.into()),
+        }
     }
 
     fn file_size(&self) -> u64 {
