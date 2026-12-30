@@ -824,7 +824,8 @@ async fn test_operations_read_each_needed_block_once() {
 
     let all: Vec<&[u8]> = keys.iter().map(Vec::as_slice).collect();
     let values = inner.multi_get(&all).await.unwrap();
-    assert!(values.iter().all(Option::is_some));
+    let values: Vec<Option<&[u8]>> = values.iter().map(Option::as_deref).collect();
+    assert_eq!(values, vec![Some(&b"v"[..]); keys.len()]);
     assert_eq!(reads(), num_blocks as usize);
 
     assert_eq!(inner.scan(b"", b"z", usize::MAX).await.unwrap().len(), 50);

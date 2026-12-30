@@ -349,8 +349,9 @@ fn versions_inside_a_block_are_read_alike_by_both_engines() {
         let handle = open(&[path]).await.unwrap();
         assert_eq!(brr_entries(&handle).await, expected);
         let values = handle.multi_get(&[b"a", b"b"]).await.unwrap();
-        for ((key, value), from_multi_get) in expected.iter().zip(values) {
-            assert_eq!(from_multi_get.as_deref(), Some(value.as_slice()));
+        let values: Vec<Option<&[u8]>> = values.iter().map(Option::as_deref).collect();
+        assert_eq!(values, [Some(&b"new"[..]), Some(&b"1"[..])]);
+        for (key, value) in &expected {
             assert_eq!(handle.get(key).await.unwrap().as_deref(), Some(&value[..]));
         }
         let page = handle
