@@ -193,6 +193,36 @@ fn test_parse_incomplete() {
 }
 
 #[test]
+fn test_parse_lone_empty_command_name() {
+    // The smallest complete frame: one 6-byte element and nothing behind it.
+    let buf = b"*1\r\n$0\r\n\r\n";
+    let (err, consumed) = parse_err(buf);
+    assert_eq!(consumed, buf.len());
+    assert_eq!(err.reply_text(), "ERR unknown command ''");
+}
+
+#[test]
+fn test_parse_mget_of_empty_keys() {
+    // Four 6-byte keys outweigh the 10-byte name, so the frame averages under
+    // 7 bytes per element.
+    let buf = b"*5\r\n$4\r\nMGET\r\n$0\r\n\r\n$0\r\n\r\n$0\r\n\r\n$0\r\n\r\n";
+    let (cmd, consumed) = parse_ok(buf);
+    assert_eq!(consumed, buf.len());
+    assert_eq!(
+        cmd,
+        Command::MGet {
+            keys: vec![&b""[..]; 4]
+        }
+    );
+    for cut in 0..buf.len() {
+        assert!(
+            parse_command(&buf[..cut]).is_none(),
+            "prefix of {cut} bytes"
+        );
+    }
+}
+
+#[test]
 fn test_parse_with_trailing_data() {
     let buf = b"*2\r\n$3\r\nGET\r\n$3\r\nfoo\r\n*1\r\n$4\r\nPING\r\n";
     let (cmd, consumed) = parse_ok(buf);
