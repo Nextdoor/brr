@@ -4,6 +4,9 @@
 //! agree. Each test here gives both engines the same file and checks both
 //! sides, so it fails when brr starts to accept what it must reject, and also
 //! when RocksDB changes and the difference no longer exists.
+//!
+//! Differences in how a single file is parsed, such as unsupported filters and
+//! index types, are checked in `brr-sstfile`'s `tests/rejection.rs`.
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;

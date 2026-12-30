@@ -136,9 +136,10 @@ fn decode_position(cursor: EngineScanCursor, num_blocks: u32) -> DecodedPosition
     // NOTE: The bit split between `block_idx` and `position_token` depends on
     // the store's block count at encode time. If a stale cursor survives the
     // 5-bit version check and reaches a different snapshot shape, this decode
-    // can misparse the split. That is intentional and bounded: out-of-range
-    // `block_idx` falls through to exhaustion, and wrong `position_token`
-    // resumes only cause duplicates or early exhaustion, not skipped keys.
+    // can misparse the split. That is intentional and bounded: the scan resumes
+    // at some other place, or ends when `block_idx` is out of range. It can
+    // then repeat or skip keys. Only a cursor from the same snapshot shape is
+    // guaranteed not to skip.
     let blk_bits = block_idx_bits(num_blocks);
     let ent_bits = POSITION_BITS - blk_bits;
 
@@ -605,8 +606,8 @@ impl<R: BlockReader> StoreHandleInner<R> {
     /// The cursor's bit split also depends on the block count at encode time.
     /// If a stale cursor survives the 5-bit version check and reaches a
     /// different snapshot shape, decode can misparse `block_idx` versus
-    /// `position_token`. That is still bounded to duplicates or early
-    /// exhaustion; it must not panic or skip unread keys.
+    /// `position_token`. The scan then resumes at another place, so it can
+    /// repeat or skip keys or end early, but it must not panic.
     ///
     /// `None` cursor means the store is fully exhausted.
     async fn scan_positioned(

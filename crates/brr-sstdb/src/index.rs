@@ -517,10 +517,7 @@ impl SharedIndex {
 
         let last = end_idx.min(self.flat_entries.len() - 1);
 
-        if start_idx > last {
-            return Vec::new();
-        }
-
+        // Empty when the range starts past the last block, or is inverted.
         (start_idx..=last)
             .map(|i| {
                 let entry = &self.flat_entries[i];

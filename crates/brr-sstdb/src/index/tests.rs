@@ -292,14 +292,15 @@ fn test_heap_size_of_empty_index_is_zero() {
 }
 
 /// `heap_size` counts every buffer, and `build` leaves no spare capacity in
-/// them: growing them entry by entry would keep up to twice the memory.
+/// them: growing them entry by entry would keep up to twice the memory. The
+/// files differ in size because doubling fits two equal files exactly.
 #[test]
 #[cfg_attr(miri, ignore = "builds a RocksDB fixture (FFI)")]
 fn test_build_heap_size_is_exact() {
     run_on_tokio(async {
         let dir = tempdir().unwrap();
         let mut readers = Vec::new();
-        for file in ["p-a", "p-b"] {
+        for (file, entries) in [("p-a", 100), ("p-b", 50)] {
             let mut opts = Options::default();
             let mut block_opts = rocksdb::BlockBasedOptions::default();
             // One entry per block.
@@ -307,7 +308,7 @@ fn test_build_heap_size_is_exact() {
             opts.set_block_based_table_factory(&block_opts);
             let path = dir.path().join(file);
             let mut builder = SstBuilder::new(&path, &opts).unwrap();
-            for i in 0..100 {
+            for i in 0..entries {
                 builder
                     .put(format!("{file}{i:03}").as_bytes(), b"v")
                     .unwrap();
@@ -317,7 +318,7 @@ fn test_build_heap_size_is_exact() {
         }
         let index = SharedIndex::build(&mut readers).unwrap();
 
-        let blocks = 200;
+        let blocks = 150;
         assert_eq!(index.num_blocks(), blocks as u32);
         let key_bytes: usize = index
             .flat_entries
@@ -325,7 +326,7 @@ fn test_build_heap_size_is_exact() {
             .map(|entry| usize::from(entry.key_len))
             .sum();
         // Every 64th entry is sampled, and slot 0 of each tree is a dummy.
-        let tree_slots = 4 + 1;
+        let tree_slots = 3 + 1;
         let common_prefix = "p-".len();
         // A 24-byte entry and an 8-byte key prefix per block.
         let expected = blocks * (24 + 8) + key_bytes + tree_slots * (8 + 4) + common_prefix;

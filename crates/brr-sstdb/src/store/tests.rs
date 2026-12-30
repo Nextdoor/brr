@@ -172,10 +172,11 @@ fn test_memory_usage_sums_dictionary_lengths() {
     assert_eq!(usage.compression_dict_bytes, 123);
 }
 
-/// Opening an SST that has a dictionary keeps it where memory usage counts it.
+/// Memory usage reports the index of an opened SST, and its dictionary if it has
+/// one.
 #[tokio::test]
 #[cfg_attr(miri, ignore = "needs real I/O / syscalls")]
-async fn test_memory_usage_counts_dictionary_of_opened_sst() {
+async fn test_memory_usage_counts_index_and_dictionary_of_opened_sst() {
     let fixtures = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures");
     for (name, has_dict) in [
         ("v6_crc32c_zstd_dict.sst", true),
@@ -191,6 +192,11 @@ async fn test_memory_usage_counts_dictionary_of_opened_sst() {
         )
         .await
         .unwrap();
+        assert!(store.index.heap_size() > 0);
+        assert_eq!(
+            store.memory_usage().index_bytes,
+            store.index.heap_size() as u64
+        );
         let bytes = store.memory_usage().compression_dict_bytes;
         assert_eq!(bytes > 0, has_dict, "{name}: {bytes} dictionary bytes");
     }
