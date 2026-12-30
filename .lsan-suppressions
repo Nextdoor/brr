@@ -1,0 +1,18 @@
+# LeakSanitizer suppressions for `cargo asan` (see docs/development/asan.md).
+#
+# Entries here are a last resort for leaks in foreign libraries. Each must
+# stay narrowly scoped and explain why the leak is not in brr code.
+
+# The rocksdb crate's `Options::set_comparator` creates a C++ comparator with
+# `rocksdb_comparator_create`, hands the raw pointer to the options, and never
+# calls `rocksdb_comparator_destroy`. RocksDB's options do not own a raw
+# comparator, and the crate keeps the pointer private, so a caller cannot free
+# it either. Each call leaks the comparator, its callback state and its name
+# (136 bytes). Only test code calls it: `rocksdb_differences.rs` needs a
+# RocksDB that reads a file in another key order. brr has no comparator of its
+# own, so no brr allocation has this frame in its stack.
+#
+# The entry names the Rust frame because the fast unwinder can skip the frame
+# inside librocksdb. Matching needs a symbolizer; the `cargo asan` wrapper
+# provides one.
+leak:rocksdb::db_options::Options*set_comparator

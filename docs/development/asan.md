@@ -73,8 +73,9 @@ invocations without it): compiling for an explicit target — even the host
 triple — is what keeps build scripts and proc macros unsanitized.
 
 The sanitized build shares no artifacts with your native `target/debug`, so
-the first run rebuilds the dependency graph. For symbolized reports point
-`ASAN_SYMBOLIZER_PATH` at an `llvm-symbolizer` binary.
+the first run rebuilds the dependency graph. The wrapper points
+`ASAN_SYMBOLIZER_PATH` at the dev shell's `llvm-symbolizer`, so reports name
+functions and source lines; set the variable yourself to use another binary.
 
 Note the sanitizer runtime ships only in the *minimal* nightly profile's
 host libs (`librustc-nightly_rt.asan.a`); TSan/MSan are not included and
@@ -89,3 +90,10 @@ the leak — even a deliberate `Box::leak` in test code — rather than adding
 a suppression; a suppressions file is a last resort for leaks in foreign
 libraries we don't control, and must state why inline (same standard as
 the warnings policy in `CLAUDE.md`).
+
+The suppressions live in `.lsan-suppressions` at the repo root, and the
+`cargo asan` wrapper loads the file through `LSAN_OPTIONS`. Name the foreign
+function that leaks, never a whole library, so a leak in brr code that passes
+through the same library is still reported. LSan lists the entries that
+matched under "Suppressions used"; run with
+`LSAN_OPTIONS=suppressions=/dev/null` to see every leak.

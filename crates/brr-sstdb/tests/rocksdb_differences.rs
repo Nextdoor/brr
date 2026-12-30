@@ -7,8 +7,7 @@
 //! close relatives of a rejected file that both engines must read alike.
 //!
 //! Differences in how a single file is parsed, such as unsupported filters and
-//! index types, are checked in `brr-sstfile`'s `tests/rejection.rs`. The custom
-//! comparator has its own file, `rocksdb_comparator.rs`.
+//! index types, are checked in `brr-sstfile`'s `tests/rejection.rs`.
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -390,6 +389,24 @@ fn versions_across_blocks_are_read_by_rocksdb_and_rejected_by_brr() {
             message.ends_with("multi-version SSTs are not supported"),
             "{message}"
         );
+    });
+}
+
+/// RocksDB serves any key order its comparator defines. brr compares bytes, so
+/// it rejects a file sorted another way.
+#[test]
+fn custom_comparator_is_used_by_rocksdb_and_rejected_by_brr() {
+    brr_testutil::uring::start(async {
+        let dir = tempfile::tempdir().unwrap();
+        let mut opts = Options::default();
+        opts.set_comparator("reverse", Box::new(|a: &[u8], b: &[u8]| b.cmp(a)));
+        let path = dir.path().join("reverse.sst");
+        write_puts(&path, &opts, &[(b"b", b"2"), (b"a", b"1")]);
+
+        let db = ingest(dir.path(), &mut opts, std::slice::from_ref(&path));
+        assert_eq!(rocksdb_entries(&db), entries(&[(b"b", b"2"), (b"a", b"1")]));
+        let message = open_format_error(&[path]).await;
+        assert!(message.contains("comparator"), "{message}");
     });
 }
 

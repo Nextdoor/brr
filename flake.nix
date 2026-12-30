@@ -93,6 +93,23 @@
           export CARGO="${nightlyRust}/bin/cargo"
           export RUSTC="${nightlyRust}/bin/rustc"
           export RUSTFLAGS="''${RUSTFLAGS:+$RUSTFLAGS }-Zsanitizer=address"
+          # Symbolize reports. LeakSanitizer matches suppressions against
+          # function names, so without a symbolizer no entry in
+          # .lsan-suppressions can match. A caller-set path wins.
+          export ASAN_SYMBOLIZER_PATH="''${ASAN_SYMBOLIZER_PATH:-${llvmBintools}/bin/llvm-symbolizer}"
+          # Load the repo's leak suppressions (leaks inside foreign libraries
+          # — see the file's comments). Same rules as the TSan wrapper below:
+          # appended to any caller-set LSAN_OPTIONS, a caller-provided
+          # suppressions= wins, and the wrapper still works outside a checkout.
+          case "''${LSAN_OPTIONS:-}" in
+            suppressions=*|*" suppressions="*|*:suppressions=*) ;;
+            *)
+              repo_root=$(${pkgs.git}/bin/git rev-parse --show-toplevel 2>/dev/null) || repo_root=""
+              if [ -n "$repo_root" ] && [ -f "$repo_root/.lsan-suppressions" ]; then
+                export LSAN_OPTIONS="''${LSAN_OPTIONS:+$LSAN_OPTIONS }suppressions=$repo_root/.lsan-suppressions"
+              fi
+              ;;
+          esac
           # Drop the subcommand name when dispatched as `cargo asan …` so the
           # remaining args go straight to nightly cargo.
           if [ "$1" = "asan" ]; then shift; fi
