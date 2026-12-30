@@ -729,6 +729,13 @@ async fn test_positioned_scan_from_a_stale_cursor() {
             &keys[first_block_keys..],
             num_blocks as usize,
         ),
+        // A cursor for block 1 of a store with a million blocks splits its bits
+        // elsewhere. Here it reads as an entry past the end of block 0.
+        (
+            encode_position(1, 0, 1 << 20),
+            &keys[first_block_keys..],
+            num_blocks as usize,
+        ),
         // The last entry of a block is still returned.
         (
             encode_position(0, first_block_keys as u32 - 1, num_blocks),

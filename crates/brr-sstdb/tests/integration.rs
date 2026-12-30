@@ -121,11 +121,11 @@ fn test_differential_rocksdb_vs_sstable() {
     });
 }
 
-/// A single flushed SST can contain multiple versions of the same user key
-/// across different data blocks. Point lookup and scan must still expose only
-/// the newest visible version, matching RocksDB.
+/// Flushing an overwritten key that no snapshot holds leaves only its newest
+/// version in the SST, so brr reads the file as RocksDB does. A file that keeps
+/// both versions is rejected; see `rocksdb_differences.rs`.
 #[test]
-fn test_single_sst_duplicate_user_key_across_blocks_matches_rocksdb() {
+fn test_flushed_sst_with_overwritten_key_matches_rocksdb() {
     brr_testutil::uring::start(async {
         let dir = tempfile::tempdir().unwrap();
         let db_dir = dir.path().join("rocksdb-dup-blocks");
@@ -144,8 +144,7 @@ fn test_single_sst_duplicate_user_key_across_blocks_matches_rocksdb() {
 
         let db = rocksdb::DB::open(&opts, &db_dir).unwrap();
 
-        // Large values force separate data blocks while keeping the same user
-        // key present in the flushed SST with multiple sequence numbers.
+        // Large values force separate data blocks.
         db.put(b"aab", vec![b'1'; 4100]).unwrap();
         db.put(b"axy", vec![b'2'; 4100]).unwrap();
         db.put(b"axy", vec![b'3'; 4100]).unwrap();
@@ -153,6 +152,7 @@ fn test_single_sst_duplicate_user_key_across_blocks_matches_rocksdb() {
 
         let live_files = db.live_files().unwrap();
         assert_eq!(live_files.len(), 1, "expected one flushed SST");
+        assert_eq!(live_files[0].num_entries, 2, "one version of each key");
         let sst_path = db_dir.join(live_files[0].name.trim_start_matches('/'));
 
         let store = ReadOnlySstStore::open_with_handle(&[sst_path], false, true)
@@ -190,10 +190,7 @@ fn test_single_sst_duplicate_user_key_across_blocks_matches_rocksdb() {
             .map(|(key, value)| (key, value.to_vec()))
             .collect();
 
-        assert_eq!(
-            our_scan, rocks_scan,
-            "scan mismatch across duplicate blocks"
-        );
+        assert_eq!(our_scan, rocks_scan, "scan mismatch after an overwrite");
     });
 }
 

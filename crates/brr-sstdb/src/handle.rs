@@ -19,8 +19,8 @@ use crate::store::{ReadOnlySstStore, SstFileMeta};
 ///
 /// Encodes a coarse block position. The intra-block field is a quantized
 /// resume token, not an exact entry identifier, so resumed scans may return
-/// duplicates but must not skip unread entries. Only brr-sstdb can interpret
-/// the internal structure. Value 0 means "start from beginning."
+/// duplicates but must not skip unread entries of the snapshot that the cursor
+/// came from. Only brr-sstdb can interpret the internal structure. Value 0 means "start from beginning."
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct EngineScanCursor(u64);
 
