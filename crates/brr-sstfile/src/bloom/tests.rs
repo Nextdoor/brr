@@ -165,20 +165,18 @@ fn test_parse_new_format_rejects_non_64_byte_block_size() {
 
 #[test]
 fn test_parse_new_format_rejects_unaligned_data_region() {
-    let mut block = vec![0u8; 63];
-    block.push(0xFF);
-    block.push(0x00);
-    block.push(7);
-    block.push(0x00);
-    block.push(0x00);
-    let err = match BloomFilter::from_block(Bytes::from(block)) {
-        Ok(_) => panic!("unaligned bloom payload should be rejected"),
-        Err(err) => err,
-    };
-    assert!(
-        matches!(err, Error::Format(ref message) if message.contains("cache lines")),
-        "unexpected error: {err:?}"
-    );
+    for data_len in [63, 65, 127] {
+        let mut block = vec![0u8; data_len];
+        block.extend_from_slice(&[0xFF, 0x00, 7, 0x00, 0x00]);
+        let err = match BloomFilter::from_block(Bytes::from(block)) {
+            Ok(_) => panic!("{data_len}-byte bloom payload should be rejected"),
+            Err(err) => err,
+        };
+        assert!(
+            matches!(err, Error::Format(ref message) if message.contains("cache lines")),
+            "unexpected error: {err:?}"
+        );
+    }
 }
 
 #[test]
@@ -360,13 +358,33 @@ fn test_partitioned_heap_size_includes_separators() {
 }
 
 #[test]
-fn test_rocksdb_compatible_short_block_is_always_false() {
-    let compat = BloomFilter::from_block_rocksdb_compatible(Bytes::from_static(b"1234")).unwrap();
-    match compat {
-        CompatBloomFilter::AlwaysFalse(reason) => {
-            assert!(reason.contains("too short for metadata"));
+fn test_rocksdb_compatible_block_without_filter_bits_is_always_false() {
+    // The 5-byte blocks are complete metadata: zeros, a new-format marker, a
+    // Ribbon marker and a legacy probe count. None may reach its own parser.
+    let blocks: [&[u8]; 6] = [
+        &[0],
+        &[0; 4],
+        &[0; 5],
+        &[0xff, 0, 6, 0, 0],
+        &[0xfe, 0, 6, 0, 0],
+        &[6, 1, 0, 0, 0],
+    ];
+    for block in blocks {
+        let compat = BloomFilter::from_block_rocksdb_compatible(Bytes::from_static(block));
+        match compat {
+            Ok(CompatBloomFilter::AlwaysFalse(reason)) => {
+                assert_eq!(reason, "bloom filter block has no filter bits");
+            }
+            _ => panic!("{block:?} should become always-false"),
         }
-        _ => panic!("short bloom block should become always-false"),
+    }
+}
+
+#[test]
+fn test_rocksdb_compatible_empty_block_is_always_true() {
+    match BloomFilter::from_block_rocksdb_compatible(Bytes::new()).unwrap() {
+        CompatBloomFilter::AlwaysTrue(reason) => assert_eq!(reason, "empty bloom filter block"),
+        _ => panic!("empty bloom block should become always-true"),
     }
 }
 

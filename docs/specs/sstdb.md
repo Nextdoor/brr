@@ -98,8 +98,8 @@ GET and multi-GET share this ordering (`try_use_resident_data_block`, then bloom
 
 `[storage].bloom_filters_first = true` (default `false`) moves the bloom probe
 ahead of the resident-mmap probe: step 3 runs before step 2. A bloom negative is
-definitive — there are no false negatives over a complete snapshot — so an
-absent key then returns without the residency-probe syscall. Multi-GET applies
+treated as definitive — there are no false negatives over a complete snapshot,
+apart from the short-filter exception below — so an absent key then returns without the residency-probe syscall. Multi-GET applies
 the same reordering per block group: bloom-rejected keys drop out before the
 group's resident search, and a group whose keys are all rejected is skipped
 entirely.
@@ -117,6 +117,9 @@ positives (~1% at 10 bits/key) pay both the probe and the lookup it failed to
 skip.
 
 Results are identical under either ordering; only the work performed differs.
+The exception is an SST whose full filter block is 1 to 5 bytes long (see
+[sstfile](sstfile.md#compatibility-principles)): its filter rejects keys that
+are present, and only the default ordering still finds them in resident blocks.
 The flag has no effect when `use_bloom_filters` is false, and like that flag it
 is read at store-open time. For `serve-in-place` benchmarks, which do not read
 the TOML config, `BRR_BLOOM_FIRST=1` enables the ordering the same way
