@@ -139,7 +139,7 @@ fn decode_position(cursor: EngineScanCursor, num_blocks: u32) -> DecodedPosition
     // 5-bit version check and reaches a different snapshot shape, this decode
     // can misparse the split. That is intentional and bounded: the scan resumes
     // at some other place, or ends when `block_idx` is out of range. It can
-    // then repeat or skip keys. Only a cursor from the same snapshot shape is
+    // then repeat or skip keys. Only a cursor from the same snapshot is
     // guaranteed not to skip.
     let blk_bits = block_idx_bits(num_blocks);
     let ent_bits = POSITION_BITS - blk_bits;

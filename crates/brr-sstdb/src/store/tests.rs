@@ -201,3 +201,37 @@ async fn test_memory_usage_counts_index_and_dictionary_of_opened_sst() {
         assert_eq!(bytes > 0, has_dict, "{name}: {bytes} dictionary bytes");
     }
 }
+
+/// Memory usage adds up the filter bits of all files. A full filter is made of
+/// 64-byte cache lines, here with 10 bits per key.
+#[tokio::test]
+#[cfg_attr(miri, ignore = "builds a RocksDB fixture (FFI)")]
+async fn test_memory_usage_sums_filters_of_opened_ssts() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut opts = rocksdb::Options::default();
+    let mut block_opts = rocksdb::BlockBasedOptions::default();
+    block_opts.set_bloom_filter(10.0, false);
+    opts.set_block_based_table_factory(&block_opts);
+    let mut paths = Vec::new();
+    for (file, keys) in [("a", 10), ("b", 1000)] {
+        let path = dir.path().join(file);
+        let mut builder = brr_testutil::sst::SstBuilder::new(&path, &opts).unwrap();
+        for i in 0..keys {
+            builder
+                .put(format!("{file}{i:04}").as_bytes(), b"v")
+                .unwrap();
+        }
+        paths.push(builder.finish().unwrap());
+    }
+
+    let mut usage = Vec::new();
+    for paths in [&paths[..1], &paths[1..], &paths[..]] {
+        let limits = brr_sstfile::EntrySizeLimits::default();
+        let store = ReadOnlySstStore::open(paths, false, true, false, true, limits)
+            .await
+            .unwrap();
+        usage.push(store.memory_usage().bloom_filter_bytes);
+    }
+    // 100 and 10,000 bits, in lines of 512.
+    assert_eq!(usage, [64, 20 * 64, 21 * 64]);
+}
