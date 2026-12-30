@@ -5,14 +5,15 @@ This directory contains comprehensive performance benchmarks for the `brr-protoc
 ## Benchmark Suites
 
 ### 0. `critical_path.rs` and `critical_path_ci.rs` - Quick Regression Checks ⚡
-`critical_path.rs` times a few operations with Criterion, for local use. `critical_path_ci.rs` counts instructions for the same operations with iai-callgrind, and is the one CI runs.
+`critical_path.rs` times a few operations with Criterion, for local use. `critical_path_ci.rs` counts instructions for the same operations, plus `server_parse_command`, with iai-callgrind, and is the one CI runs.
 
-Requests are parsed with `Parser::parse` and `Command::parse`, which the server does not use. The server's own parser, `parse_command`, is measured only as part of whole requests, in `crates/brr-server/benches/server_handler.rs`.
+Only `server_parse_command`, in `critical_path_ci.rs`, measures the server's own parser by itself. The other cases that parse use `Parser::parse`, some followed by `Command::parse`; the server uses neither. `crates/brr-server/benches/server_handler.rs` measures the server's parser as part of whole requests.
 
 - **parse_get_command**: Most common operation (~80ns baseline)
 - **parse_bulk_1kb**: Bulk data parsing (38 GiB/s baseline)
 - **parse_mget_10_keys**: Batch operations
 - **pipeline_10_gets**: High-throughput scenario (8M ops/sec baseline)
+- **server_parse_command**: `parse_command` on a GET and on MGETs of 5 and 100 keys (`critical_path_ci.rs` only)
 - **serialize_bulk_response**: Common response
 - **serialize_ok**: Most frequent response
 - **get_request_response_cycle**: End-to-end GET (~150ns baseline)

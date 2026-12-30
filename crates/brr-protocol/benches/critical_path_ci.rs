@@ -1,4 +1,4 @@
-use brr_protocol::{parser::Parser, Command, RespValue};
+use brr_protocol::{parse_command, parser::Parser, Command, RespValue};
 use bytes::{Buf, BytesMut};
 use iai_callgrind::{
     library_benchmark, library_benchmark_group, main, Callgrind, EventKind, LibraryBenchmarkConfig,
@@ -21,6 +21,14 @@ fn setup_mget_10_keys() -> Vec<u8> {
     for i in 0..10 {
         let key = format!("key{}", i);
         cmd.extend_from_slice(format!("${}\r\n{}\r\n", key.len(), key).as_bytes());
+    }
+    cmd
+}
+
+fn setup_mget_100_keys() -> Vec<u8> {
+    let mut cmd = b"*101\r\n$4\r\nMGET\r\n".to_vec();
+    for i in 0..100 {
+        cmd.extend_from_slice(format!("$5\r\nkey{i:02}\r\n").as_bytes());
     }
     cmd
 }
@@ -77,6 +85,20 @@ fn pipeline_10_gets(data: Vec<u8>) -> usize {
     count
 }
 
+// The server's own parser. The other cases that parse use `Parser`, which the
+// server does not. `parse_command` keeps its temporary argument list on the
+// stack for up to 8 arguments: the short MGET fits, the long one does not. The
+// CI report labels rows by these ids alone, so they must be unique.
+#[library_benchmark]
+#[bench::server_parse_get(setup = setup_get_cmd)]
+#[bench::server_parse_mget_5(setup = setup_mget_5_cmd)]
+#[bench::server_parse_mget_100(setup = setup_mget_100_keys)]
+fn server_parse_command(data: Vec<u8>) {
+    let (result, consumed) = parse_command(black_box(&data)).unwrap();
+    assert_eq!(consumed, data.len());
+    black_box(&result.unwrap());
+}
+
 #[library_benchmark]
 #[bench::bulk_response()]
 fn serialize_bulk_response() -> Vec<u8> {
@@ -131,6 +153,7 @@ library_benchmark_group!(
         parse_bulk_1kb,
         parse_mget_10_keys,
         pipeline_10_gets,
+        server_parse_command,
         serialize_bulk_response,
         serialize_ok,
         get_request_response_cycle,
