@@ -150,9 +150,10 @@ fn test_serialize_bulk_string_with_crlf() {
 
 // --- Frame-injection defense (see put_line_content) ---
 //
-// A SimpleString/Error whose content embeds a raw CR/LF must not split the
-// reply into extra frames on the wire. The serializer replaces `\r`/`\n` with a
-// space, so the value re-parses to exactly one frame consuming the whole buffer.
+// A SimpleString/Error whose content embeds a raw CRLF must not split the
+// reply into extra frames on the wire. The serializer replaces each `\r\n` pair
+// with two spaces, so the value re-parses to exactly one frame consuming the
+// whole buffer. A lone `\r` or `\n` is kept.
 
 #[test]
 fn test_serialize_simple_string_crlf_is_sanitized() {
@@ -175,16 +176,52 @@ fn test_serialize_error_crlf_is_sanitized() {
 }
 
 #[test]
-fn test_serialize_long_simple_string_crlf_is_sanitized() {
-    // Content longer than the 20-byte fast path exercises the put_line_content
-    // slow path.
-    let content = format!("{}\r\n+injected-frame-here", "x".repeat(40));
-    let mut buf = VectoredBuf::new();
-    RespValue::SimpleString(content).serialize(&mut buf);
-    let bytes = vectored_to_bytes(&mut buf);
-    // No raw CRLF survives except the single trailing terminator.
-    assert_eq!(bytes.windows(2).filter(|w| w == b"\r\n").count(), 1);
-    assert_single_frame(&bytes);
+fn test_serialize_neutralizes_every_embedded_crlf() {
+    // The prefix takes a simple string past the 20-byte stack path.
+    for prefix in ["", "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"] {
+        for (content, want) in [
+            ("a\r\nb\r\nc", "a  b  c"),
+            ("\r\n\r\n", "    "),
+            ("\r\r\n", "\r  "),
+            ("\r\n", "  "),
+            ("\n\r\n\r", "\n  \r"),
+        ] {
+            let content = format!("{prefix}{content}");
+            for protocol in [ProtocolVersion::Resp2, ProtocolVersion::Resp3] {
+                assert_eq!(
+                    serialize_as(&RespValue::SimpleString(content.clone()), protocol),
+                    format!("+{prefix}{want}\r\n").as_bytes(),
+                    "{protocol:?} {content:?}"
+                );
+                assert_eq!(
+                    serialize_as(&RespValue::Error(content.clone()), protocol),
+                    format!("-{prefix}{want}\r\n").as_bytes(),
+                    "{protocol:?} {content:?}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn test_serialize_simple_string_around_the_stack_buffer() {
+    // Up to 20 bytes are assembled in a 24-byte array, longer ones are not.
+    for len in 18..=25 {
+        let clean = "a".repeat(len);
+        let body = "a".repeat(len - 2);
+        for protocol in [ProtocolVersion::Resp2, ProtocolVersion::Resp3] {
+            assert_eq!(
+                serialize_as(&RespValue::SimpleString(clean.clone()), protocol),
+                format!("+{clean}\r\n").as_bytes(),
+                "{protocol:?} {len}"
+            );
+            assert_eq!(
+                serialize_as(&RespValue::SimpleString(format!("{body}\r\n")), protocol),
+                format!("+{body}  \r\n").as_bytes(),
+                "{protocol:?} {len} ending in CRLF"
+            );
+        }
+    }
 }
 
 #[test]
@@ -443,6 +480,55 @@ fn test_vectored_large_bulk_string_is_separate_segment() {
         has_payload_segment,
         "large payload should be a separate segment"
     );
+}
+
+#[test]
+fn test_payload_inline_threshold_and_sharing() {
+    let at = Bytes::from(vec![b'v'; INLINE_PAYLOAD_THRESHOLD]);
+    let over = Bytes::from(vec![b'v'; INLINE_PAYLOAD_THRESHOLD + 1]);
+    let bulk = |data: &Bytes| RespValue::BulkString(Some(data.clone()));
+    let verbatim = |data: &Bytes| RespValue::verbatim_txt(data.clone());
+    use ProtocolVersion::{Resp2, Resp3};
+
+    // The header of a value of `extra` more bytes than its payload.
+    let header = |kind: &str, data: &Bytes, extra: usize, format: &str| {
+        format!("{kind}{}\r\n{format}", data.len() + extra).into_bytes()
+    };
+    for (protocol, value, data, header) in [
+        (Resp2, bulk(&at), &at, header("$", &at, 0, "")),
+        (Resp3, bulk(&at), &at, header("$", &at, 0, "")),
+        (Resp2, verbatim(&at), &at, header("$", &at, 0, "")),
+        (Resp3, verbatim(&at), &at, header("=", &at, 4, "txt:")),
+        (Resp2, bulk(&over), &over, header("$", &over, 0, "")),
+        (Resp3, bulk(&over), &over, header("$", &over, 0, "")),
+        (Resp2, verbatim(&over), &over, header("$", &over, 0, "")),
+        (Resp3, verbatim(&over), &over, header("=", &over, 4, "txt:")),
+    ] {
+        let mut buf = VectoredBuf::new();
+        buf.set_protocol(protocol);
+        value.serialize(&mut buf);
+        let segments = buf.take_segments();
+        let case = format!("{protocol:?} {}", header.escape_ascii());
+        if data.len() > INLINE_PAYLOAD_THRESHOLD {
+            assert_eq!(segments.len(), 3, "{case}");
+            assert_eq!(segments[0], header, "{case}");
+            assert_eq!(segments[1], *data, "{case}");
+            assert_eq!(segments[1].as_ptr(), data.as_ptr(), "{case}: copied");
+            assert_eq!(segments[2], b"\r\n"[..], "{case}");
+        } else {
+            assert_eq!(segments.len(), 1, "{case}");
+            assert_eq!(segments[0], [&header[..], data, b"\r\n"].concat(), "{case}");
+        }
+    }
+}
+
+#[test]
+fn test_vectored_buf_default_is_empty_resp2() {
+    let mut buf = VectoredBuf::default();
+    assert_eq!(buf.protocol(), ProtocolVersion::Resp2);
+    assert!(buf.is_empty());
+    assert_eq!(buf.len(), 0);
+    assert!(buf.take_segments().is_empty());
 }
 
 #[test]
