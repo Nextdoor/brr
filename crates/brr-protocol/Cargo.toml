@@ -4,7 +4,7 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 repository.workspace = true
-description = "RESP2 protocol parsing and command handling for BRR"
+description = "RESP2 and RESP3 protocol parsing and command handling for BRR"
 
 [dependencies]
 bytes.workspace = true
@@ -15,10 +15,7 @@ thiserror.workspace = true
 tracing.workspace = true
 
 [dev-dependencies]
-tokio = { workspace = true, features = ["full"] }
-tempfile.workspace = true
 arbitrary.workspace = true
-anyhow.workspace = true
 criterion = { version = "0.5", features = ["html_reports"] }
 iai-callgrind = { workspace = true }
 

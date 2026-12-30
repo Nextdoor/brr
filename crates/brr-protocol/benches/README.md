@@ -4,10 +4,11 @@ This directory contains comprehensive performance benchmarks for the `brr-protoc
 
 ## Benchmark Suites
 
-### 0. `critical_path.rs` - CI Performance Monitoring ⚡
-**Fast, focused benchmarks for CI/CD integration** (runs on every PR)
+### 0. `critical_path.rs` and `critical_path_ci.rs` - Quick Regression Checks ⚡
+`critical_path.rs` times a few operations with Criterion, for local use. `critical_path_ci.rs` counts instructions for the same operations with iai-callgrind, and is the one CI runs.
 
-Monitors performance of the most critical hot paths:
+Requests are parsed with `Parser::parse` and `Command::parse`, which the server does not use. The server's own parser, `parse_command`, is measured only as part of whole requests, in `crates/brr-server/benches/server_handler.rs`.
+
 - **parse_get_command**: Most common operation (~80ns baseline)
 - **parse_bulk_1kb**: Bulk data parsing (38 GiB/s baseline)
 - **parse_mget_10_keys**: Batch operations
@@ -16,8 +17,6 @@ Monitors performance of the most critical hot paths:
 - **serialize_ok**: Most frequent response
 - **get_request_response_cycle**: End-to-end GET (~150ns baseline)
 - **mget_5_request_response_cycle**: End-to-end MGET
-
-**Purpose**: Quick regression detection in CI. These run automatically on PRs to main.
 
 ### 1. `parser.rs` - RESP2 Protocol Parsing
 Benchmarks for parsing all RESP2 types:
@@ -46,7 +45,7 @@ Benchmarks for serializing RESP2 responses:
 - Helper methods: Zero overhead
 
 ### 3. `command.rs` - Valkey Command Parsing
-Benchmarks for parsing all 16 supported Valkey commands:
+Benchmarks for parsing Valkey commands:
 - **Data commands**: GET, MGET, EXISTS
 - **Connection commands**: PING, ECHO
 - **Cluster commands**: CLUSTER SLOTS/NODES/INFO/KEYSLOT
@@ -77,7 +76,7 @@ Benchmarks for complete protocol cycles:
 
 ## Running Benchmarks
 
-### Run Critical Path (CI) Benchmarks
+### Run Critical Path Benchmarks
 ```bash
 # Fast benchmarks for quick feedback
 cargo bench --package brr-protocol --bench critical_path
@@ -172,7 +171,7 @@ All benchmarks use realistic Valkey command patterns and data sizes commonly see
 ### 2. Comprehensive Coverage
 Benchmarks cover:
 - All RESP2 types
-- All supported commands
+- Most supported commands
 - Various data sizes (5B to 100KB)
 - Pipelining scenarios
 - Error cases
@@ -207,23 +206,7 @@ The implementation achieves near-optimal performance for RESP2 protocol handling
 ## CI/CD Integration
 
 ### Automated Performance Testing
-Critical path benchmarks run automatically on every PR via GitHub Actions:
-
-**Workflow**: `.github/workflows/benchmarks.yml`
-- Runs on: Pull requests to main, pushes to main
-- Duration: ~2-5 minutes
-- Triggers: Changes to `crates/brr-protocol/**`
-
-**What it does**:
-1. Runs `critical_path` benchmarks
-2. Compares with baseline (when available)
-3. Uploads Criterion reports as artifacts
-4. Comments on PR with results
-
-**Viewing Results**:
-- Check the "Performance Benchmarks" action in GitHub Actions
-- Download benchmark artifacts for detailed Criterion HTML reports
-- Review PR comments for summary
+The `perf-check` job of `.github/workflows/component-performance.yml` runs `critical_path_ci`, compares the instruction counts with the baseline cached from main, and writes them to the job summary. A regression past its soft limit is reported but does not fail the job.
 
 ### Local Baseline Comparison
 To compare your changes against main:
@@ -282,7 +265,6 @@ fn bench_my_feature(c: &mut Criterion) {
 ## Further Reading
 
 - [Criterion.rs User Guide](https://bheisler.github.io/criterion.rs/book/)
-- [brr-protocol PERFORMANCE.md](../PERFORMANCE.md) - Detailed performance analysis
 - [RESP Protocol Specification](https://valkey.io/topics/protocol/)
 
 ## Benchmark Summary

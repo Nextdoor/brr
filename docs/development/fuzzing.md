@@ -150,7 +150,7 @@ Compounding factors:
   plumbing in `startup.rs` and `resp_protocol_server.rs`). The abandoned
   `origin/connection-fuzz-target` branch predated the monoio → compio migration,
   so it was ported, not rebased.
-- ✅ **`parse_commands_limited`** — *closed by P1 #5.* The DoS-bounded pipeline
+- ✅ **`parse_commands_limited`** — *closed by P1 #5.* The bounded pipeline
   variant now has a differential oracle against `parse_commands`, pinning its
   off-by-one-prone limit accounting.
 - ✅ **RESP3 serialization** — *closed by P1 #5.* The `resp3_roundtrip` target

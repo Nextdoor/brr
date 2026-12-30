@@ -355,87 +355,113 @@ fn assert_single_frame(bytes: &[u8]) {
     );
 }
 
-/// Assert that serialize produces bytes with consistent length tracking
-/// for both RESP2 and RESP3 protocol modes.
-fn assert_vectored_matches_serialize(value: &RespValue) {
-    // RESP2: verify length tracking is consistent with actual bytes.
-    let mut vectored = VectoredBuf::new();
-    value.serialize(&mut vectored);
-
-    let expected_len = vectored.len();
-    let vectored_bytes = vectored_to_bytes(&mut vectored);
-    assert_eq!(vectored_bytes.len(), expected_len, "resp2: length mismatch");
-
-    // RESP3: verify length tracking is consistent with actual bytes.
-    let mut vectored_r3 = VectoredBuf::new();
-    vectored_r3.set_protocol(ProtocolVersion::Resp3);
-    value.serialize(&mut vectored_r3);
-
-    let expected_len = vectored_r3.len();
-    let r3_bytes = vectored_to_bytes(&mut vectored_r3);
-    assert_eq!(r3_bytes.len(), expected_len, "resp3: length mismatch");
+/// Every kind of value as each protocol writes it. `serialize_as` checks the
+/// length tracking.
+#[test]
+fn test_serialize_exact_bytes_on_both_protocols() {
+    let big = [b"$1024\r\n", &[0xFF; 1024][..], b"\r\n"].concat();
+    let same = |bytes: &'static [u8]| (bytes, bytes);
+    for (value, (resp2, resp3)) in [
+        (RespValue::ok(), same(b"+OK\r\n")),
+        (RespValue::pong(), same(b"+PONG\r\n")),
+        (
+            RespValue::error("ERR something went wrong"),
+            same(b"-ERR something went wrong\r\n"),
+        ),
+        (
+            RespValue::error("WRONGTYPE Operation against a key"),
+            same(b"-WRONGTYPE Operation against a key\r\n"),
+        ),
+        (
+            RespValue::error("MOVED 3999 127.0.0.1:6381"),
+            same(b"-MOVED 3999 127.0.0.1:6381\r\n"),
+        ),
+        (
+            RespValue::error("ASK 3999 127.0.0.1:6381"),
+            same(b"-ASK 3999 127.0.0.1:6381\r\n"),
+        ),
+        (RespValue::Integer(42), same(b":42\r\n")),
+        (RespValue::Integer(-1), same(b":-1\r\n")),
+        (RespValue::Integer(0), same(b":0\r\n")),
+        (RespValue::null(), (b"$-1\r\n", b"_\r\n")),
+        (RespValue::Null, (b"$-1\r\n", b"_\r\n")),
+        (RespValue::array(vec![]), same(b"*0\r\n")),
+        (RespValue::Map(vec![]), (b"*0\r\n", b"%0\r\n")),
+        (RespValue::null_array(), (b"*-1\r\n", b"_\r\n")),
+        (RespValue::bulk(b"hello".to_vec()), same(b"$5\r\nhello\r\n")),
+        (RespValue::bulk(vec![]), same(b"$0\r\n\r\n")),
+        (RespValue::bulk(vec![0xFF; 1024]), (&big, &big)),
+        (
+            RespValue::array(vec![
+                RespValue::ok(),
+                RespValue::Integer(42),
+                RespValue::bulk(b"data".to_vec()),
+                RespValue::null(),
+            ]),
+            (
+                b"*4\r\n+OK\r\n:42\r\n$4\r\ndata\r\n$-1\r\n",
+                b"*4\r\n+OK\r\n:42\r\n$4\r\ndata\r\n_\r\n",
+            ),
+        ),
+        (
+            RespValue::array(vec![
+                RespValue::array(vec![RespValue::bulk(b"inner".to_vec())]),
+                RespValue::array(vec![RespValue::Integer(1), RespValue::Integer(2)]),
+            ]),
+            same(b"*2\r\n*1\r\n$5\r\ninner\r\n*2\r\n:1\r\n:2\r\n"),
+        ),
+        (
+            RespValue::array(vec![
+                RespValue::bulk(b"value1".to_vec()),
+                RespValue::null(),
+                RespValue::bulk(b"value3".to_vec()),
+            ]),
+            (
+                b"*3\r\n$6\r\nvalue1\r\n$-1\r\n$6\r\nvalue3\r\n",
+                b"*3\r\n$6\r\nvalue1\r\n_\r\n$6\r\nvalue3\r\n",
+            ),
+        ),
+        (
+            RespValue::Map(vec![(
+                RespValue::bulk(b"proto".to_vec()),
+                RespValue::Integer(3),
+            )]),
+            (
+                b"*2\r\n$5\r\nproto\r\n:3\r\n",
+                b"%1\r\n$5\r\nproto\r\n:3\r\n",
+            ),
+        ),
+        (
+            RespValue::Verbatim {
+                format: *b"mkd",
+                data: Bytes::from_static(b"hello"),
+            },
+            (b"$5\r\nhello\r\n", b"=9\r\nmkd:hello\r\n"),
+        ),
+    ] {
+        assert_eq!(
+            serialize_as(&value, ProtocolVersion::Resp2),
+            resp2,
+            "RESP2 {value:?}"
+        );
+        assert_eq!(
+            serialize_as(&value, ProtocolVersion::Resp3),
+            resp3,
+            "RESP3 {value:?}"
+        );
+    }
 }
 
 #[test]
-fn test_vectored_simple_string() {
-    assert_vectored_matches_serialize(&RespValue::ok());
-    assert_vectored_matches_serialize(&RespValue::pong());
-}
-
-#[test]
-fn test_vectored_error() {
-    assert_vectored_matches_serialize(&RespValue::error("ERR something went wrong"));
-}
-
-#[test]
-fn test_vectored_integer() {
-    assert_vectored_matches_serialize(&RespValue::Integer(42));
-    assert_vectored_matches_serialize(&RespValue::Integer(-1));
-    assert_vectored_matches_serialize(&RespValue::Integer(0));
-}
-
-#[test]
-fn test_vectored_null() {
-    assert_vectored_matches_serialize(&RespValue::null());
-    assert_vectored_matches_serialize(&RespValue::null_array());
-}
-
-#[test]
-fn test_vectored_bulk_string() {
-    assert_vectored_matches_serialize(&RespValue::bulk(b"hello".to_vec()));
-    assert_vectored_matches_serialize(&RespValue::bulk(vec![]));
-    assert_vectored_matches_serialize(&RespValue::bulk(vec![0xFF; 1024]));
-}
-
-#[test]
-fn test_vectored_array() {
-    let value = RespValue::array(vec![
-        RespValue::ok(),
-        RespValue::Integer(42),
-        RespValue::bulk(b"data".to_vec()),
-        RespValue::null(),
-    ]);
-    assert_vectored_matches_serialize(&value);
-}
-
-#[test]
-fn test_vectored_nested_array() {
-    let value = RespValue::array(vec![
-        RespValue::array(vec![RespValue::bulk(b"inner".to_vec())]),
-        RespValue::array(vec![RespValue::Integer(1), RespValue::Integer(2)]),
-    ]);
-    assert_vectored_matches_serialize(&value);
-}
-
-#[test]
-fn test_vectored_mget_response() {
-    // Simulate an MGET response: array of bulk strings and nulls
-    let value = RespValue::array(vec![
-        RespValue::bulk(b"value1".to_vec()),
-        RespValue::null(),
-        RespValue::bulk(b"value3".to_vec()),
-    ]);
-    assert_vectored_matches_serialize(&value);
+fn test_serialize_flat_writes_every_segment_as_resp2() {
+    let large = vec![b'v'; INLINE_PAYLOAD_THRESHOLD + 1];
+    let value = RespValue::array(vec![RespValue::bulk(large.clone()), RespValue::Null]);
+    let mut buf = BytesMut::from(&b"+OK\r\n"[..]);
+    value.serialize_flat(&mut buf);
+    assert_eq!(
+        buf,
+        [b"+OK\r\n*2\r\n$513\r\n", &large[..], b"\r\n$-1\r\n"].concat()[..]
+    );
 }
 
 #[test]
@@ -544,8 +570,7 @@ fn test_vectored_buf_len_tracking() {
     RespValue::bulk(b"hi".to_vec()).serialize(&mut buf);
     assert_eq!(buf.len(), 5 + 8); // "+OK\r\n" + "$2\r\nhi\r\n"
 
-    let segments = buf.take_segments();
-    assert!(!segments.is_empty());
+    assert_eq!(vectored_to_bytes(&mut buf), b"+OK\r\n$2\r\nhi\r\n");
     assert!(buf.is_empty());
     assert_eq!(buf.len(), 0);
 }
@@ -559,11 +584,16 @@ fn test_vectored_empty_take() {
 
 // --- RESP3 tests ---
 
+/// The bytes `value` serializes to, after checking that the buffer's running
+/// length, which the server holds to its output limit, counted all of them.
 fn serialize_as(value: &RespValue, protocol: ProtocolVersion) -> Vec<u8> {
     let mut buf = VectoredBuf::new();
     buf.set_protocol(protocol);
     value.serialize(&mut buf);
-    vectored_to_bytes(&mut buf)
+    let len = buf.len();
+    let bytes = vectored_to_bytes(&mut buf);
+    assert_eq!(len, bytes.len(), "{protocol:?} length of {value:?}");
+    bytes
 }
 
 fn sample_map() -> RespValue {
@@ -635,15 +665,6 @@ fn test_serialize_empty_map() {
 }
 
 #[test]
-fn test_vectored_resp3_map() {
-    let map = RespValue::Map(vec![(
-        RespValue::bulk(b"proto".to_vec()),
-        RespValue::Integer(3),
-    )]);
-    assert_vectored_matches_serialize(&map);
-}
-
-#[test]
 fn test_resp3_null_bulk_string_vectored() {
     // In RESP3 mode, BulkString(None) should emit `_\r\n`.
     let mut buf = VectoredBuf::new();
@@ -661,15 +682,6 @@ fn test_resp3_null_array_vectored() {
     RespValue::null_array().serialize(&mut buf);
     let bytes = vectored_to_bytes(&mut buf);
     assert_eq!(bytes, b"_\r\n");
-}
-
-#[test]
-fn test_resp2_null_bulk_string_unchanged() {
-    // In RESP2 mode, BulkString(None) should still emit `$-1\r\n`.
-    let mut buf = VectoredBuf::new();
-    RespValue::null().serialize(&mut buf);
-    let bytes = vectored_to_bytes(&mut buf);
-    assert_eq!(bytes, b"$-1\r\n");
 }
 
 #[test]
@@ -729,7 +741,6 @@ fn test_serialize_large_verbatim_round_trips() {
     // Above the inline threshold the data goes out as its own segment.
     let data = Bytes::from(vec![b'x'; INLINE_PAYLOAD_THRESHOLD + 1]);
     let value = RespValue::verbatim_txt(data);
-    assert_vectored_matches_serialize(&value);
     let bytes = serialize_as(&value, ProtocolVersion::Resp3);
     assert_eq!(crate::Parser::parse(&bytes).unwrap(), (value, bytes.len()));
 }

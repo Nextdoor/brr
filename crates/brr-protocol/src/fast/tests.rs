@@ -70,21 +70,15 @@ fn test_parse_mget_spills_past_inline_args() {
 
 #[test]
 fn test_parse_args_at_inline_boundary() {
-    // Exactly INLINE_ARGS arguments must parse via the inline path. An MGET
-    // with INLINE_ARGS-1 keys (command name + keys == INLINE_ARGS) is the
-    // widest command that stays inline.
-    let key_count = INLINE_ARGS - 1;
-    let mut buf = format!("*{}\r\n$4\r\nMGET\r\n", key_count + 1).into_bytes();
-    for i in 0..key_count {
-        let key = format!("k{i}");
-        buf.extend_from_slice(format!("${}\r\n{}\r\n", key.len(), key).as_bytes());
-    }
+    // INLINE_ARGS arguments are the most that stay inline; one more spills.
+    for arg_count in [INLINE_ARGS, INLINE_ARGS + 1] {
+        let keys: Vec<String> = (1..arg_count).map(|i| format!("k{i}")).collect();
+        let keys: Vec<&[u8]> = keys.iter().map(String::as_bytes).collect();
+        let buf = frame(&[&[&b"MGET"[..]], &keys[..]].concat());
 
-    let (cmd, consumed) = parse_ok(&buf);
-    assert_eq!(consumed, buf.len());
-    match cmd {
-        Command::MGet { keys } => assert_eq!(keys.len(), key_count),
-        other => panic!("expected MGET, got {other:?}"),
+        let (cmd, consumed) = parse_ok(&buf);
+        assert_eq!(consumed, buf.len());
+        assert_eq!(cmd, Command::MGet { keys });
     }
 }
 
@@ -365,11 +359,37 @@ fn test_parse_mget_of_empty_keys() {
 }
 
 #[test]
-fn test_parse_with_trailing_data() {
-    let buf = b"*2\r\n$3\r\nGET\r\n$3\r\nfoo\r\n*1\r\n$4\r\nPING\r\n";
-    let (cmd, consumed) = parse_ok(buf);
-    assert_eq!(consumed, 22); // just the GET command
-    assert_eq!(cmd, Command::Get { key: b"foo" });
+fn test_parse_pipeline_by_consumed() {
+    // How the connection's read loop uses it: advance by `consumed` until the
+    // buffer holds only a partial frame.
+    let partial = &frame(&[b"GET", b"foo"])[..15];
+    let buf = [
+        &frame(&[b"GET", b"foo"])[..],
+        &frame(&[b"PING"]),
+        &frame(&[b"MGET", b"a", b"bb"]),
+        partial,
+    ]
+    .concat();
+
+    let mut commands = Vec::new();
+    let mut offset = 0;
+    while let Some((result, consumed)) = parse_command(&buf[offset..]) {
+        // Without this a parser that consumed nothing would loop for ever.
+        assert!(consumed > 0 && consumed <= buf.len() - offset);
+        commands.push(result.unwrap());
+        offset += consumed;
+    }
+    assert_eq!(
+        commands,
+        [
+            Command::Get { key: b"foo" },
+            Command::Ping { message: None },
+            Command::MGet {
+                keys: vec![b"a", b"bb"]
+            },
+        ]
+    );
+    assert_eq!(&buf[offset..], partial);
 }
 
 #[test]

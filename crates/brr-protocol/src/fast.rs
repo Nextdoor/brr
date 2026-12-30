@@ -1,8 +1,10 @@
 //! Zero-copy RESP command parser.
 //!
 //! Parses commands directly from the input buffer, returning borrowed
-//! `&[u8]` slices instead of allocating `Vec<u8>`. Returns `None` for
-//! incomplete frames (need more data).
+//! `&[u8]` slices instead of allocating `Vec<u8>`. This is the parser the
+//! server reads requests with. It returns `None` for incomplete frames, which
+//! need more data, and also for most malformed ones, which it does not tell
+//! apart.
 
 use smallvec::SmallVec;
 
@@ -17,8 +19,9 @@ const INLINE_ARGS: usize = 8;
 
 /// Parse one RESP command from the buffer without allocating key data.
 ///
-/// Returns `None` if the buffer does not contain a complete RESP array
-/// (need more data). Returns `Some((result, consumed))` when a complete
+/// Returns `None` if the buffer does not start with a complete RESP array of
+/// bulk strings: either it needs more data, or the frame is malformed and more
+/// data will not help. Returns `Some((result, consumed))` when a complete
 /// frame is found — `result` is either a parsed `Command` or an error
 /// for invalid/unknown commands.
 pub fn parse_command(buf: &[u8]) -> Option<(Result<Command<'_>, CommandError>, usize)> {
