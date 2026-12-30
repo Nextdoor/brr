@@ -91,6 +91,58 @@ fn test_release_wakes_front_waiter_fifo() {
 }
 
 #[test]
+fn test_surplus_permit_wakes_the_next_waiter() {
+    let limiter = ReadLimiter::new(2);
+    let (waker, _) = counting_waker();
+    let (waker_c, wake_c) = counting_waker();
+    let (waker_d, wake_d) = counting_waker();
+
+    let mut a = pin!(limiter.acquire());
+    let mut b = pin!(limiter.acquire());
+    let Poll::Ready(pa) = poll_once(&mut a, &waker) else {
+        panic!("first acquire must be immediate");
+    };
+    let Poll::Ready(pb) = poll_once(&mut b, &waker) else {
+        panic!("second acquire must be immediate");
+    };
+    let mut c = pin!(limiter.acquire());
+    let mut d = pin!(limiter.acquire());
+    assert!(poll_once(&mut c, &waker_c).is_pending());
+    assert!(poll_once(&mut d, &waker_d).is_pending());
+
+    // Both releases find c at the front, so neither wakes d.
+    drop(pa);
+    drop(pb);
+    assert_eq!(wake_c.wakes.load(Ordering::SeqCst), 2);
+    assert_eq!(wake_d.wakes.load(Ordering::SeqCst), 0);
+
+    // c takes one permit and must pass the wakeup on for the other.
+    let pc = poll_once(&mut c, &waker_c);
+    assert!(pc.is_ready());
+    assert_eq!(wake_d.wakes.load(Ordering::SeqCst), 1);
+    assert!(poll_once(&mut d, &waker_d).is_ready());
+}
+
+#[test]
+fn test_queued_waiter_is_woken_through_its_latest_waker() {
+    let limiter = ReadLimiter::new(1);
+    let (old_waker, old_wake) = counting_waker();
+    let (new_waker, new_wake) = counting_waker();
+
+    let mut a = pin!(limiter.acquire());
+    let Poll::Ready(pa) = poll_once(&mut a, &old_waker) else {
+        panic!("first acquire must be immediate");
+    };
+    let mut b = pin!(limiter.acquire());
+    assert!(poll_once(&mut b, &old_waker).is_pending());
+    assert!(poll_once(&mut b, &new_waker).is_pending());
+
+    drop(pa);
+    assert_eq!(new_wake.wakes.load(Ordering::SeqCst), 1);
+    assert_eq!(old_wake.wakes.load(Ordering::SeqCst), 0);
+}
+
+#[test]
 fn test_newcomer_does_not_barge_past_queue() {
     let limiter = ReadLimiter::new(1);
     let (waker, _) = counting_waker();

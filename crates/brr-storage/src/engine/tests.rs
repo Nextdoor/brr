@@ -1,11 +1,9 @@
 use super::*;
 
-/// Create a snapshot where all groups are None (no SST data).
-async fn empty_snapshot(num_groups: u32) -> KeyspaceEngineSnapshot {
-    let groups: Vec<Option<SlotGroupPaths>> = (0..num_groups).map(|_| None).collect();
+async fn open_snapshot(groups: Vec<Option<SlotGroupPaths>>) -> KeyspaceEngineSnapshot {
     KeyspaceEngineSnapshot::open_sstdb_grouped(
         "test_ks".to_string(),
-        num_groups,
+        groups.len() as u32,
         groups,
         &SnapshotOpenOptions {
             direct_io: false,
@@ -18,6 +16,60 @@ async fn empty_snapshot(num_groups: u32) -> KeyspaceEngineSnapshot {
     )
     .await
     .unwrap()
+}
+
+/// Create a snapshot where all groups are None (no SST data).
+async fn empty_snapshot(num_groups: u32) -> KeyspaceEngineSnapshot {
+    open_snapshot((0..num_groups).map(|_| None).collect()).await
+}
+
+#[tokio::test]
+async fn memory_usage_sums_every_group() {
+    let dir = tempfile::TempDir::new().unwrap();
+    let mut table = rocksdb::BlockBasedOptions::default();
+    table.set_bloom_filter(10.0, false);
+    let mut opts = rocksdb::Options::default();
+    opts.set_block_based_table_factory(&table);
+    opts.set_compression_type(rocksdb::DBCompressionType::Zstd);
+    opts.set_compression_options(-14, 3, 0, 4096);
+    opts.set_zstd_max_train_bytes(64 * 1024);
+    let group = |name: &str, keys: usize| {
+        let path = dir.path().join(name);
+        let mut writer = brr_testutil::sst::SstBuilder::new(path, &opts).unwrap();
+        for i in 0..keys {
+            let value = format!("user:{i:08}:name:{:08}:city:{:08}", i * 7919, i * 104_729);
+            writer
+                .put(format!("{i:08}").as_bytes(), value.as_bytes())
+                .unwrap();
+        }
+        Some(SlotGroupPaths {
+            base_paths: vec![writer.finish().unwrap()],
+        })
+    };
+    let small = open_snapshot(vec![group("a.sst", 2_000)])
+        .await
+        .memory_usage();
+    let large = open_snapshot(vec![group("b.sst", 5_000)])
+        .await
+        .memory_usage();
+    for usage in [&small, &large] {
+        assert!(usage.index_bytes > 0);
+        assert!(usage.bloom_filter_bytes > 0);
+        assert!(usage.compression_dict_bytes > 0);
+    }
+
+    let both = open_snapshot(vec![group("c.sst", 2_000), None, group("d.sst", 5_000)])
+        .await
+        .memory_usage();
+    assert_eq!(both.index_bytes, small.index_bytes + large.index_bytes);
+    assert_eq!(
+        both.bloom_filter_bytes,
+        small.bloom_filter_bytes + large.bloom_filter_bytes
+    );
+    assert_eq!(
+        both.compression_dict_bytes,
+        small.compression_dict_bytes + large.compression_dict_bytes
+    );
 }
 
 #[tokio::test]
