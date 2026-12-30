@@ -525,20 +525,6 @@ fn test_truncated_at_various_offsets() {
     });
 }
 
-/// Verify unsupported entry type (Merge) returns proper error.
-#[test]
-fn test_unsupported_merge_type() {
-    let err = brr_sstdb::Error::UnsupportedEntryType(0x2);
-    assert!(err.to_string().contains("0x02"));
-}
-
-/// Verify range deletions error variant.
-#[test]
-fn test_range_deletions_error() {
-    let err = brr_sstdb::Error::RangeDeletionsNotSupported;
-    assert!(err.to_string().contains("range deletions"));
-}
-
 /// Multi-file ReadOnlySstStore: 3 SSTs with disjoint key ranges.
 #[test]
 fn test_store_multi_file() {
@@ -915,35 +901,6 @@ fn test_negative_lookup_efficiency() {
     });
 }
 
-/// A snapshot SST containing tombstones is rejected at open time — snapshots
-/// are complete, so there is nothing beneath them for a tombstone to delete.
-#[test]
-fn test_rejects_sst_with_tombstones() {
-    brr_testutil::uring::start(async {
-        let dir = tempfile::tempdir().unwrap();
-
-        let sst = dir.path().join("snapshot.sst");
-        let opts = rocksdb::Options::default();
-        let mut builder = brr_testutil::sst::SstBuilder::new(&sst, &opts).unwrap();
-        builder.put(b"a", b"val").unwrap();
-        builder.delete(b"b").unwrap();
-        builder.finish().unwrap();
-
-        let result =
-            ReadOnlySstStore::open(&[sst], false, true, false, true, EntrySizeLimits::default())
-                .await;
-        let err = match result {
-            Err(e) => e,
-            Ok(_) => panic!("snapshot SST with tombstones should be rejected"),
-        };
-        let msg = err.to_string();
-        assert!(
-            msg.contains("tombstones"),
-            "error should mention tombstones: {msg}"
-        );
-    });
-}
-
 /// Lookups must still route correctly when bloom filters are absent.
 #[test]
 fn test_get_and_multi_get_without_bloom_filters() {
@@ -980,27 +937,6 @@ fn test_get_and_multi_get_without_bloom_filters() {
             results[4],
             Some(Bytes::from_static(b"val_b")),
             "duplicate slot should be preserved without bloom"
-        );
-    });
-}
-
-/// Overlapping SST files must be rejected at open time.
-#[test]
-fn test_rejects_overlapping_ssts() {
-    brr_testutil::uring::start(async {
-        let dir = tempfile::tempdir().unwrap();
-
-        let base_a = generate_sst(dir.path(), "base-a.sst", "k", 128);
-        let base_b = generate_sst(dir.path(), "base-b.sst", "k", 128);
-
-        let err = match ReadOnlySstStore::open_with_handle(&[base_a, base_b], false, true).await {
-            Ok(_) => panic!("overlapping SST files should be rejected"),
-            Err(err) => err,
-        };
-        assert!(
-            err.to_string()
-                .contains("overlapping SST files in snapshot"),
-            "unexpected error: {err}"
         );
     });
 }

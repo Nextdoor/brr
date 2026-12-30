@@ -27,7 +27,7 @@ db/corruption_test.cc,CorruptionTest,CorruptedDescriptor,n/a,,manifest descripto
 db/corruption_test.cc,CorruptionTest,CompactionInputError,n/a,,compaction recovery behavior is DB-only
 db/corruption_test.cc,CorruptionTest,CompactionInputErrorParanoid,n/a,,compaction paranoid mode is DB-only
 db/corruption_test.cc,CorruptionTest,UnrelatedKeys,n/a,,compaction corruption isolation is DB-only
-db/corruption_test.cc,CorruptionTest,RangeDeletionCorrupted,covered,crates/brr-sstdb/tests/integration.rs::test_range_deletions_error;crates/brr-sstfile/tests/rejection.rs::rejects_range_delete_marker_in_metaindex,range deletion markers are rejected locally
+db/corruption_test.cc,CorruptionTest,RangeDeletionCorrupted,covered,crates/brr-sstdb/tests/rocksdb_differences.rs::range_deletion_is_applied_by_rocksdb_and_rejected_by_brr;crates/brr-sstfile/tests/rejection.rs::rejects_range_delete_marker_in_metaindex,range deletion markers are rejected locally
 db/corruption_test.cc,CorruptionTest,FileSystemStateCorrupted,n/a,,filesystem state corruption injection is DB/env behavior outside the SST reader surface
 db/corruption_test.cc,CorruptionTest,ParanoidFileChecksOnFlush,n/a,,flush-time paranoid DB checks are out of scope
 db/corruption_test.cc,CorruptionTest,ParanoidFileChecksOnCompact,n/a,,compaction-time paranoid DB checks are out of scope

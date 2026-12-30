@@ -81,6 +81,9 @@ cargo test -p brr-sstdb ...
 - `crates/brr-sstdb/tests/integration.rs`
   Use for deterministic multi-file, corruption, overlap, tombstone, and scan edge cases.
 
+- `crates/brr-sstdb/tests/rocksdb_differences.rs`
+  Use for files that RocksDB and brr treat differently on purpose. Check both sides.
+
 - `crates/brr-sstdb/tests/compatibility.rs`
   Use for deterministic format/compression/checksum/index feature sweeps.
 
