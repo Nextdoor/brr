@@ -37,7 +37,7 @@
 //! Integration tests and unit tests cover what these cannot: brr's own INFO
 //! values and its replies with more than one node.
 //!
-//! Differences that brr accepts on purpose, or that have an open issue, are
+//! Differences that brr accepts, on purpose or as recorded in an issue, are
 //! listed in [`DIVERGENCES`] with the reason. Anything not listed fails the
 //! test, and so does a listed difference that no longer occurs, so the list
 //! cannot go stale. Because an entry is a pattern, every occurrence it
@@ -269,6 +269,25 @@ const SCRIPTS: &[Script] = &[
             "COMMAND FOO",
             "HELLO abc",
             "HELLO 0",
+            "EXISTS",
+            "ASKING x",
+            "READWRITE x",
+            "cluster foo",
+            "CLUSTER KEYSLOT a b",
+            "CLUSTER SLOTS x",
+            "SCAN 0 COUNT",
+            "SCAN 0 COUNT -1",
+            // `+5` and `005` are fewer than the 7 keys loaded, so that the page
+            // shows whether the count was used.
+            "SCAN 0 COUNT +5",
+            "SCAN 0 COUNT 005",
+            // brr's largest count, and the first one it rejects.
+            "SCAN 0 COUNT 100000",
+            "SCAN 0 COUNT 100001",
+            "SCAN 0 COUNT 9223372036854775807",
+            "SCAN 0 COUNT 18446744073709551615",
+            "SCAN 0 MATCH",
+            "SCAN 0 TYPE string",
             // Changes the keyspace on Valkey, so it comes after every
             // command that reads it.
             "SET scratch:x 1",
@@ -488,7 +507,7 @@ fn brr_facts() -> ServerFacts {
     }
 }
 
-/// A difference brr accepts on purpose, or one with an open issue.
+/// A difference brr accepts, on purpose or as recorded in an issue.
 struct Divergence {
     /// Glob over the Valkey version the recording came from.
     versions: &'static str,
@@ -535,6 +554,30 @@ const DIVERGENCES: &[Divergence] = &[
         kind: DiffKind::Type,
         brr: "-ERR unknown command 'SET'",
         why: "brr is read-only; writes are unknown commands",
+    },
+    Divergence {
+        versions: "*",
+        command: "SCAN 0 COUNT 100001",
+        path: "",
+        kind: DiffKind::Type,
+        brr: "-ERR SCAN COUNT exceeds maximum 100000",
+        why: "brr caps SCAN COUNT at 100000 (docs/specs/resp-protocol-server.md); Valkey takes any positive i64",
+    },
+    Divergence {
+        versions: "*",
+        command: "SCAN 0 COUNT 9223372036854775807",
+        path: "",
+        kind: DiffKind::Type,
+        brr: "-ERR SCAN COUNT exceeds maximum 100000",
+        why: "brr caps SCAN COUNT at 100000 (docs/specs/resp-protocol-server.md); Valkey takes any positive i64",
+    },
+    Divergence {
+        versions: "*",
+        command: "SCAN 0 COUNT 18446744073709551615",
+        path: "",
+        kind: DiffKind::Value,
+        brr: "-ERR SCAN COUNT exceeds maximum 100000",
+        why: "brr's cap on SCAN COUNT rejects it; Valkey rejects it because it is not an i64",
     },
     Divergence {
         versions: "*",
@@ -902,6 +945,54 @@ const DIVERGENCES: &[Divergence] = &[
         brr: "-ERR wrong number of arguments for 'CLUSTER KEYSLOT' command",
         why: "#55: error text differs",
     },
+    Divergence {
+        versions: "*",
+        command: "EXISTS",
+        path: "",
+        kind: DiffKind::Value,
+        brr: "-ERR wrong number of arguments for 'EXISTS' command",
+        why: "as #55: error text differs",
+    },
+    Divergence {
+        versions: "*",
+        command: "cluster foo",
+        path: "",
+        kind: DiffKind::Value,
+        brr: "-ERR unknown CLUSTER subcommand 'FOO'",
+        why: "as #55: error text differs",
+    },
+    Divergence {
+        versions: "*",
+        command: "CLUSTER KEYSLOT a b",
+        path: "",
+        kind: DiffKind::Value,
+        brr: "-ERR wrong number of arguments for 'CLUSTER KEYSLOT' command",
+        why: "#55: error text differs",
+    },
+    Divergence {
+        versions: "*",
+        command: "SCAN 0 COUNT",
+        path: "",
+        kind: DiffKind::Value,
+        brr: "-ERR syntax error: COUNT requires a numeric argument",
+        why: "as #55: error text differs",
+    },
+    Divergence {
+        versions: "*",
+        command: "SCAN 0 COUNT -1",
+        path: "",
+        kind: DiffKind::Value,
+        brr: "-ERR value is not an integer or out of range",
+        why: "as #55: error text differs",
+    },
+    Divergence {
+        versions: "*",
+        command: "SCAN 0 MATCH",
+        path: "",
+        kind: DiffKind::Value,
+        brr: "-ERR syntax error: MATCH requires a pattern argument",
+        why: "as #55: error text differs",
+    },
     // ---- #56: arguments Valkey rejects and brr accepts. ----
     Divergence {
         versions: "*",
@@ -926,7 +1017,7 @@ const DIVERGENCES: &[Divergence] = &[
         kind: DiffKind::Type,
         brr: "*2[$\"290271069732865\", *1[$\"bench:key1\"]]",
         why: "#56: brr accepts the arguments (the cursor is brr's encoding for the \
-              test state; re-bless if that encoding changes)",
+              test state; update it here if that encoding changes)",
     },
     Divergence {
         versions: "*",
@@ -943,6 +1034,65 @@ const DIVERGENCES: &[Divergence] = &[
         kind: DiffKind::Type,
         brr: "*0[]",
         why: "#56: brr accepts the arguments",
+    },
+    Divergence {
+        versions: "*",
+        command: "ASKING x",
+        path: "",
+        kind: DiffKind::Type,
+        brr: "+OK",
+        why: "#56: brr accepts the arguments",
+    },
+    Divergence {
+        versions: "*",
+        command: "READWRITE x",
+        path: "",
+        kind: DiffKind::Type,
+        brr: "+OK",
+        why: "#56: brr accepts the arguments",
+    },
+    Divergence {
+        versions: "*",
+        command: "CLUSTER SLOTS x",
+        path: "",
+        kind: DiffKind::Type,
+        brr: "*1[*3[:0, :16383, *4[$\"127.0.0.1\", :6379, $\"127.0.0.1:6379\", *0[]]]]",
+        why: "as #56: brr accepts the arguments (RESP2)",
+    },
+    Divergence {
+        versions: "*",
+        command: "CLUSTER SLOTS x",
+        path: "",
+        kind: DiffKind::Type,
+        brr: "*1[*3[:0, :16383, *4[$\"127.0.0.1\", :6379, $\"127.0.0.1:6379\", %0[]]]]",
+        why: "as #56: brr accepts the arguments (RESP3)",
+    },
+    Divergence {
+        versions: "*",
+        command: "SCAN 0 COUNT +5",
+        path: "",
+        kind: DiffKind::Type,
+        brr: "*2[$\"290271069732869\", *5[$\"bench:key1\", $\"bench:key2\", $\"bench:key3\", $\"bench:{same}:empty\", $\"bench:{same}:key1\"]]",
+        why: "as #56: brr accepts the arguments (the cursor is brr's encoding for the \
+              test state; update it here if that encoding changes)",
+    },
+    Divergence {
+        versions: "*",
+        command: "SCAN 0 COUNT 005",
+        path: "",
+        kind: DiffKind::Type,
+        brr: "*2[$\"290271069732869\", *5[$\"bench:key1\", $\"bench:key2\", $\"bench:key3\", $\"bench:{same}:empty\", $\"bench:{same}:key1\"]]",
+        why: "as #56: brr accepts the arguments (the cursor is brr's encoding for the \
+              test state; update it here if that encoding changes)",
+    },
+    // ---- Options brr does not implement. ----
+    Divergence {
+        versions: "*",
+        command: "SCAN 0 TYPE string",
+        path: "",
+        kind: DiffKind::Type,
+        brr: "-ERR syntax error: unexpected argument 'TYPE'",
+        why: "brr has no SCAN TYPE option; every value it holds is a string",
     },
 ];
 

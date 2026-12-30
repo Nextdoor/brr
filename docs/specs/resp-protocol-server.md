@@ -54,7 +54,7 @@ ID, are masked only where a reply reports them and only when they are that
 server's values (the client ID: any positive integer), and INFO is compared
 by layout, section and field names, and values (the few that differ
 between any two processes, such as uptime, only by shape). A
-difference brr keeps on purpose, or one with an open issue, must be listed
+difference brr keeps, on purpose or as recorded in an issue, must be listed
 in the test's `DIVERGENCES` with the reason. A new difference, or a listed
 one that no longer occurs, fails the test, and so does a change in which
 versions, protocols and commands a listed difference occurs on (pinned in

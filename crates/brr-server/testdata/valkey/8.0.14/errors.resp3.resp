@@ -47,5 +47,89 @@ _
 -ERR unknown subcommand 'FOO'. Try COMMAND HELP.
 -ERR Protocol version is not an integer or out of range
 -NOPROTO unsupported protocol version
+-ERR wrong number of arguments for 'exists' command
+-ERR wrong number of arguments for 'asking' command
+-ERR wrong number of arguments for 'readwrite' command
+-ERR unknown subcommand 'foo'. Try CLUSTER HELP.
+-ERR wrong number of arguments for 'cluster|keyslot' command
+-ERR wrong number of arguments for 'cluster|slots' command
+-ERR syntax error
+-ERR syntax error
+-ERR value is not an integer or out of range
+-ERR value is not an integer or out of range
+*2
+$1
+0
+*7
+$10
+bench:key1
+$10
+bench:key2
+$18
+bench:{same}:empty
+$17
+bench:{same}:key2
+$17
+bench:{same}:key3
+$17
+bench:{same}:key1
+$10
+bench:key3
+*2
+$1
+0
+*7
+$10
+bench:key1
+$10
+bench:key2
+$18
+bench:{same}:empty
+$17
+bench:{same}:key2
+$17
+bench:{same}:key3
+$17
+bench:{same}:key1
+$10
+bench:key3
+*2
+$1
+0
+*7
+$10
+bench:key1
+$10
+bench:key2
+$18
+bench:{same}:empty
+$17
+bench:{same}:key2
+$17
+bench:{same}:key3
+$17
+bench:{same}:key1
+$10
+bench:key3
+-ERR value is not an integer or out of range
+-ERR syntax error
+*2
+$1
+0
+*7
+$10
+bench:key1
+$10
+bench:key2
+$18
+bench:{same}:empty
+$17
+bench:{same}:key2
+$17
+bench:{same}:key3
+$17
+bench:{same}:key1
+$10
+bench:key3
 +OK
 -ERR Syntax error in HELLO option '4'
