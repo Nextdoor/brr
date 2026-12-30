@@ -1,8 +1,7 @@
 //! Integration tests for brr-valkey-loader using testcontainers.
 //!
-//! These tests require a running Docker daemon. They are automatically skipped
-//! when Docker is not available (e.g. in CI environments without Docker or
-//! development machines without the Docker socket).
+//! These tests need a running Docker daemon. Without one they are skipped, or
+//! fail when `CI` is set; see [`brr_testutil::docker::available`].
 
 use brr_testgen::{generate_test_data, TestDataConfig};
 use brr_valkey_loader::{load_manifest_to_valkey, LoadConfig};
@@ -17,11 +16,6 @@ use testcontainers_modules::testcontainers::GenericImage;
 fn redis_image() -> GenericImage {
     GenericImage::new("public.ecr.aws/docker/library/redis", "7")
         .with_wait_for(WaitFor::message_on_stdout("Ready to accept connections"))
-}
-
-/// Returns true if Docker is available (the socket exists and is usable).
-fn docker_available() -> bool {
-    std::path::Path::new("/var/run/docker.sock").exists()
 }
 
 /// Start a testcontainer with retries to handle transient Docker pull failures
@@ -60,8 +54,7 @@ where
 /// Start a Redis container, or return None if Docker is unavailable.
 async fn start_redis(
 ) -> Option<testcontainers_modules::testcontainers::ContainerAsync<GenericImage>> {
-    if !docker_available() {
-        eprintln!("SKIPPED: Docker not available (no /var/run/docker.sock)");
+    if !brr_testutil::docker::available() {
         return None;
     }
     Some(start_with_retry(redis_image, 3).await.unwrap())

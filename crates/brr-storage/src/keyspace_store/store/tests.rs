@@ -189,50 +189,6 @@ async fn test_snapshot_identifier_advances_on_publish() {
     );
 }
 
-// ========================================================================
-// Sanitize Version Tests
-// ========================================================================
-
-#[test]
-fn test_sanitize_version_safe_strings() {
-    assert_eq!(KeyspaceStore::sanitize_version("v1.0.0"), "v1.0.0");
-    assert_eq!(KeyspaceStore::sanitize_version("2024-01-15"), "2024-01-15");
-    assert_eq!(
-        KeyspaceStore::sanitize_version("abc_123-def"),
-        "abc_123-def"
-    );
-    assert_eq!(
-        KeyspaceStore::sanitize_version("release.2024.Q1"),
-        "release.2024.Q1"
-    );
-}
-
-#[test]
-fn test_sanitize_version_path_traversal() {
-    assert_eq!(
-        KeyspaceStore::sanitize_version("../../../etc/passwd"),
-        ".._.._.._etc_passwd"
-    );
-    assert_eq!(
-        KeyspaceStore::sanitize_version("../../other"),
-        ".._.._other"
-    );
-    assert_eq!(KeyspaceStore::sanitize_version("./current"), "._current");
-}
-
-#[test]
-fn test_sanitize_version_special_chars() {
-    assert_eq!(KeyspaceStore::sanitize_version("v1/2/3"), "v1_2_3");
-    assert_eq!(KeyspaceStore::sanitize_version("v1:2:3"), "v1_2_3");
-    assert_eq!(KeyspaceStore::sanitize_version("v1 2 3"), "v1_2_3");
-    assert_eq!(KeyspaceStore::sanitize_version("v1@2#3$4"), "v1_2_3_4");
-}
-
-#[test]
-fn test_sanitize_version_empty() {
-    assert_eq!(KeyspaceStore::sanitize_version(""), "");
-}
-
 #[test]
 fn test_staging_dir_unchanged() {
     let tmp = TempDir::new().unwrap();
@@ -255,6 +211,8 @@ fn test_was_queried_within() {
 
     // Should be within window
     assert!(store.was_queried_within(Duration::from_secs(60)));
+    // A window under one second truncates to zero, which nothing is within.
+    assert!(!store.was_queried_within(Duration::from_millis(999)));
 }
 
 #[test]

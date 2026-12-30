@@ -283,32 +283,6 @@ pub struct KeyspaceStore {
 }
 
 impl KeyspaceStore {
-    /// Sanitize a version string to prevent path traversal attacks.
-    ///
-    /// Only allows alphanumeric characters, hyphens, underscores, and periods.
-    /// Invalid characters are replaced with underscores to ensure filesystem safety.
-    ///
-    /// # Examples
-    ///
-    /// ```
-    /// # use brr_storage::keyspace_store::KeyspaceStore;
-    /// # let sanitized = KeyspaceStore::sanitize_version("v1.0.0");
-    /// assert_eq!(KeyspaceStore::sanitize_version("v1.0.0"), "v1.0.0");
-    /// assert_eq!(KeyspaceStore::sanitize_version("../etc/passwd"), ".._etc_passwd");
-    /// ```
-    pub fn sanitize_version(version: &str) -> String {
-        version
-            .chars()
-            .map(|c| {
-                if c.is_alphanumeric() || c == '-' || c == '_' || c == '.' {
-                    c
-                } else {
-                    '_'
-                }
-            })
-            .collect()
-    }
-
     /// Create a new keyspace store in Initializing state without storage.
     ///
     /// Use this when creating a new keyspace that will be populated via `update()`.
@@ -513,10 +487,8 @@ impl KeyspaceStore {
 
     /// Check if this keyspace was queried within the given duration.
     ///
-    /// Note: comparison is at second granularity (sub-second components of
-    /// `window` are truncated). See the
-    /// `test_sub_second_protection_window_truncates_to_zero` reconciler
-    /// test for the pinned-down boundary behavior.
+    /// The comparison is at second granularity: the sub-second part of `window`
+    /// is dropped, so a window under one second never matches.
     pub fn was_queried_within(&self, window: Duration) -> bool {
         let last = MonotonicRefSecs::from_raw(self.last_query_secs.load(Ordering::Relaxed));
         if last.is_never() {
