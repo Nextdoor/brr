@@ -102,13 +102,22 @@
           # appended to any caller-set LSAN_OPTIONS, a caller-provided
           # suppressions= wins, and the wrapper still works outside a checkout.
           # The path is quoted for the sanitizer's own option parser, which
-          # splits on spaces and colons.
+          # splits on spaces and colons. That parser has no escape for the
+          # quote character, so use the one the path does not contain.
           case "''${LSAN_OPTIONS:-}" in
             suppressions=*|*" suppressions="*|*:suppressions=*) ;;
             *)
               repo_root=$(${pkgs.git}/bin/git rev-parse --show-toplevel 2>/dev/null) || repo_root=""
               if [ -n "$repo_root" ] && [ -f "$repo_root/.lsan-suppressions" ]; then
-                export LSAN_OPTIONS="''${LSAN_OPTIONS:+$LSAN_OPTIONS }suppressions='$repo_root/.lsan-suppressions'"
+                case "$repo_root" in
+                  *"'"*'"'*|*'"'*"'"*)
+                    echo "cargo asan: cannot load .lsan-suppressions from a path with both quote characters: $repo_root" >&2
+                    exit 1
+                    ;;
+                  *"'"*) lsan_quote='"' ;;
+                  *) lsan_quote="'" ;;
+                esac
+                export LSAN_OPTIONS="''${LSAN_OPTIONS:+$LSAN_OPTIONS }suppressions=$lsan_quote$repo_root/.lsan-suppressions$lsan_quote"
               fi
               ;;
           esac

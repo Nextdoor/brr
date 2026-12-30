@@ -460,6 +460,19 @@ fn oversize_entry_is_read_by_rocksdb_and_fails_reads_in_brr() {
             .await
             .unwrap();
         assert_eq!(brr_entries(&exact).await, entries(expected));
+        // Every read accepts an entry exactly at the limits.
+        let value = Some(&b"seven b"[..]);
+        assert_eq!(exact.get(b"four").await.unwrap().as_deref(), value);
+        assert!(exact.exists(b"four").await.unwrap());
+        let batch = exact.multi_get(&[b"four"]).await.unwrap();
+        let batch: Vec<Option<&[u8]>> = batch.iter().map(Option::as_deref).collect();
+        assert_eq!(batch, [value]);
+        let page = exact
+            .scan_positioned(EngineScanCursor::START, 100)
+            .await
+            .unwrap();
+        assert_eq!(page.keys, [b"four"]);
+        assert_eq!(page.next, None);
 
         let short_key = open_with_limits(&paths, EntrySizeLimits::new(3, 7))
             .await
