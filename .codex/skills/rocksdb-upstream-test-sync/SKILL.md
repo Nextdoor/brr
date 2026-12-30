@@ -84,6 +84,9 @@ cargo test -p brr-sstdb ...
 - `crates/brr-sstdb/tests/rocksdb_differences.rs`
   Use for files that RocksDB and brr treat differently on purpose. Check both sides.
 
+- `crates/brr-sstdb/tests/rocksdb_comparator.rs`
+  The same, for a custom comparator. It runs without the leak check, because the rocksdb crate leaks the comparator.
+
 - `crates/brr-sstdb/tests/compatibility.rs`
   Use for deterministic format/compression/checksum/index feature sweeps.
 
