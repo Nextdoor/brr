@@ -192,18 +192,21 @@ fn test_decode_footer_rejects_bad_magic_number() {
 }
 
 #[test]
-fn test_decode_footer_rejects_unsupported_format_version() {
-    let footer = build_footer_v5(
-        ChecksumType::NoChecksum,
-        BlockHandle { offset: 1, size: 2 },
-        BlockHandle { offset: 3, size: 4 },
-        1,
-    );
+fn test_decode_footer_rejects_unsupported_format_versions() {
+    for version in [0, 1, 2, 3, 4, 8, u32::MAX] {
+        let footer = build_footer_v5(
+            ChecksumType::NoChecksum,
+            BlockHandle { offset: 1, size: 2 },
+            BlockHandle { offset: 3, size: 4 },
+            version,
+        );
 
-    let err = decode_footer(&footer, 4096).unwrap_err();
-    match err {
-        Error::Format(message) => assert!(message.contains("unsupported format version: 1")),
-        other => panic!("expected unsupported format version error, got {other:?}"),
+        let err = decode_footer(&footer, 4096).unwrap_err();
+        let expected = format!("unsupported format version: {version},");
+        assert!(
+            matches!(err, Error::Format(ref message) if message.starts_with(&expected)),
+            "version {version}: {err:?}"
+        );
     }
 }
 

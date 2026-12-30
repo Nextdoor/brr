@@ -81,12 +81,29 @@ pub(crate) fn build_uncompressed_full_filter_sst(
     name: &str,
     entries: &[(&[u8], &[u8])],
 ) -> PathBuf {
+    build_full_filter_sst(dir, name, entries, ChecksumType::NoChecksum)
+}
+
+pub(crate) fn build_crc32c_full_filter_sst(
+    dir: &Path,
+    name: &str,
+    entries: &[(&[u8], &[u8])],
+) -> PathBuf {
+    build_full_filter_sst(dir, name, entries, ChecksumType::CRC32c)
+}
+
+fn build_full_filter_sst(
+    dir: &Path,
+    name: &str,
+    entries: &[(&[u8], &[u8])],
+    checksum_type: ChecksumType,
+) -> PathBuf {
     let path = dir.join(name);
     let mut options = Options::default();
     let mut block_options = BlockBasedOptions::default();
     block_options.set_index_type(rocksdb::BlockBasedIndexType::BinarySearch);
     block_options.set_bloom_filter(10.0, false);
-    block_options.set_checksum_type(ChecksumType::NoChecksum);
+    block_options.set_checksum_type(checksum_type);
     options.set_block_based_table_factory(&block_options);
     options.set_compression_type(DBCompressionType::None);
 
@@ -386,6 +403,32 @@ pub(crate) fn build_dict_compressed_sst(
     let mut builder = brr_testutil::sst::SstBuilder::new(&path, &options).unwrap();
     for (key, value) in entries {
         builder.put(key, value).unwrap();
+    }
+    builder.finish().unwrap();
+    path
+}
+
+/// An SST with every kind of block that open reads apart from filters,
+/// including several index partitions.
+pub(crate) fn build_crc32c_dict_partitioned_index_sst(dir: &Path, name: &str) -> PathBuf {
+    let path = dir.join(name);
+    let mut options = Options::default();
+    let mut block_options = BlockBasedOptions::default();
+    block_options.set_index_type(rocksdb::BlockBasedIndexType::TwoLevelIndexSearch);
+    block_options.set_metadata_block_size(128);
+    block_options.set_block_size(128);
+    block_options.set_checksum_type(ChecksumType::CRC32c);
+    options.set_block_based_table_factory(&block_options);
+    options.set_compression_type(DBCompressionType::Zstd);
+    options.set_compression_options(-14, 6, 0, 16384);
+    options.set_zstd_max_train_bytes(65536);
+
+    let mut builder = brr_testutil::sst::SstBuilder::new(&path, &options).unwrap();
+    for i in 0..128 {
+        let value = format!("common-prefix trained-dict payload {i:03} repeated repeated repeated");
+        builder
+            .put(format!("k{i:03}").as_bytes(), value.as_bytes())
+            .unwrap();
     }
     builder.finish().unwrap();
     path

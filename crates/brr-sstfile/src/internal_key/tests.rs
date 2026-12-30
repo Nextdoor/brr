@@ -82,3 +82,12 @@ fn test_extract_value_type_wide_column_entity() {
 fn test_extract_value_type_short_key() {
     assert_eq!(extract_value_type(b"hi"), None);
 }
+
+#[test]
+fn test_extract_value_type_exact_trailer() {
+    // An empty user key is legal, so the key is only its 8-byte trailer.
+    let key = make_internal_key(b"", 0x0, 7);
+    assert_eq!(key.len(), INTERNAL_KEY_TRAILER_LEN);
+    assert_eq!(extract_value_type(&key), Some(ValueType::Deletion));
+    assert_eq!(extract_value_type(&key[1..]), None);
+}

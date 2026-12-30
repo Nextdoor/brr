@@ -199,15 +199,12 @@ impl ScanState {
         self.entry_idx += 1;
     }
 
-    /// Current block and coarse position token suitable for cursor encoding.
-    fn position(&self) -> (u32, u32) {
+    /// Current block and coarse position token suitable for encoding in a cursor
+    /// whose fields are sized for `cursor_blocks` blocks.
+    fn position(&self, cursor_blocks: u32) -> (u32, u32) {
         (
             self.block_idx,
-            quantize_entry_idx_to_position_token(
-                self.entry_idx,
-                self.entries.len(),
-                self.num_blocks,
-            ),
+            quantize_entry_idx_to_position_token(self.entry_idx, self.entries.len(), cursor_blocks),
         )
     }
 }
@@ -467,9 +464,9 @@ impl<R: BlockReader> StoreHandleInner<R> {
             .filter(|_| self.store.use_bloom_filters);
 
         // Bloom-first ordering: probe before the resident mmap check. A
-        // negative is definitive (no false negatives over a complete
-        // snapshot), so it skips the residency-probe syscall outright, at
-        // the cost of one probe on every hit.
+        // negative is treated as definitive (sstdb.md's "Bloom-First Ordering"
+        // gives the one exception), so it skips the residency-probe syscall
+        // outright, at the cost of one probe on every hit.
         if self.store.bloom_filters_first {
             if let Some(bloom) = bloom {
                 if !bloom.may_contain(key) {
@@ -627,15 +624,26 @@ impl<R: BlockReader> StoreHandleInner<R> {
         cursor: EngineScanCursor,
         limit: usize,
     ) -> brr_sstfile::Result<PositionedScanResult> {
+        self.scan_positioned_sized(cursor, limit, self.store.index.num_blocks())
+            .await
+    }
+
+    /// [`Self::scan_positioned`] with cursor fields sized for `cursor_blocks`
+    /// blocks. A cursor is coarse only in stores with millions of blocks, so
+    /// tests pass a large count here to reach that case with a small store.
+    async fn scan_positioned_sized(
+        &self,
+        cursor: EngineScanCursor,
+        limit: usize,
+        cursor_blocks: u32,
+    ) -> brr_sstfile::Result<PositionedScanResult> {
         if limit > POSITIONED_SCAN_MAX_KEYS {
             return Err(brr_sstfile::Error::Format(format!(
                 "SCAN COUNT exceeds maximum {POSITIONED_SCAN_MAX_KEYS}"
             )));
         }
 
-        let num_blocks = self.store.index.num_blocks();
-
-        if num_blocks == 0 {
+        if self.store.index.num_blocks() == 0 {
             return Ok(PositionedScanResult {
                 keys: Vec::new(),
                 next: None,
@@ -649,10 +657,10 @@ impl<R: BlockReader> StoreHandleInner<R> {
         }
 
         let mut state = if cursor.is_start() {
-            self.init_scan_state(0, 0).await?
+            self.init_scan_state(0, 0, cursor_blocks).await?
         } else {
-            let decoded = decode_position(cursor, num_blocks);
-            self.init_scan_state(decoded.block_idx, decoded.position_token)
+            let decoded = decode_position(cursor, cursor_blocks);
+            self.init_scan_state(decoded.block_idx, decoded.position_token, cursor_blocks)
                 .await?
         };
 
@@ -660,7 +668,7 @@ impl<R: BlockReader> StoreHandleInner<R> {
         loop {
             self.ensure_scan_current(&mut state).await?;
 
-            let prospective_next = encode_next_cursor(&state, num_blocks);
+            let prospective_next = encode_next_cursor(&state, cursor_blocks);
             if keys.len() >= limit && prospective_next != Some(cursor) {
                 return Ok(PositionedScanResult {
                     keys,
@@ -694,6 +702,7 @@ impl<R: BlockReader> StoreHandleInner<R> {
         &self,
         start_block: u32,
         start_position_token: u32,
+        cursor_blocks: u32,
     ) -> brr_sstfile::Result<ScanState> {
         let num_blocks = self.store.index.num_blocks();
 
@@ -709,7 +718,7 @@ impl<R: BlockReader> StoreHandleInner<R> {
 
         let entries = self.load_scan_block(start_block).await?;
         let start_entry_idx =
-            decode_position_token_to_entry_idx(start_position_token, entries.len(), num_blocks);
+            decode_position_token_to_entry_idx(start_position_token, entries.len(), cursor_blocks);
         Ok(ScanState {
             entry_idx: start_entry_idx,
             entries,
@@ -825,10 +834,10 @@ impl<R: BlockReader> StoreHandleInner<R> {
 /// Encode the next cursor from the current scan state.
 ///
 /// `None` means the store is fully exhausted.
-fn encode_next_cursor(state: &ScanState, num_blocks: u32) -> Option<EngineScanCursor> {
+fn encode_next_cursor(state: &ScanState, cursor_blocks: u32) -> Option<EngineScanCursor> {
     state.current()?;
-    let (block_idx, position_token) = state.position();
-    Some(encode_position(block_idx, position_token, num_blocks))
+    let (block_idx, position_token) = state.position(cursor_blocks);
+    Some(encode_position(block_idx, position_token, cursor_blocks))
 }
 
 async fn open_uring_readers_for_metas(

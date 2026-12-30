@@ -160,10 +160,20 @@ impl BloomFilter {
     /// RocksDB to reject the SST. Instead, RocksDB degrades the filter to an
     /// "always maybe present" implementation. We mirror that behavior here so
     /// filter metadata issues do not block opening an otherwise readable SST.
+    ///
+    /// Blocks with no filter bits ahead of the metadata are handled as RocksDB
+    /// handles a full filter: an empty block is ignored, and a block of up to
+    /// `METADATA_LEN` bytes is a filter with no keys added. For a filter
+    /// partition, `SstReader` turns that always-false result into always-true.
     pub fn from_block_rocksdb_compatible(data: Bytes) -> Result<CompatBloomFilter> {
-        if data.len() < METADATA_LEN {
+        if data.is_empty() {
+            return Ok(CompatBloomFilter::AlwaysTrue(
+                "empty bloom filter block".into(),
+            ));
+        }
+        if data.len() <= METADATA_LEN {
             return Ok(CompatBloomFilter::AlwaysFalse(
-                "bloom filter block too short for metadata".into(),
+                "bloom filter block has no filter bits".into(),
             ));
         }
 

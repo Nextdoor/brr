@@ -234,11 +234,15 @@ fn test_encode_next_cursor_consumed_entries_is_none() {
 struct ResidentCountingReader {
     data: Bytes,
     file_id: u64,
+    /// Whether every block is in the page cache, or none is.
+    resident: bool,
     resident_probes: std::cell::Cell<usize>,
+    reads: std::cell::Cell<usize>,
 }
 
 impl BlockReader for ResidentCountingReader {
     async fn read_exact_at(&self, offset: u64, len: usize) -> std::io::Result<Bytes> {
+        self.reads.set(self.reads.get() + 1);
         let start = offset as usize;
         Ok(self.data.slice(start..start + len))
     }
@@ -254,30 +258,35 @@ impl BlockReader for ResidentCountingReader {
     fn resident_slice(&self, offset: u64, len: usize) -> Option<&[u8]> {
         self.resident_probes.set(self.resident_probes.get() + 1);
         let start = offset as usize;
-        self.data.get(start..start + len)
+        self.data.get(start..start + len).filter(|_| self.resident)
     }
 }
 
-/// Write a bloom-filtered SST holding `alpha` and `omega` and open it as a
-/// store whose single reader is a [`ResidentCountingReader`].
-async fn open_counting_store(
-    dir: &std::path::Path,
-    bloom_filters_first: bool,
-) -> StoreHandleInner<ResidentCountingReader> {
-    let path = dir.join(format!("bloom-order-{bloom_filters_first}.sst"));
+/// Write a bloom-filtered SST holding `alpha` and `omega`.
+fn write_filtered_sst(path: &std::path::Path) {
     let mut opts = rocksdb::Options::default();
     let mut block_opts = rocksdb::BlockBasedOptions::default();
     block_opts.set_bloom_filter(10.0, false);
+    // Lets tests rewrite blocks without fixing up their checksums.
+    block_opts.set_checksum_type(rocksdb::ChecksumType::NoChecksum);
     opts.set_block_based_table_factory(&block_opts);
-    let mut builder = brr_testutil::sst::SstBuilder::new(&path, &opts).unwrap();
+    let mut builder = brr_testutil::sst::SstBuilder::new(path, &opts).unwrap();
     builder.put(b"alpha", b"one").unwrap();
     builder.put(b"omega", b"last").unwrap();
     builder.finish().unwrap();
+}
 
+/// Open `path` as a store whose single reader is a [`ResidentCountingReader`].
+async fn open_counting_store(
+    path: &std::path::Path,
+    verify_checksums: bool,
+    bloom_filters_first: bool,
+    resident: bool,
+) -> StoreHandleInner<ResidentCountingReader> {
     let mut store = ReadOnlySstStore::open(
-        std::slice::from_ref(&path),
+        &[path.to_path_buf()],
         false,
-        true,
+        verify_checksums,
         false,
         true,
         brr_sstfile::EntrySizeLimits::default(),
@@ -286,9 +295,11 @@ async fn open_counting_store(
     .unwrap();
     store.set_bloom_filters_first(bloom_filters_first);
     let reader = ResidentCountingReader {
-        data: Bytes::from(std::fs::read(&path).unwrap()),
+        data: Bytes::from(std::fs::read(path).unwrap()),
         file_id: store.metas[0].file_id,
+        resident,
         resident_probes: std::cell::Cell::new(0),
+        reads: std::cell::Cell::new(0),
     };
     StoreHandleInner::new(Arc::new(store), vec![reader]).unwrap()
 }
@@ -299,7 +310,9 @@ async fn open_counting_store(
 #[cfg_attr(miri, ignore = "builds a RocksDB fixture (FFI)")]
 async fn test_default_ordering_probes_residency_for_absent_key() {
     let dir = tempfile::tempdir().unwrap();
-    let inner = open_counting_store(dir.path(), false).await;
+    let path = dir.path().join("f.sst");
+    write_filtered_sst(&path);
+    let inner = open_counting_store(&path, true, false, true).await;
 
     assert_eq!(inner.get(b"middle").await.unwrap(), None);
     assert_eq!(inner.readers[0].resident_probes.get(), 1);
@@ -311,7 +324,9 @@ async fn test_default_ordering_probes_residency_for_absent_key() {
 #[cfg_attr(miri, ignore = "builds a RocksDB fixture (FFI)")]
 async fn test_bloom_first_skips_residency_probe_for_absent_key() {
     let dir = tempfile::tempdir().unwrap();
-    let inner = open_counting_store(dir.path(), true).await;
+    let path = dir.path().join("f.sst");
+    write_filtered_sst(&path);
+    let inner = open_counting_store(&path, true, true, true).await;
 
     assert_eq!(inner.get(b"middle").await.unwrap(), None);
     assert_eq!(
@@ -325,4 +340,332 @@ async fn test_bloom_first_skips_residency_probe_for_absent_key() {
         Some(b"one".as_slice())
     );
     assert_eq!(inner.readers[0].resident_probes.get(), 1);
+}
+
+/// Replace the full filter block of a [`write_filtered_sst`] file with `body`.
+async fn replace_full_filter(path: &std::path::Path, body: &[u8]) {
+    let reader = brr_sstfile::TokioBlockReader::open(path).await.unwrap();
+    let sst = brr_sstfile::SstReader::open(reader).await.unwrap();
+    let metaindex_handle = sst.footer().metaindex_handle;
+    let metaindex = brr_sstfile::read_and_verify_block(
+        sst.reader(),
+        sst.footer(),
+        metaindex_handle,
+        None,
+        true,
+    )
+    .await
+    .unwrap();
+    let handle = brr_sstfile::Block::new(metaindex.clone())
+        .unwrap()
+        .get_raw(b"fullfilter.rocksdb.BuiltinBloomFilter")
+        .unwrap()
+        .expect("fixture must have a full filter");
+    // The handle is two varints. Two keys fill one 64-byte cache line, so with
+    // the 5 bytes of metadata the size takes a single byte.
+    let (size, offset) = handle.split_last().unwrap();
+    assert_eq!(*size, 69);
+    let offset = offset
+        .iter()
+        .rev()
+        .fold(0, |acc, byte| (acc << 7) | usize::from(byte & 0x7f));
+    let handle_at = metaindex
+        .windows(handle.len())
+        .position(|window| window == handle)
+        .unwrap();
+
+    let mut file = std::fs::read(path).unwrap();
+    let size_at = metaindex_handle.offset as usize + handle_at + handle.len() - 1;
+    file[size_at] = body.len() as u8;
+    // The trailer: no compression, and a checksum that is not verified.
+    let block = [body, &[0; 5]].concat();
+    file[offset..offset + block.len()].copy_from_slice(&block);
+    std::fs::write(path, file).unwrap();
+}
+
+/// An empty full filter is ignored. One with no filter bits hides every key,
+/// except that the default ordering finds keys in a resident block first.
+#[tokio::test]
+#[cfg_attr(miri, ignore = "builds a RocksDB fixture (FFI)")]
+async fn test_lookups_behind_a_full_filter_without_filter_bits() {
+    const EMPTY: &[u8] = &[];
+    const METADATA_ONLY: &[u8] = &[0xFF, 0, 6, 0, 0];
+
+    // (filter, bloom first, resident, key found, blocks read)
+    for (body, bloom_filters_first, resident, found, reads) in [
+        (EMPTY, false, false, true, 1),
+        (EMPTY, true, false, true, 1),
+        (EMPTY, false, true, true, 0),
+        (EMPTY, true, true, true, 0),
+        (METADATA_ONLY, false, false, false, 0),
+        (METADATA_ONLY, true, false, false, 0),
+        (METADATA_ONLY, false, true, true, 0),
+        (METADATA_ONLY, true, true, false, 0),
+    ] {
+        let case = format!("{body:?} first={bloom_filters_first} resident={resident}");
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("f.sst");
+        write_filtered_sst(&path);
+        replace_full_filter(&path, body).await;
+        let expected = |value: &'static [u8]| found.then(|| Bytes::from_static(value));
+
+        let inner = open_counting_store(&path, true, bloom_filters_first, resident).await;
+        assert_eq!(
+            inner.get(b"alpha").await.unwrap(),
+            expected(b"one"),
+            "{case}"
+        );
+        assert_eq!(inner.readers[0].reads.get(), reads, "{case}");
+
+        let inner = open_counting_store(&path, true, bloom_filters_first, resident).await;
+        assert_eq!(
+            inner.multi_get(&[b"alpha", b"omega"]).await.unwrap(),
+            [expected(b"one"), expected(b"last")],
+            "{case}"
+        );
+        assert_eq!(inner.readers[0].reads.get(), reads, "{case}");
+
+        // An absent key costs a read only when the filter is ignored. The
+        // fixture's original filter would reject it.
+        let inner = open_counting_store(&path, true, bloom_filters_first, resident).await;
+        assert_eq!(inner.get(b"middle").await.unwrap(), None, "{case}");
+        assert_eq!(inner.readers[0].reads.get(), reads, "{case}");
+    }
+}
+
+/// The checksum setting decides whether a data block with a bad checksum is an
+/// error, on the resident and the read path.
+#[tokio::test]
+#[cfg_attr(miri, ignore = "builds a RocksDB fixture (FFI)")]
+async fn test_checksum_setting_applies_to_every_data_block_read() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("f.sst");
+    let mut opts = rocksdb::Options::default();
+    let mut block_opts = rocksdb::BlockBasedOptions::default();
+    block_opts.set_checksum_type(rocksdb::ChecksumType::CRC32c);
+    // One entry per block.
+    block_opts.set_block_size(1);
+    opts.set_block_based_table_factory(&block_opts);
+    let mut builder = brr_testutil::sst::SstBuilder::new(&path, &opts).unwrap();
+    for key in [b"a", b"b", b"c"] {
+        builder.put(key, b"value").unwrap();
+    }
+    builder.finish().unwrap();
+
+    let reader = brr_sstfile::TokioBlockReader::open(&path).await.unwrap();
+    let mut sst = brr_sstfile::SstReader::open(reader).await.unwrap();
+    let blocks = sst.take_data_block_entries().unwrap();
+    assert_eq!(blocks.len(), 3);
+    // Open verifies the first and last data blocks, so corrupt the middle one.
+    // Only the stored checksum changes, so the entry stays readable.
+    let handle = blocks[1].1;
+    let mut file = std::fs::read(&path).unwrap();
+    file[(handle.offset + handle.size + 1) as usize] ^= 0xff;
+    std::fs::write(&path, file).unwrap();
+
+    let value = Bytes::from_static(b"value");
+    for resident in [false, true] {
+        let inner = open_counting_store(&path, true, false, resident).await;
+        let get = inner.get(b"b").await.unwrap_err();
+        let multi_get = inner.multi_get(&[b"b"]).await.unwrap_err();
+        // A resident block with a bad checksum is an error, not a reason to
+        // read. Scans never use resident blocks, so count before scanning.
+        let reads = if resident { 0 } else { 2 };
+        assert_eq!(inner.readers[0].reads.get(), reads);
+        let scan = inner.scan(b"a", b"z", 10).await.unwrap_err();
+        let positioned = inner.scan_positioned(EngineScanCursor::START, 10).await;
+        for (op, err) in [
+            ("get", get),
+            ("multi_get", multi_get),
+            ("scan", scan),
+            ("scan_positioned", positioned.err().unwrap()),
+        ] {
+            assert!(
+                matches!(err, brr_sstfile::Error::Checksum { .. }),
+                "{op} resident={resident}: {err:?}"
+            );
+        }
+
+        let inner = open_counting_store(&path, false, false, resident).await;
+        assert_eq!(inner.get(b"b").await.unwrap(), Some(value.clone()));
+        assert_eq!(
+            inner.multi_get(&[b"a", b"b"]).await.unwrap(),
+            [Some(value.clone()), Some(value.clone())]
+        );
+        let reads = if resident { 0 } else { 3 };
+        assert_eq!(inner.readers[0].reads.get(), reads);
+        let entries = [b"a", b"b", b"c"].map(|key| (key.to_vec(), value.clone()));
+        assert_eq!(inner.scan(b"a", b"z", 10).await.unwrap(), entries);
+        let positioned = inner.scan_positioned(EngineScanCursor::START, 10).await;
+        assert_eq!(positioned.unwrap().keys, entries.map(|(key, _)| key));
+    }
+}
+
+/// multi-GET takes the resident block when there is one, and the filter saves
+/// the residency probe (bloom-first) or the read (default) for an absent key.
+#[tokio::test]
+#[cfg_attr(miri, ignore = "builds a RocksDB fixture (FFI)")]
+async fn test_multi_get_residency_probes_and_reads() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("f.sst");
+    write_filtered_sst(&path);
+
+    let absent: &[&[u8]] = &[b"middle"];
+    let mixed: &[&[u8]] = &[b"alpha", b"middle", b"omega"];
+    // (keys, bloom first, resident, residency probes, blocks read)
+    for (keys, bloom_filters_first, resident, probes, reads) in [
+        (absent, false, false, 1, 0),
+        (absent, false, true, 1, 0),
+        (absent, true, false, 0, 0),
+        (absent, true, true, 0, 0),
+        (mixed, false, false, 1, 1),
+        (mixed, false, true, 1, 0),
+        (mixed, true, false, 1, 1),
+        (mixed, true, true, 1, 0),
+    ] {
+        let case = format!(
+            "{} keys first={bloom_filters_first} resident={resident}",
+            keys.len()
+        );
+        let inner = open_counting_store(&path, true, bloom_filters_first, resident).await;
+        let expected: Vec<Option<Bytes>> = keys
+            .iter()
+            .map(|key| match *key {
+                b"alpha" => Some(Bytes::from_static(b"one")),
+                b"omega" => Some(Bytes::from_static(b"last")),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(inner.multi_get(keys).await.unwrap(), expected, "{case}");
+        assert_eq!(inner.readers[0].resident_probes.get(), probes, "{case}");
+        assert_eq!(inner.readers[0].reads.get(), reads, "{case}");
+    }
+}
+
+// --- Positioned scan over real blocks ---
+
+/// Write `count` ordered keys in data blocks of about `block_size` bytes.
+fn write_scan_sst(path: &std::path::Path, count: usize, block_size: usize) -> Vec<Vec<u8>> {
+    let mut opts = rocksdb::Options::default();
+    let mut block_opts = rocksdb::BlockBasedOptions::default();
+    block_opts.set_block_size(block_size);
+    opts.set_block_based_table_factory(&block_opts);
+    let mut builder = brr_testutil::sst::SstBuilder::new(path, &opts).unwrap();
+    let keys: Vec<Vec<u8>> = (0..count)
+        .map(|i| format!("key{i:06}").into_bytes())
+        .collect();
+    for key in &keys {
+        builder.put(key, b"v").unwrap();
+    }
+    builder.finish().unwrap();
+    keys
+}
+
+/// Pages of `limit` keys cover every key of a multi-block store once, in order.
+#[tokio::test]
+#[cfg_attr(miri, ignore = "builds a RocksDB fixture (FFI)")]
+async fn test_positioned_scan_pages_through_every_block() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("scan.sst");
+    let keys = write_scan_sst(&path, 50, 64);
+    let inner = open_counting_store(&path, true, false, false).await;
+    let num_blocks = inner.store.index.num_blocks() as usize;
+    assert!(
+        num_blocks > 2 && num_blocks < keys.len(),
+        "need several blocks of several entries, got {num_blocks}"
+    );
+
+    for limit in [1, 7, POSITIONED_SCAN_MAX_KEYS] {
+        let mut cursor = EngineScanCursor::START;
+        for (page, expected) in keys.chunks(limit).enumerate() {
+            let result = inner.scan_positioned(cursor, limit).await.unwrap();
+            assert_eq!(result.keys, expected, "limit {limit} page {page}");
+            let last = (page + 1) * limit >= keys.len();
+            assert_eq!(result.next.is_none(), last, "limit {limit} page {page}");
+            cursor = result.next.unwrap_or(EngineScanCursor::START);
+        }
+    }
+}
+
+#[tokio::test]
+#[cfg_attr(miri, ignore = "builds a RocksDB fixture (FFI)")]
+async fn test_positioned_scan_rejects_limit_above_maximum() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("scan.sst");
+    write_scan_sst(&path, 3, 64);
+    let inner = open_counting_store(&path, true, false, false).await;
+
+    let result = inner
+        .scan_positioned(EngineScanCursor::START, POSITIONED_SCAN_MAX_KEYS + 1)
+        .await;
+    match result.err() {
+        Some(brr_sstfile::Error::Format(message)) => {
+            assert_eq!(message, "SCAN COUNT exceeds maximum 10000");
+        }
+        other => panic!("expected a format error, got {other:?}"),
+    }
+    assert_eq!(inner.readers[0].reads.get(), 0);
+}
+
+/// A cursor sized for this many blocks has three bits left for the position, so
+/// it can name only eight places in a block.
+const COARSE_CURSOR_BLOCKS: u32 = u32::MAX;
+
+/// When a cursor cannot name the next key, the scan returns extra keys until the
+/// cursor moves. Returning at the limit would hand back the same cursor forever.
+#[tokio::test]
+#[cfg_attr(miri, ignore = "builds a RocksDB fixture (FFI)")]
+async fn test_positioned_scan_over_returns_until_a_coarse_cursor_advances() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("scan.sst");
+    // One block of 20 entries, so eight positions are three entries apart.
+    let keys = write_scan_sst(&path, 20, 1 << 20);
+    let inner = open_counting_store(&path, true, false, false).await;
+    assert_eq!(inner.store.index.num_blocks(), 1);
+
+    let mut cursor = EngineScanCursor::START;
+    for (page, expected) in keys.chunks(3).enumerate() {
+        let result = inner
+            .scan_positioned_sized(cursor, 1, COARSE_CURSOR_BLOCKS)
+            .await
+            .unwrap();
+        assert_eq!(result.keys, expected, "page {page}");
+        assert_eq!(result.next.is_none(), page == 6, "page {page}");
+        cursor = result.next.unwrap_or(EngineScanCursor::START);
+    }
+}
+
+/// The scan fails when a cursor cannot move within the maximum number of keys.
+#[tokio::test]
+#[cfg_attr(miri, ignore = "builds a RocksDB fixture (FFI)")]
+async fn test_positioned_scan_bounds_the_search_for_an_advancing_cursor() {
+    let dir = tempfile::tempdir().unwrap();
+    for (positions_apart, fails) in [
+        (POSITIONED_SCAN_MAX_KEYS, false),
+        (POSITIONED_SCAN_MAX_KEYS + 1, true),
+    ] {
+        let path = dir.path().join(format!("{positions_apart}.sst"));
+        let keys = write_scan_sst(&path, positions_apart * 8, 1 << 30);
+        let inner = open_counting_store(&path, true, false, false).await;
+        assert_eq!(inner.store.index.num_blocks(), 1);
+
+        let result = inner
+            .scan_positioned_sized(EngineScanCursor::START, 1, COARSE_CURSOR_BLOCKS)
+            .await;
+        match result {
+            Ok(result) => {
+                assert!(!fails, "{positions_apart} keys apart must fail");
+                assert!(result.keys == keys[..positions_apart]);
+                assert!(result.next.is_some());
+            }
+            Err(brr_sstfile::Error::Format(message)) => {
+                assert!(fails, "{positions_apart} keys apart: {message}");
+                assert!(
+                    message.starts_with("SCAN internal forward-progress limit exceeded"),
+                    "{message}"
+                );
+            }
+            Err(err) => panic!("expected a format error, got {err:?}"),
+        }
+    }
 }
