@@ -101,12 +101,14 @@
           # — see the file's comments). Same rules as the TSan wrapper below:
           # appended to any caller-set LSAN_OPTIONS, a caller-provided
           # suppressions= wins, and the wrapper still works outside a checkout.
+          # The path is quoted for the sanitizer's own option parser, which
+          # splits on spaces and colons.
           case "''${LSAN_OPTIONS:-}" in
             suppressions=*|*" suppressions="*|*:suppressions=*) ;;
             *)
               repo_root=$(${pkgs.git}/bin/git rev-parse --show-toplevel 2>/dev/null) || repo_root=""
               if [ -n "$repo_root" ] && [ -f "$repo_root/.lsan-suppressions" ]; then
-                export LSAN_OPTIONS="''${LSAN_OPTIONS:+$LSAN_OPTIONS }suppressions=$repo_root/.lsan-suppressions"
+                export LSAN_OPTIONS="''${LSAN_OPTIONS:+$LSAN_OPTIONS }suppressions='$repo_root/.lsan-suppressions'"
               fi
               ;;
           esac

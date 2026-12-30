@@ -881,15 +881,19 @@ async fn test_unusable_data_block_fails_every_operation() {
     opts.set_block_based_table_factory(&block_opts);
     opts.set_compression_type(rocksdb::DBCompressionType::None);
     let mut builder = brr_testutil::sst::SstBuilder::new(&path, &opts).unwrap();
-    for key in [b"a", b"b", b"c"] {
-        builder.put(key, b"value").unwrap();
+    // Only the middle value is above the size limit of the last case, so a
+    // scan from the start has to move past the first block to fail.
+    for (key, value) in [(b"a", &b"ok"[..]), (b"b", b"value"), (b"c", b"ok")] {
+        builder.put(key, value).unwrap();
     }
     builder.finish().unwrap();
 
     let reader = brr_sstfile::TokioBlockReader::open(&path).await.unwrap();
     let mut sst = brr_sstfile::SstReader::open(reader).await.unwrap();
     // Open reads the first and last data blocks, so damage the middle one.
-    let handle = sst.take_data_block_entries().unwrap()[1].1;
+    let blocks = sst.take_data_block_entries().unwrap();
+    assert_eq!(blocks.len(), 3, "one block per key");
+    let handle = blocks[1].1;
     let trailer = (handle.offset + handle.size) as usize;
     let intact = std::fs::read(&path).unwrap();
 
