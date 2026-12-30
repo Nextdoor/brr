@@ -184,14 +184,18 @@ Wire behavior:
   of the internal `SnapshotIdentifier`, so it is only a best-effort stale-cursor detector. If a
   keyspace still exists and the cursor's 5-bit snapshot version does not match
   the current 5-bit projection, the next SCAN call restarts that keyspace from
-  the beginning instead of failing.
+  the beginning instead of failing. If the two projections collide, which
+  happens when the snapshot was replaced a multiple of 32 times, the stale
+  cursor is accepted and resumes at an arbitrary place in the new snapshot, so
+  that scan can repeat or skip keys, or end early.
 - With progressive activation enabled, the version instead projects the generation
   of the cursor's next slot group into five bits. Local group ordinals remain
   stable, including empty groups, with at most 128 locally assigned groups.
   Replacing another group does not invalidate the cursor; replacing its own
   group restarts that group from its beginning. Cursor generation is only a
   best-effort stale detector: it can alias after 32 replacements of the same
-  group. A cursor ordinal outside the local layout returns `ERR invalid cursor`.
+  group, and that scan can then repeat or skip keys of the group, or leave it
+  early. A cursor ordinal outside the local layout returns `ERR invalid cursor`.
 - If a cross-keyspace cursor points at a removed keyspace, SCAN advances to the
   next greater active keyspace ID.
 - An invalid cursor returns `ERR invalid cursor`.
