@@ -3,6 +3,13 @@
 //! Decodes any RESP value into an owned [`RespValue`]. The server does not use
 //! it: it reads requests with [`parse_command`](crate::parse_command). This is
 //! the decoder that tests, benchmarks and fuzz targets use.
+//!
+//! It is strict, so that a malformed reply fails a test instead of reading as
+//! the reply that was meant: numbers must be in canonical form, only `-1` is a
+//! null length, line content must be UTF-8, and a string's data must end in
+//! `\r\n`. It does accept a lone `\r` or `\n` in a line, because the serializer
+//! writes them. Do not take it as a model of how the server, or Valkey, reads
+//! requests.
 
 use crate::RespValue;
 use bytes::BytesMut;
@@ -79,48 +86,81 @@ impl Parser {
         Err(ParseError::Incomplete)
     }
 
-    fn parse_simple_string(buf: &[u8]) -> Result<(RespValue, usize), ParseError> {
+    /// The content of a simple string or error. Replacing invalid bytes would
+    /// make different wire strings compare equal, so they are an error.
+    fn parse_text(buf: &[u8]) -> Result<(String, usize), ParseError> {
         let (line, consumed) = Self::parse_line(buf)?;
-        let s = String::from_utf8_lossy(line).into_owned();
-        Ok((RespValue::SimpleString(s), consumed))
+        let text = std::str::from_utf8(line)
+            .map_err(|_| ParseError::Invalid("line is not UTF-8".to_string()))?;
+        Ok((text.to_string(), consumed))
+    }
+
+    /// An integer in the one form a serializer writes: no `+`, no leading
+    /// zero, no `-0`. `what` names it in the error.
+    fn parse_number(buf: &[u8], what: &str) -> Result<(i64, usize), ParseError> {
+        let (line, consumed) = Self::parse_line(buf)?;
+        let digits = line.strip_prefix(b"-").unwrap_or(line);
+        let canonical = match digits {
+            [b'0'] => digits.len() == line.len(),
+            [b'1'..=b'9', ..] => true,
+            _ => false,
+        };
+        std::str::from_utf8(line)
+            .ok()
+            .filter(|_| canonical)
+            .and_then(|s| s.parse().ok())
+            .map(|n| (n, consumed))
+            .ok_or_else(|| ParseError::Invalid(format!("invalid {what}")))
+    }
+
+    /// A length or count, which is never negative.
+    fn parse_length(buf: &[u8], what: &str) -> Result<(usize, usize), ParseError> {
+        let (n, consumed) = Self::parse_number(buf, what)?;
+        let n = usize::try_from(n).map_err(|_| ParseError::Invalid(format!("invalid {what}")))?;
+        Ok((n, consumed))
+    }
+
+    /// A length or count that may be the RESP2 null, `-1`.
+    fn parse_nullable_length(buf: &[u8], what: &str) -> Result<(Option<usize>, usize), ParseError> {
+        if buf.starts_with(b"-1\r\n") {
+            return Ok((None, 4));
+        }
+        Self::parse_length(buf, what).map(|(n, consumed)| (Some(n), consumed))
+    }
+
+    /// The `len` bytes at the start of `buf` and the `\r\n` after them. `what`
+    /// names them in the error.
+    fn parse_payload<'a>(buf: &'a [u8], len: usize, what: &str) -> Result<&'a [u8], ParseError> {
+        if buf.len() < len.saturating_add(2) {
+            return Err(ParseError::Incomplete);
+        }
+        if &buf[len..len + 2] != b"\r\n" {
+            return Err(ParseError::Invalid(format!("expected \\r\\n after {what}")));
+        }
+        Ok(&buf[..len])
+    }
+
+    fn parse_simple_string(buf: &[u8]) -> Result<(RespValue, usize), ParseError> {
+        let (text, consumed) = Self::parse_text(buf)?;
+        Ok((RespValue::SimpleString(text), consumed))
     }
 
     fn parse_error(buf: &[u8]) -> Result<(RespValue, usize), ParseError> {
-        let (line, consumed) = Self::parse_line(buf)?;
-        let s = String::from_utf8_lossy(line).into_owned();
-        Ok((RespValue::Error(s), consumed))
+        let (text, consumed) = Self::parse_text(buf)?;
+        Ok((RespValue::Error(text), consumed))
     }
 
     fn parse_integer(buf: &[u8]) -> Result<(RespValue, usize), ParseError> {
-        let (line, consumed) = Self::parse_line(buf)?;
-        let s = std::str::from_utf8(line)
-            .map_err(|_| ParseError::Invalid("invalid integer".to_string()))?;
-        let i: i64 = s
-            .parse()
-            .map_err(|_| ParseError::Invalid("invalid integer".to_string()))?;
+        let (i, consumed) = Self::parse_number(buf, "integer")?;
         Ok((RespValue::Integer(i), consumed))
     }
 
     fn parse_bulk_string(buf: &[u8]) -> Result<(RespValue, usize), ParseError> {
-        let (line, line_consumed) = Self::parse_line(buf)?;
-        let len_str = std::str::from_utf8(line)
-            .map_err(|_| ParseError::Invalid("invalid bulk string length".to_string()))?;
-        let len: i64 = len_str
-            .parse()
-            .map_err(|_| ParseError::Invalid("invalid bulk string length".to_string()))?;
-
-        if len < 0 {
+        let (len, line_consumed) = Self::parse_nullable_length(buf, "bulk string length")?;
+        let Some(len) = len else {
             return Ok((RespValue::BulkString(None), line_consumed));
-        }
-
-        let len = len as usize;
-        let remaining = &buf[line_consumed..];
-
-        if remaining.len() < len + 2 {
-            return Err(ParseError::Incomplete);
-        }
-
-        let data = remaining[..len].to_vec();
+        };
+        let data = Self::parse_payload(&buf[line_consumed..], len, "bulk string")?.to_vec();
         Ok((
             RespValue::BulkString(Some(data.into())),
             line_consumed + len + 2,
@@ -128,22 +168,15 @@ impl Parser {
     }
 
     fn parse_array(buf: &[u8], depth: usize) -> Result<(RespValue, usize), ParseError> {
-        let (line, line_consumed) = Self::parse_line(buf)?;
-        let count_str = std::str::from_utf8(line)
-            .map_err(|_| ParseError::Invalid("invalid array length".to_string()))?;
-        let count: i64 = count_str
-            .parse()
-            .map_err(|_| ParseError::Invalid("invalid array length".to_string()))?;
-
-        if count < 0 {
+        let (count, line_consumed) = Self::parse_nullable_length(buf, "array length")?;
+        let Some(count) = count else {
             return Ok((RespValue::Array(None), line_consumed));
-        }
+        };
 
         if depth >= MAX_DEPTH {
             return Err(ParseError::Invalid("nesting too deep".to_string()));
         }
 
-        let count = count as usize;
         let remaining = &buf[line_consumed..];
 
         // Each array element needs at least 3 bytes (e.g. `+\r\n`).
@@ -185,38 +218,23 @@ impl Parser {
     /// Parse RESP3 verbatim string: `=<len>\r\n<format>:<data>\r\n`, where
     /// `format` is exactly three bytes and `len` counts `<format>:<data>`.
     fn parse_verbatim(buf: &[u8]) -> Result<(RespValue, usize), ParseError> {
-        let (line, line_consumed) = Self::parse_line(buf)?;
-        let len: usize = std::str::from_utf8(line)
-            .ok()
-            .and_then(|s| s.parse().ok())
-            .ok_or_else(|| ParseError::Invalid("invalid verbatim string length".to_string()))?;
+        let (len, line_consumed) = Self::parse_length(buf, "verbatim string length")?;
         if len < 4 {
             return Err(ParseError::Invalid(
                 "verbatim string shorter than its format prefix".to_string(),
             ));
         }
 
-        let remaining = &buf[line_consumed..];
-        if remaining.len() < len.saturating_add(2) {
-            return Err(ParseError::Incomplete);
-        }
-        if remaining[3] != b':' {
+        let payload = Self::parse_payload(&buf[line_consumed..], len, "verbatim string")?;
+        if payload[3] != b':' {
             return Err(ParseError::Invalid(
                 "verbatim string format must be three bytes and a colon".to_string(),
             ));
         }
-        if &remaining[len..len + 2] != b"\r\n" {
-            return Err(ParseError::Invalid(
-                "expected \\r\\n after verbatim string".to_string(),
-            ));
-        }
-
-        let format = [remaining[0], remaining[1], remaining[2]];
-        let data = remaining[4..len].to_vec();
         Ok((
             RespValue::Verbatim {
-                format,
-                data: data.into(),
+                format: [payload[0], payload[1], payload[2]],
+                data: payload[4..].to_vec().into(),
             },
             line_consumed + len + 2,
         ))
@@ -224,12 +242,7 @@ impl Parser {
 
     /// Parse RESP3 map: `%<count>\r\n<key><value>...`.
     fn parse_map(buf: &[u8], depth: usize) -> Result<(RespValue, usize), ParseError> {
-        let (line, line_consumed) = Self::parse_line(buf)?;
-        let count_str = std::str::from_utf8(line)
-            .map_err(|_| ParseError::Invalid("invalid map length".to_string()))?;
-        let count: usize = count_str
-            .parse()
-            .map_err(|_| ParseError::Invalid("invalid map length".to_string()))?;
+        let (count, line_consumed) = Self::parse_length(buf, "map length")?;
 
         if depth >= MAX_DEPTH {
             return Err(ParseError::Invalid("nesting too deep".to_string()));

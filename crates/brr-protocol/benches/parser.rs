@@ -284,7 +284,7 @@ fn bench_realistic_commands(c: &mut Criterion) {
     let mut group = c.benchmark_group("realistic_commands");
 
     // GET command (most common)
-    let data = b"*2\r\n$3\r\nGET\r\n$16\r\nuser:1000:profile\r\n";
+    let data = b"*2\r\n$3\r\nGET\r\n$17\r\nuser:1000:profile\r\n";
     group.bench_function("get_with_key", |b| {
         b.iter(|| Parser::parse(black_box(data)).unwrap());
     });

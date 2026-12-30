@@ -38,7 +38,7 @@ fn bench_get_cycle(c: &mut Criterion) {
     });
 
     // GET with longer key
-    let request = b"*2\r\n$3\r\nGET\r\n$32\r\nuser:1000:profile:settings:data\r\n";
+    let request = b"*2\r\n$3\r\nGET\r\n$31\r\nuser:1000:profile:settings:data\r\n";
     group.bench_function("long_key_cycle", |b| {
         b.iter(|| {
             let (value, _) = Parser::parse(black_box(request)).unwrap();

@@ -139,6 +139,104 @@ fn test_parse_invalid_map_length() {
 }
 
 #[test]
+fn test_numbers_must_be_canonical() {
+    for (type_byte, what) in [
+        (':', "integer"),
+        ('$', "bulk string length"),
+        ('*', "array length"),
+        ('%', "map length"),
+        ('=', "verbatim string length"),
+    ] {
+        for number in [
+            "",
+            "-",
+            "+",
+            "+5",
+            "05",
+            "00",
+            "-0",
+            "-05",
+            "+0",
+            "--1",
+            " 5",
+            "5 ",
+            "5a",
+            "\r5",
+            "0x5",
+            "9223372036854775808",
+            "-9223372036854775809",
+        ] {
+            let frame = format!("{type_byte}{number}\r\n");
+            assert_eq!(
+                Parser::parse(frame.as_bytes()),
+                invalid(&format!("invalid {what}")),
+                "{frame:?}"
+            );
+        }
+    }
+    let not_utf8 = Parser::parse(b":\xff\r\n");
+    assert_eq!(not_utf8, invalid("invalid integer"));
+}
+
+#[test]
+fn test_only_minus_one_is_a_null_length() {
+    for number in ["-2", "-5", "-7", "-10", "-01", "-9223372036854775808"] {
+        for (type_byte, what) in [('$', "bulk string length"), ('*', "array length")] {
+            let frame = format!("{type_byte}{number}\r\n");
+            assert_eq!(
+                Parser::parse(frame.as_bytes()),
+                invalid(&format!("invalid {what}")),
+                "{frame:?}"
+            );
+        }
+    }
+}
+
+#[test]
+fn test_bulk_string_data_must_end_in_crlf() {
+    // Stricter than Valkey reading a request, which does not check the two
+    // bytes: a reply with the wrong ones must not pass a test.
+    for bad in [
+        &b"$5\r\nhelloXX"[..],
+        b"$5\r\nhello\rX",
+        b"$5\r\nhelloX\n",
+        b"$0\r\nXX",
+        b"*1\r\n$5\r\nhelloXX",
+    ] {
+        assert_eq!(
+            Parser::parse(bad),
+            invalid("expected \\r\\n after bulk string"),
+            "{}",
+            bad.escape_ascii()
+        );
+    }
+}
+
+#[test]
+fn test_line_content_must_be_utf8() {
+    for bad in [&b"+\xff\r\n"[..], b"-ERR \xff\r\n", b"+ok\xe4\xb8\r\n"] {
+        assert_eq!(
+            Parser::parse(bad),
+            invalid("line is not UTF-8"),
+            "{}",
+            bad.escape_ascii()
+        );
+    }
+}
+
+#[test]
+fn test_length_past_the_buffer_is_incomplete() {
+    for type_byte in ['$', '*', '%', '='] {
+        let frame = format!("{type_byte}{}\r\ntxt:\r\n", i64::MAX);
+        assert_eq!(
+            Parser::parse(frame.as_bytes()),
+            Err(ParseError::Incomplete),
+            "{frame:?}"
+        );
+    }
+}
+
+#[test]
 fn test_parse_bulk_string_too_short() {
     // Says 10 bytes but only provides 5
     assert_eq!(
@@ -597,14 +695,6 @@ fn test_parse_resp3_verbatim_length_boundaries() {
             invalid("verbatim string shorter than its format prefix"),
             "{}",
             short.escape_ascii()
-        );
-    }
-    // Adding the trailing CRLF to either length overflows a usize.
-    for len in [usize::MAX, usize::MAX - 1] {
-        assert_eq!(
-            Parser::parse(format!("={len}\r\ntxt:\r\n").as_bytes()),
-            Err(ParseError::Incomplete),
-            "{len}"
         );
     }
 }
