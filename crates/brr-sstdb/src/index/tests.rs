@@ -32,9 +32,9 @@ fn write_sst(path: &Path, entries: &[(&[u8], &[u8])]) {
     builder.finish().unwrap();
 }
 
-async fn open_sst(path: &Path) -> Arc<SstReader<TokioBlockReader>> {
+async fn open_sst(path: &Path) -> SstReader<TokioBlockReader> {
     let reader = TokioBlockReader::open(path).await.unwrap();
-    Arc::new(SstReader::open(reader).await.unwrap())
+    SstReader::open(reader).await.unwrap()
 }
 
 /// Index with separators ["c", "f", "i"] each in reader 0.
@@ -300,30 +300,6 @@ fn test_build_sorts_real_ssts_by_max_key_before_flattening() {
         let late = index.resolve(b"x").unwrap();
         assert_eq!(early.reader_idx, 0);
         assert_eq!(late.reader_idx, 1);
-    });
-}
-
-#[test]
-#[cfg_attr(miri, ignore = "builds a RocksDB fixture (FFI)")]
-fn test_build_rejects_real_ssts_with_multiple_arc_owners() {
-    run_on_tokio(async {
-        let dir = tempdir().unwrap();
-        let path = dir.path().join("owned-twice.sst");
-        write_sst(&path, &[(b"a", b"1"), (b"b", b"2")]);
-
-        let reader = open_sst(&path).await;
-        let _extra_owner = Arc::clone(&reader);
-        let mut readers = vec![reader];
-
-        let err = match SharedIndex::build(&mut readers) {
-            Ok(_) => panic!("index build should reject multi-owned readers"),
-            Err(err) => err,
-        };
-        assert!(
-            err.to_string()
-                .contains("reader Arc has multiple owners during index build"),
-            "unexpected error: {err}"
-        );
     });
 }
 

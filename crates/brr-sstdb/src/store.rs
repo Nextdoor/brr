@@ -243,8 +243,7 @@ async fn open_files(
                 path.display()
             )));
         }
-        #[allow(clippy::arc_with_non_send_sync)]
-        readers.push(Arc::new(sst_reader));
+        readers.push(sst_reader);
     }
 
     // Build file_id → path map before SharedIndex::build sorts readers.
@@ -261,16 +260,13 @@ async fn open_files(
     // avoiding a transient ~2x memory peak for these allocations.
     let metas: Vec<SstFileMeta> = readers
         .iter_mut()
-        .map(|r| {
-            let reader = Arc::get_mut(r).ok_or_else(|| {
-                brr_sstfile::Error::Format("reader Arc has multiple owners during build".into())
-            })?;
+        .map(|reader| {
             let file_id = reader.reader().file_id();
             let (min_user_key, max_user_key) = {
                 let (min, max) = reader.key_range();
                 (min.to_vec(), max.to_vec())
             };
-            Ok(SstFileMeta {
+            SstFileMeta {
                 path: id_to_path[&file_id].clone(),
                 file_id,
                 footer: reader.footer().clone(),
@@ -278,9 +274,9 @@ async fn open_files(
                 bloom_filter: reader.take_bloom_filter(),
                 min_user_key,
                 max_user_key,
-            })
+            }
         })
-        .collect::<brr_sstfile::Result<Vec<_>>>()?;
+        .collect();
 
     // Drop temporary metadata readers before the serving handles reopen files
     // on their owning uring threads.

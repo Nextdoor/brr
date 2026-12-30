@@ -190,7 +190,6 @@ fn test_encode_next_cursor_exhausted() {
         entries: vec![],
         entry_idx: 0,
         block_idx: 10,
-        num_blocks: 10,
         exhausted: true,
     };
     assert_eq!(encode_next_cursor(&state, 10), None);
@@ -202,7 +201,6 @@ fn test_encode_next_cursor_entries_remaining() {
         entries: vec![entry(b"foo", b"v")],
         entry_idx: 0,
         block_idx: 3,
-        num_blocks: 10,
         exhausted: false,
     };
     let next = encode_next_cursor(&state, 10).unwrap();
@@ -217,7 +215,6 @@ fn test_encode_next_cursor_consumed_entries_is_none() {
         entries: vec![entry(b"foo", b"v")],
         entry_idx: 1,
         block_idx: 3,
-        num_blocks: 10,
         exhausted: false,
     };
     // `current()` is None once entries are consumed; the caller advances the
