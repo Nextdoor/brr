@@ -4,7 +4,7 @@
 //! tests vary:
 //! - snapshot content
 //! - multi-file sharding
-//! - point lookups, `exists`, `multi_get`, and `scan`
+//! - point lookups, `exists`, `multi_get`, `scan`, and `scan_positioned`
 //! - difficult key/value byte patterns
 
 use std::collections::BTreeSet;
@@ -15,7 +15,7 @@ use std::sync::Arc;
 use proptest::prelude::*;
 use rocksdb::{BlockBasedOptions, DBCompressionType, Direction, IteratorMode, Options};
 
-use brr_sstdb::{EntrySizeLimits, ReadOnlySstStore, TokioStoreHandle};
+use brr_sstdb::{EngineScanCursor, EntrySizeLimits, ReadOnlySstStore, TokioStoreHandle};
 
 type Entry = (Vec<u8>, Vec<u8>);
 
@@ -426,6 +426,29 @@ async fn run_snapshot_differential(scenario: SnapshotScenario) {
             limit,
             scenario
         );
+    }
+
+    let oracle: Vec<Vec<u8>> = db
+        .iterator(IteratorMode::Start)
+        .map(|item| item.unwrap().0.to_vec())
+        .collect();
+    for limit in [1, 3, 10_000] {
+        let mut cursor = EngineScanCursor::START;
+        let mut pages = oracle.chunks(limit).peekable();
+        while let Some(expected) = pages.next() {
+            let page = handle.scan_positioned(cursor, limit).await.unwrap();
+            assert_eq!(
+                expected, page.keys,
+                "scan_positioned mismatch with limit={limit} under {scenario:?}"
+            );
+            assert_eq!(
+                pages.peek().is_none(),
+                page.next.is_none(),
+                "scan_positioned must end with the last key, limit={limit} under {scenario:?}"
+            );
+            // The server keeps a cursor as a number between calls.
+            cursor = EngineScanCursor::from_raw(page.next.unwrap_or_default().to_raw());
+        }
     }
 }
 

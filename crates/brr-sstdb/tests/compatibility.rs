@@ -1,7 +1,7 @@
 //! Parametric differential tests: verify brr-sstfile against RocksDB across
 //! all supported format variations.
 
-use brr_sstdb::ReadOnlySstStore;
+use brr_sstdb::{EngineScanCursor, ReadOnlySstStore};
 use rocksdb::{BlockBasedOptions, DBCompressionType, Options};
 
 /// Index type for test configuration (mirrors rocksdb::BlockBasedIndexType).
@@ -222,6 +222,22 @@ async fn run_differential_test(config: &SstConfig) {
         .map(|(key, value)| (key, value.to_vec()))
         .collect();
     assert_eq!(rocks_scan, our_scan, "[{}] full scan mismatch", config.name);
+
+    let limit = 7;
+    let mut cursor = EngineScanCursor::START;
+    let mut pages = rocks_scan.chunks(limit).peekable();
+    while let Some(expected) = pages.next() {
+        let page = store.scan_positioned(cursor, limit).await.unwrap();
+        let expected: Vec<&[u8]> = expected.iter().map(|(key, _)| key.as_slice()).collect();
+        assert_eq!(expected, page.keys, "[{}] page mismatch", config.name);
+        assert_eq!(
+            pages.peek().is_none(),
+            page.next.is_none(),
+            "[{}] scan must end with the last key",
+            config.name
+        );
+        cursor = page.next.unwrap_or_default();
+    }
 }
 
 // ── Format × index sweep ──────────────────────────────────────────────

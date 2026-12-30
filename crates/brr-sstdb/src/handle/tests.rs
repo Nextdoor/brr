@@ -127,6 +127,35 @@ fn test_quantized_position_roundtrip_does_not_skip() {
     }
 }
 
+/// Eight positions divide a block evenly, and each resumes at the first entry it
+/// stands for. An index past the end stays within the token's three bits.
+#[test]
+fn test_quantized_position_buckets() {
+    for (entries_len, width) in [(1, 1), (8, 1), (9, 2), (16, 2), (17, 3)] {
+        for entry_idx in 0..entries_len {
+            let token =
+                quantize_entry_idx_to_position_token(entry_idx, entries_len, COARSE_CURSOR_BLOCKS);
+            assert_eq!(token as usize, entry_idx / width);
+            assert_eq!(
+                decode_position_token_to_entry_idx(token, entries_len, COARSE_CURSOR_BLOCKS),
+                entry_idx / width * width
+            );
+        }
+        assert_eq!(
+            decode_position_token_to_entry_idx(u32::MAX, entries_len, COARSE_CURSOR_BLOCKS),
+            entries_len
+        );
+    }
+    assert_eq!(
+        quantize_entry_idx_to_position_token(16, 16, COARSE_CURSOR_BLOCKS),
+        7
+    );
+    assert_eq!(
+        decode_position_token_to_entry_idx(5, 0, COARSE_CURSOR_BLOCKS),
+        0
+    );
+}
+
 #[test]
 fn test_quantized_position_is_coarse_for_dense_block() {
     let num_blocks = u32::MAX;
@@ -267,6 +296,7 @@ fn write_filtered_sst(path: &std::path::Path) {
     // Lets tests rewrite blocks without fixing up their checksums.
     block_opts.set_checksum_type(rocksdb::ChecksumType::NoChecksum);
     opts.set_block_based_table_factory(&block_opts);
+    opts.set_compression_type(rocksdb::DBCompressionType::None);
     let mut builder = brr_testutil::sst::SstBuilder::new(path, &opts).unwrap();
     builder.put(b"alpha", b"one").unwrap();
     builder.put(b"omega", b"last").unwrap();
@@ -664,5 +694,341 @@ async fn test_positioned_scan_bounds_the_search_for_an_advancing_cursor() {
             }
             Err(err) => panic!("expected a format error, got {err:?}"),
         }
+    }
+}
+
+/// `num_blocks` of a [`write_scan_sst`] store with several keys per block, and
+/// the number of keys in its first block.
+async fn count_blocks_and_first_block_keys(
+    inner: &StoreHandleInner<ResidentCountingReader>,
+) -> (u32, usize) {
+    let first = inner.load_scan_block(0).await.unwrap().unwrap();
+    inner.readers[0].reads.set(0);
+    (inner.store.num_blocks(), first.len())
+}
+
+/// A cursor can outlive its store and name a place that the current store does
+/// not have.
+#[tokio::test]
+#[cfg_attr(miri, ignore = "builds a RocksDB fixture (FFI)")]
+async fn test_positioned_scan_from_a_stale_cursor() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("scan.sst");
+    let keys = write_scan_sst(&path, 50, 64);
+    let inner = open_counting_store(&path, true, false, false).await;
+    let (num_blocks, first_block_keys) = count_blocks_and_first_block_keys(&inner).await;
+    assert!(num_blocks > 2 && first_block_keys > 1);
+
+    // (cursor, keys returned, blocks read)
+    for (cursor, expected, reads) in [
+        // A block past the end has nothing left to return.
+        (encode_position(num_blocks, 0, num_blocks), &[][..], 0),
+        // An entry past the end of its block continues with the next block.
+        (
+            encode_position(0, u32::MAX, num_blocks),
+            &keys[first_block_keys..],
+            num_blocks as usize,
+        ),
+        // The last entry of a block is still returned.
+        (
+            encode_position(0, first_block_keys as u32 - 1, num_blocks),
+            &keys[first_block_keys - 1..],
+            num_blocks as usize,
+        ),
+        // A cursor from the two-layer format starts over.
+        (
+            EngineScanCursor(LEGACY_DELTA_LAYER_BIT | encode_position(2, 0, num_blocks).0),
+            &keys[..],
+            num_blocks as usize,
+        ),
+    ] {
+        inner.readers[0].reads.set(0);
+        let result = inner.scan_positioned(cursor, 100).await.unwrap();
+        assert_eq!(result.keys, expected, "{cursor:?}");
+        assert_eq!(result.next, None, "{cursor:?}");
+        assert_eq!(inner.readers[0].reads.get(), reads, "{cursor:?}");
+    }
+}
+
+/// A limit of zero returns the cursor it was given, without reading.
+#[tokio::test]
+#[cfg_attr(miri, ignore = "builds a RocksDB fixture (FFI)")]
+async fn test_positioned_scan_with_zero_limit_keeps_the_cursor() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("scan.sst");
+    write_scan_sst(&path, 50, 64);
+    let inner = open_counting_store(&path, true, false, false).await;
+
+    for cursor in [EngineScanCursor::START, encode_position(1, 1, 50)] {
+        let result = inner.scan_positioned(cursor, 0).await.unwrap();
+        assert!(result.keys.is_empty());
+        assert_eq!(result.next, Some(cursor));
+    }
+    assert_eq!(inner.readers[0].reads.get(), 0);
+}
+
+/// A store without files holds no keys. Its scan is finished even when nothing
+/// was asked for, so a caller that pages with any cursor or limit stops.
+#[tokio::test]
+#[cfg_attr(miri, ignore = "needs the zstd C library")]
+async fn test_empty_store() {
+    let limits = brr_sstfile::EntrySizeLimits::default();
+    let store = ReadOnlySstStore::open(&[], false, true, false, true, limits)
+        .await
+        .unwrap();
+    let readers: Vec<ResidentCountingReader> = Vec::new();
+    let inner = StoreHandleInner::new(Arc::new(store), readers).unwrap();
+
+    assert_eq!(inner.store().num_blocks(), 0);
+    assert_eq!(inner.get(b"a").await.unwrap(), None);
+    assert!(!inner.exists(b"a").await.unwrap());
+    let values = inner.multi_get(&[b"a", b"b", b"a"]).await.unwrap();
+    assert_eq!(values, [None, None, None]);
+    assert!(inner.scan(b"", b"z", 10).await.unwrap().is_empty());
+    for cursor in [EngineScanCursor::START, EngineScanCursor(1)] {
+        for limit in [0, 10] {
+            let page = inner.scan_positioned(cursor, limit).await.unwrap();
+            assert!(page.keys.is_empty());
+            assert_eq!(page.next, None, "{cursor:?} limit {limit}");
+        }
+    }
+}
+
+/// Each operation reads only the blocks it needs, each of them once.
+#[tokio::test]
+#[cfg_attr(miri, ignore = "builds a RocksDB fixture (FFI)")]
+async fn test_operations_read_each_needed_block_once() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("scan.sst");
+    let keys = write_scan_sst(&path, 50, 64);
+    let inner = open_counting_store(&path, true, false, false).await;
+    let (num_blocks, first_block_keys) = count_blocks_and_first_block_keys(&inner).await;
+    let reads = || inner.readers[0].reads.replace(0);
+
+    inner.get(&keys[0]).await.unwrap().unwrap();
+    assert_eq!(reads(), 1);
+
+    // No block can hold a key after the last separator.
+    assert_eq!(inner.get(b"z").await.unwrap(), None);
+    assert_eq!(inner.multi_get(&[b"z"]).await.unwrap(), [None]);
+    assert_eq!(reads(), 0);
+
+    let all: Vec<&[u8]> = keys.iter().map(Vec::as_slice).collect();
+    let values = inner.multi_get(&all).await.unwrap();
+    assert!(values.iter().all(Option::is_some));
+    assert_eq!(reads(), num_blocks as usize);
+
+    assert_eq!(inner.scan(b"", b"z", usize::MAX).await.unwrap().len(), 50);
+    assert_eq!(reads(), num_blocks as usize);
+
+    // A limit that the first block satisfies stops the scan there.
+    let first = inner.scan(b"", b"z", first_block_keys).await.unwrap();
+    assert_eq!(first.len(), first_block_keys);
+    assert_eq!(reads(), 1);
+    let first = inner.scan(b"", b"z", first_block_keys + 1).await.unwrap();
+    assert_eq!(first.len(), first_block_keys + 1);
+    assert_eq!(reads(), 2);
+
+    assert!(inner.scan(b"", b"z", 0).await.unwrap().is_empty());
+    assert_eq!(reads(), 0);
+}
+
+/// A store told not to use its filters finds keys that a filter would hide.
+#[tokio::test]
+#[cfg_attr(miri, ignore = "builds a RocksDB fixture (FFI)")]
+async fn test_disabled_filters_are_ignored_even_when_loaded() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("f.sst");
+    write_filtered_sst(&path);
+    // A filter with no filter bits hides every key.
+    replace_full_filter(&path, &[0xFF, 0, 6, 0, 0]).await;
+
+    for bloom_filters_first in [false, true] {
+        let mut inner = open_counting_store(&path, true, bloom_filters_first, false).await;
+        assert_eq!(inner.get(b"alpha").await.unwrap(), None);
+        assert_eq!(inner.multi_get(&[b"alpha"]).await.unwrap(), [None]);
+
+        Arc::get_mut(&mut inner.store).unwrap().use_bloom_filters = false;
+        let value = Some(Bytes::from_static(b"one"));
+        assert_eq!(inner.get(b"alpha").await.unwrap(), value);
+        assert_eq!(inner.multi_get(&[b"alpha"]).await.unwrap(), [value]);
+    }
+}
+
+/// Damage inside a block that no checksum covers, and an oversize entry, fail
+/// every operation. A resident block is not read again after it fails.
+#[tokio::test]
+#[cfg_attr(miri, ignore = "builds a RocksDB fixture (FFI)")]
+async fn test_unusable_data_block_fails_every_operation() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("f.sst");
+    let mut opts = rocksdb::Options::default();
+    let mut block_opts = rocksdb::BlockBasedOptions::default();
+    block_opts.set_checksum_type(rocksdb::ChecksumType::NoChecksum);
+    block_opts.set_bloom_filter(10.0, false);
+    // One entry per block.
+    block_opts.set_block_size(1);
+    opts.set_block_based_table_factory(&block_opts);
+    opts.set_compression_type(rocksdb::DBCompressionType::None);
+    let mut builder = brr_testutil::sst::SstBuilder::new(&path, &opts).unwrap();
+    for key in [b"a", b"b", b"c"] {
+        builder.put(key, b"value").unwrap();
+    }
+    builder.finish().unwrap();
+
+    let reader = brr_sstfile::TokioBlockReader::open(&path).await.unwrap();
+    let mut sst = brr_sstfile::SstReader::open(reader).await.unwrap();
+    // Open reads the first and last data blocks, so damage the middle one.
+    let handle = sst.take_data_block_entries().unwrap()[1].1;
+    let trailer = (handle.offset + handle.size) as usize;
+    let intact = std::fs::read(&path).unwrap();
+
+    const ZSTD: u8 = 7;
+    type Case = (
+        &'static str,
+        fn(&mut [u8], usize),
+        usize,
+        fn(&brr_sstfile::Error) -> bool,
+    );
+    let cases: [Case; 4] = [
+        (
+            "compression type that does not match the data",
+            |file, trailer| file[trailer] = ZSTD,
+            100,
+            |err| matches!(err, brr_sstfile::Error::Decompression(_)),
+        ),
+        (
+            "unknown compression type",
+            |file, trailer| file[trailer] = 0x7E,
+            100,
+            |err| matches!(err, brr_sstfile::Error::UnsupportedCompression(0x7E)),
+        ),
+        (
+            "more restart points than the block can hold",
+            |file, trailer| file[trailer - 4..trailer].copy_from_slice(&[0xFF, 0xFF, 0xFF, 0]),
+            100,
+            |err| matches!(err, brr_sstfile::Error::Format(_)),
+        ),
+        (
+            "value above the size limit",
+            |_, _| (),
+            4,
+            |err| matches!(err, brr_sstfile::Error::ValueTooLarge { size: 5, limit: 4 }),
+        ),
+    ];
+    for (name, damage, max_value_size, is_expected) in cases {
+        let mut file = intact.clone();
+        damage(&mut file, trailer);
+        std::fs::write(&path, file).unwrap();
+        for (bloom_filters_first, resident) in
+            [(false, false), (false, true), (true, false), (true, true)]
+        {
+            let mut inner = open_counting_store(&path, true, bloom_filters_first, resident).await;
+            Arc::get_mut(&mut inner.store).unwrap().size_limits =
+                brr_sstfile::EntrySizeLimits::new(100, max_value_size);
+
+            let get = inner.get(b"b").await.err();
+            let exists = inner.exists(b"b").await.err();
+            let multi_get = inner.multi_get(&[b"b"]).await.err();
+            let expected_reads = if resident { 0 } else { 3 };
+            assert_eq!(inner.readers[0].reads.get(), expected_reads, "{name}");
+            let scan = inner.scan(b"b", b"c", 10).await.err();
+            let from_start = inner.scan_positioned(EngineScanCursor::START, 10).await;
+            let from_damage = inner.scan_positioned(encode_position(1, 0, 3), 10).await;
+            for (op, err) in [
+                ("get", get),
+                ("exists", exists),
+                ("multi_get", multi_get),
+                ("scan", scan),
+                ("scan_positioned from the start", from_start.err()),
+                ("scan_positioned from the damaged block", from_damage.err()),
+            ] {
+                assert!(
+                    err.as_ref().is_some_and(is_expected),
+                    "{name}: {op} first={bloom_filters_first} resident={resident}: {err:?}"
+                );
+            }
+        }
+    }
+}
+
+/// Collects the `key` field of every warning.
+#[derive(Default)]
+struct WarnedKeys(Mutex<Vec<String>>);
+
+impl tracing::field::Visit for &WarnedKeys {
+    fn record_debug(&mut self, field: &tracing::field::Field, value: &dyn std::fmt::Debug) {
+        if field.name() == "key" {
+            self.0.lock().unwrap().push(format!("{value:?}"));
+        }
+    }
+}
+
+impl tracing::Subscriber for WarnedKeys {
+    fn enabled(&self, metadata: &tracing::Metadata<'_>) -> bool {
+        *metadata.level() == tracing::Level::WARN
+    }
+    fn new_span(&self, _: &tracing::span::Attributes<'_>) -> tracing::span::Id {
+        tracing::span::Id::from_u64(1)
+    }
+    fn record(&self, _: &tracing::span::Id, _: &tracing::span::Record<'_>) {}
+    fn record_follows_from(&self, _: &tracing::span::Id, _: &tracing::span::Id) {}
+    fn event(&self, event: &tracing::Event<'_>) {
+        event.record(&mut &*self);
+    }
+    fn enter(&self, _: &tracing::span::Id) {}
+    fn exit(&self, _: &tracing::span::Id) {}
+}
+
+/// A tombstone that open did not catch reads as an absent key, and every
+/// operation that meets it logs the key. An ordinary miss logs nothing.
+#[tokio::test]
+#[cfg_attr(miri, ignore = "builds a RocksDB fixture (FFI)")]
+async fn test_unexpected_tombstone_is_absent_and_logged() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("f.sst");
+    write_filtered_sst(&path);
+    // An internal key ends in its type (1 for a value) and sequence number (0
+    // here). Changing the type leaves the deletion count in the properties at 0.
+    let mut file = std::fs::read(&path).unwrap();
+    let stored_key = b"omega\x01\0\0\0\0\0\0\0";
+    let at = file
+        .windows(stored_key.len())
+        .position(|window| window == stored_key)
+        .unwrap();
+    file[at + b"omega".len()] = 0;
+    std::fs::write(&path, file).unwrap();
+
+    let warned = Arc::new(WarnedKeys::default());
+    let _guard = tracing::subscriber::set_default(Arc::clone(&warned));
+    let take_warned = || std::mem::take(&mut *warned.0.lock().unwrap());
+    let one = Bytes::from_static(b"one");
+
+    for resident in [false, true] {
+        let mut inner = open_counting_store(&path, true, false, resident).await;
+        // Without the filter a lookup for an absent key searches the block.
+        Arc::get_mut(&mut inner.store).unwrap().use_bloom_filters = false;
+
+        assert_eq!(inner.get(b"middle").await.unwrap(), None);
+        assert_eq!(inner.multi_get(&[b"middle"]).await.unwrap(), [None]);
+        assert!(take_warned().is_empty());
+
+        assert_eq!(inner.get(b"omega").await.unwrap(), None);
+        assert_eq!(take_warned(), ["omega"]);
+        assert!(!inner.exists(b"omega").await.unwrap());
+        assert_eq!(take_warned(), ["omega"]);
+        assert_eq!(
+            inner.multi_get(&[b"omega", b"alpha"]).await.unwrap(),
+            [None, Some(one.clone())]
+        );
+        assert_eq!(take_warned(), ["omega"]);
+        assert_eq!(
+            inner.scan(b"a", b"z", 10).await.unwrap(),
+            [(b"alpha".to_vec(), one.clone())]
+        );
+        assert_eq!(take_warned(), ["omega"]);
+        let positioned = inner.scan_positioned(EngineScanCursor::START, 10).await;
+        assert_eq!(positioned.unwrap().keys, [b"alpha"]);
+        assert_eq!(take_warned(), ["omega"]);
     }
 }

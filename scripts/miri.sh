@@ -94,7 +94,7 @@ suite_brr-sstfile() {
 # stripping, multi-get dedup) and scan-cursor encoding. Tests that build
 # RocksDB fixtures are ignored under Miri.
 suite_brr-sstdb() {
-    run_miri brr-sstdb 67 "" -p brr-sstdb --lib
+    run_miri brr-sstdb 71 "" -p brr-sstdb --lib
 }
 
 # Isolation is off because state, content-store, and update tests use real
