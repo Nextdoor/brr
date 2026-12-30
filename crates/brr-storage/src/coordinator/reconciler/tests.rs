@@ -298,6 +298,12 @@ fn test_consecutive_rejections() {
     assert_eq!(reconciler.consecutive_rejections(), 3);
 
     assert!(reconciler.should_alert());
+
+    // One accepted set ends the run of rejections.
+    let manifests = vec![make_keyspace_manifest("ns1", &["snap.sst"])];
+    accepted(reconciler.reconcile(&manifests, &[], &stores, None));
+    assert_eq!(reconciler.consecutive_rejections(), 0);
+    assert!(!reconciler.should_alert());
 }
 
 #[test]
@@ -542,17 +548,23 @@ fn test_storage_capacity_holds_a_change_whose_peak_exceeds_budget() {
 }
 
 #[test]
-fn test_storage_capacity_accepts_when_peak_fits() {
-    let mut reconciler = Reconciler::new();
+fn test_storage_capacity_accepts_an_exact_fit() {
+    let size = 100 * 1024 * 1024;
+    let manifests = vec![make_manifest_with_sizes(
+        "ns1",
+        vec![make_file_with_size(1, size)],
+        "v1",
+    )];
 
-    let f1 = make_file_with_size(1, 100 * 1024 * 1024); // 100 MiB
-    let manifests = vec![make_manifest_with_sizes("ns1", vec![f1], "v1")];
+    let plan = accepted(Reconciler::new().reconcile(&manifests, &[], &empty_stores(), Some(size)));
+    assert!(plan.held.is_empty(), "held: {:?}", plan.held);
+    assert!(action_for(&plan, "ns1").is_some_and(KeyspaceAction::is_add));
 
-    let stores = empty_stores();
-    let capacity = 50 * 1024 * 1024 * 1024; // 50 GiB budget.
-
-    let result = reconciler.reconcile(&manifests, &[], &stores, Some(capacity));
-    assert!(result.is_accepted());
+    // One byte less no longer fits.
+    let plan =
+        accepted(Reconciler::new().reconcile(&manifests, &[], &empty_stores(), Some(size - 1)));
+    assert!(!plan.has_actions());
+    assert_eq!(held_names(&plan), vec!["ns1"]);
 }
 
 #[test]
@@ -568,12 +580,16 @@ fn test_storage_capacity_deduplicates_across_keyspaces() {
 
     let stores = empty_stores();
 
-    // Budget just above a single copy: double-counting would reject (1 GiB
-    // needed), but dedup makes the real footprint 500 MiB — fits in 700 MiB.
+    // Budget just above a single copy: double-counting would hold ns2 back (1
+    // GiB needed), but dedup makes the real footprint 500 MiB — fits in 700 MiB.
     let capacity = 700 * 1024 * 1024;
 
-    let result = reconciler.reconcile(&manifests, &[], &stores, Some(capacity));
-    assert!(result.is_accepted());
+    let plan = accepted(reconciler.reconcile(&manifests, &[], &stores, Some(capacity)));
+    assert!(plan.held.is_empty(), "held: {:?}", plan.held);
+    assert_eq!(plan.action_count(), 2);
+    for keyspace in ["ns1", "ns2"] {
+        assert!(action_for(&plan, keyspace).is_some_and(KeyspaceAction::is_add));
+    }
 }
 
 #[test]
