@@ -8,14 +8,6 @@ pub(super) struct ProgressiveScan {
     generations: Vec<u64>,
 }
 
-fn same_snapshot(a: &Option<SstDbSnapshot>, b: &Option<SstDbSnapshot>) -> bool {
-    match (a, b) {
-        (Some(a), Some(b)) => a.same_store(b),
-        (None, None) => true,
-        _ => false,
-    }
-}
-
 impl KeyspaceEngineSnapshot {
     pub(super) fn scan_indices(&self) -> Vec<usize> {
         self.progressive_scan.as_ref().map_or_else(
@@ -141,10 +133,10 @@ impl KeyspaceEngineSnapshot {
     ) -> EngineResult<KeyspaceEngineHandle> {
         let mut groups = Vec::with_capacity(self.groups.len());
         for (i, snapshot) in self.groups.iter().enumerate() {
-            if snapshot.is_none() {
+            let Some(snapshot) = snapshot else {
                 groups.push(None);
                 continue;
-            }
+            };
             let handle = [old, prepared]
                 .into_iter()
                 .flatten()
@@ -152,7 +144,8 @@ impl KeyspaceEngineSnapshot {
                     handle
                         .snapshots
                         .get(i)
-                        .is_some_and(|s| same_snapshot(s, snapshot))
+                        .and_then(Option::as_ref)
+                        .is_some_and(|opened| opened.same_store(snapshot))
                 })
                 .ok_or_else(|| {
                     EngineError::Engine(format!("slot group {i} has no prepared handle"))
@@ -203,7 +196,10 @@ impl KeyspaceEngineCompatHandle {
     }
 }
 
-fn group_version(scan: Option<&ProgressiveScan>, cursor: KeyspaceScanCursor) -> Option<u8> {
+pub(super) fn group_version(
+    scan: Option<&ProgressiveScan>,
+    cursor: KeyspaceScanCursor,
+) -> Option<u8> {
     scan.map(|scan| {
         let ordinal = cursor.into_parts().0 as usize;
         scan.groups

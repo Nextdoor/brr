@@ -239,9 +239,7 @@ impl KeyspaceEngineHandle {
             merged.extend(handle.scan(start_key, end_key, limit).await?);
         }
         merged.sort_by(|(lhs, _), (rhs, _)| lhs.cmp(rhs));
-        if merged.len() > limit {
-            merged.truncate(limit);
-        }
+        merged.truncate(limit);
         Ok(merged)
     }
 
@@ -289,18 +287,7 @@ impl KeyspaceEngineHandle {
             keys.extend(result.keys);
 
             match result.next {
-                Some(next) => {
-                    engine_cursor = from_sstdb_cursor(next);
-                    if keys.len() >= limit {
-                        return Ok(PositionedKeyspaceScanResult {
-                            keys,
-                            next: Some(KeyspaceScanCursor::from_parts(
-                                local_slot_group,
-                                engine_cursor,
-                            )),
-                        });
-                    }
-                }
+                Some(next) => engine_cursor = from_sstdb_cursor(next),
                 None => {
                     local_slot_group += 1;
                     engine_cursor = ContractEngineScanCursor::START;
@@ -386,9 +373,7 @@ impl KeyspaceEngineCompatHandle {
             );
         }
         merged.sort_by(|(lhs, _), (rhs, _)| lhs.cmp(rhs));
-        if merged.len() > limit {
-            merged.truncate(limit);
-        }
+        merged.truncate(limit);
         Ok(merged)
     }
 
@@ -433,18 +418,7 @@ impl KeyspaceEngineCompatHandle {
             keys.extend(result.keys);
 
             match result.next {
-                Some(next) => {
-                    engine_cursor = from_sstdb_cursor(next);
-                    if keys.len() >= limit {
-                        return Ok(PositionedKeyspaceScanResult {
-                            keys,
-                            next: Some(KeyspaceScanCursor::from_parts(
-                                local_slot_group,
-                                engine_cursor,
-                            )),
-                        });
-                    }
-                }
+                Some(next) => engine_cursor = from_sstdb_cursor(next),
                 None => {
                     local_slot_group += 1;
                     engine_cursor = ContractEngineScanCursor::START;

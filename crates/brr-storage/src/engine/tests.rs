@@ -1,6 +1,6 @@
 use super::*;
 
-async fn open_snapshot(groups: Vec<Option<SlotGroupPaths>>) -> KeyspaceEngineSnapshot {
+pub(super) async fn open_snapshot(groups: Vec<Option<SlotGroupPaths>>) -> KeyspaceEngineSnapshot {
     KeyspaceEngineSnapshot::open_sstdb_grouped(
         "test_ks".to_string(),
         groups.len() as u32,
@@ -174,4 +174,322 @@ fn test_engine_error_from_sstdb_preserves_size_limit_details() {
         }
         other => panic!("expected Engine variant, got {other:?}"),
     }
+}
+
+// ---------------------------------------------------------------------------
+// Production handle and progressive composition
+// ---------------------------------------------------------------------------
+
+/// One slot group whose keys are `prefix0`, `prefix1`, ... with the key as value.
+pub(super) fn sst_group(
+    dir: &tempfile::TempDir,
+    prefix: &str,
+    keys: usize,
+) -> Option<SlotGroupPaths> {
+    let path = dir.path().join(format!("{prefix}.sst"));
+    let entries = (0..keys)
+        .map(|i| format!("{prefix}{i}").into_bytes())
+        .map(|key| (key.clone(), key))
+        .collect();
+    Some(SlotGroupPaths {
+        base_paths: vec![brr_testutil::sst::create_sst_file(path, entries).unwrap()],
+    })
+}
+
+/// A file set of `groups` canonical empty slot groups, for the scan layout.
+fn layout(groups: u32) -> crate::manifest::VersionedFileSet {
+    let ranges = crate::manifest::keyspace::get_slot_group_ranges(groups);
+    crate::manifest::VersionedFileSet::with_slot_groups(
+        "v1".into(),
+        groups,
+        ranges
+            .into_iter()
+            .map(|(start, end)| crate::manifest::VersionedSlotGroup::new(start, end, vec![]))
+            .collect(),
+    )
+}
+
+/// First slot of `group` out of four.
+fn slot_of(group: u16) -> u16 {
+    group * 4096
+}
+
+#[test]
+fn production_handle_routes_each_slot_to_its_group() {
+    let dir = tempfile::tempdir().unwrap();
+    brr_testutil::uring::start(async {
+        let groups = vec![
+            sst_group(&dir, "b", 3),
+            None,
+            sst_group(&dir, "a", 3),
+            sst_group(&dir, "c", 3),
+        ];
+        let handle = open_snapshot(groups).await.open_handle().await.unwrap();
+        assert_eq!(handle.num_slot_groups(), 4);
+
+        let keys: [&[u8]; 3] = [b"b0", b"a1", b"c2"];
+        for (group, own) in [(0, 0), (2, 1), (3, 2)] {
+            // The last slot of the group routes like the first.
+            for slot in [slot_of(group), slot_of(group) + 4095] {
+                let values = handle.multi_get(slot, &keys).await.unwrap();
+                for (i, key) in keys.iter().enumerate() {
+                    let expected = (i == own).then(|| Bytes::copy_from_slice(key));
+                    assert_eq!(handle.get(slot, key).await.unwrap(), expected);
+                    assert_eq!(handle.exists(slot, key).await.unwrap(), expected.is_some());
+                    assert_eq!(values[i], expected);
+                }
+            }
+        }
+        // Group 1 has no files.
+        let empty = slot_of(1);
+        assert_eq!(handle.get(empty, b"b0").await.unwrap(), None);
+        assert!(!handle.exists(empty, b"b0").await.unwrap());
+        let values = handle.multi_get(empty, &keys).await.unwrap();
+        assert_eq!(values, [None, None, None]);
+    });
+}
+
+#[test]
+fn production_scan_merges_groups_in_key_order_up_to_the_limit() {
+    let dir = tempfile::tempdir().unwrap();
+    brr_testutil::uring::start(async {
+        let groups = vec![sst_group(&dir, "b", 3), sst_group(&dir, "a", 3)];
+        let handle = open_snapshot(groups).await.open_handle().await.unwrap();
+        for (limit, expected) in [
+            (0, &[][..]),
+            (4, &["a0", "a1", "a2", "b0"][..]),
+            (6, &["a0", "a1", "a2", "b0", "b1", "b2"][..]),
+            (100, &["a0", "a1", "a2", "b0", "b1", "b2"][..]),
+        ] {
+            let found = handle.scan(b"a", b"z", limit).await.unwrap();
+            let keys: Vec<_> = found
+                .iter()
+                .map(|(key, value)| {
+                    assert_eq!(key, value);
+                    std::str::from_utf8(key).unwrap()
+                })
+                .collect();
+            assert_eq!(keys, expected, "limit {limit}");
+        }
+    });
+}
+
+/// Page through a handle with `limit`, asserting each page advances.
+async fn scan_all(handle: &KeyspaceEngineHandle, limit: usize) -> Vec<Vec<u8>> {
+    let mut keys = Vec::new();
+    let mut cursor = KeyspaceScanCursor::START;
+    loop {
+        let page = handle.scan_positioned(cursor, limit).await.unwrap();
+        assert!(page.keys.len() <= limit, "{} keys", page.keys.len());
+        keys.extend(page.keys);
+        let Some(next) = page.next else { break };
+        assert!(next.to_raw() > cursor.to_raw(), "scan did not advance");
+        cursor = next;
+    }
+    keys.sort();
+    // Resuming is block-granular, so a page may repeat keys but never skip one.
+    keys.dedup();
+    keys
+}
+
+#[test]
+fn positioned_scan_crosses_groups_and_skips_empty_ones() {
+    let dir = tempfile::tempdir().unwrap();
+    brr_testutil::uring::start(async {
+        let groups = || vec![None, sst_group(&dir, "a", 3), None, sst_group(&dir, "b", 3)];
+        let expected: Vec<_> = ["a0", "a1", "a2", "b0", "b1", "b2"]
+            .map(|key| key.as_bytes().to_vec())
+            .into();
+
+        // Atomic snapshots number only the groups with files; progressive ones
+        // number every group, so the scan meets empty groups on the way.
+        let atomic = open_snapshot(groups()).await;
+        let mut progressive = open_snapshot(groups()).await;
+        progressive.enable_progressive_scan(&layout(4)).unwrap();
+        for (snapshot, ordinals) in [(atomic, 2), (progressive, 4)] {
+            let handle = snapshot.open_handle().await.unwrap();
+            for limit in [1, 2, 3, 4, 6, 100] {
+                assert_eq!(scan_all(&handle, limit).await, expected, "limit {limit}");
+            }
+
+            let at = |group| KeyspaceScanCursor::from_parts(group, ContractEngineScanCursor::START);
+            // Empty groups do not cut a page short.
+            let whole = handle.scan_positioned(at(0), 100).await.unwrap();
+            assert_eq!(whole.keys, expected);
+            assert_eq!(whole.next, None);
+
+            let last = handle.scan_positioned(at(ordinals - 1), 100).await.unwrap();
+            assert_eq!(last.keys, expected[3..]);
+            assert_eq!(last.next, None);
+            let error = handle.scan_positioned(at(ordinals), 100).await.err();
+            assert!(
+                matches!(&error, Some(EngineError::Engine(message)) if message == "invalid cursor"),
+                "{error:?}"
+            );
+
+            let none = handle.scan_positioned(at(1), 0).await.unwrap();
+            assert!(none.keys.is_empty());
+            assert_eq!(none.next, Some(at(1)), "a zero limit makes no progress");
+        }
+
+        let handle = empty_snapshot(4).await.open_handle().await.unwrap();
+        let none = handle
+            .scan_positioned(KeyspaceScanCursor::START, 100)
+            .await
+            .unwrap();
+        assert!(none.keys.is_empty());
+        assert_eq!(none.next, None);
+    });
+}
+
+fn engine_message<T>(result: EngineResult<T>) -> String {
+    match result {
+        Err(EngineError::Engine(message)) => message,
+        Err(other) => panic!("expected an engine error, got {other:?}"),
+        Ok(_) => panic!("expected an engine error"),
+    }
+}
+
+#[tokio::test]
+async fn progressive_scan_supports_128_local_groups_and_no_more() {
+    let mut snapshot = empty_snapshot(256).await;
+    assert!(!snapshot.is_progressive());
+    let mut files = layout(256);
+    files.slot_groups.truncate(129);
+    let message = engine_message(snapshot.enable_progressive_scan(&files));
+    assert!(message.contains("at most 128"), "{message}");
+    assert!(!snapshot.is_progressive());
+
+    files.slot_groups.truncate(128);
+    snapshot.enable_progressive_scan(&files).unwrap();
+    assert!(snapshot.is_progressive());
+}
+
+#[tokio::test]
+async fn a_progressive_target_must_keep_the_source_layout() {
+    let dir = tempfile::tempdir().unwrap();
+    let progressive = |mut snapshot: KeyspaceEngineSnapshot, files| {
+        snapshot.enable_progressive_scan(&files).unwrap();
+        snapshot
+    };
+    let mut one_local = layout(2);
+    one_local.slot_groups.truncate(1);
+
+    let atomic = empty_snapshot(2).await;
+    let source = progressive(empty_snapshot(2).await, layout(2));
+    let mut target = progressive(empty_snapshot(2).await, layout(2));
+
+    let message = engine_message(target.prepare_progressive_target(&atomic, &[0]));
+    assert!(message.contains("no progressive scan layout"), "{message}");
+    let fewer_local = progressive(empty_snapshot(2).await, one_local);
+    // Two of four groups are local, so only the total differs from `target`.
+    let mut half = layout(4);
+    half.slot_groups.truncate(2);
+    let more_groups = progressive(empty_snapshot(4).await, half);
+    for other in [&fewer_local, &more_groups] {
+        let message = engine_message(target.prepare_progressive_target(other, &[0]));
+        assert!(message.contains("unchanged slot-group layout"), "{message}");
+        let message = engine_message(source.activate_group(other, 0));
+        assert!(message.contains("matching prepared layouts"), "{message}");
+    }
+    for (from, to, group) in [
+        (&atomic, &target, 0),
+        (&source, &atomic, 0),
+        (&source, &target, 2),
+    ] {
+        let message = engine_message(from.activate_group(to, group));
+        assert!(message.contains("matching prepared layouts"), "{message}");
+    }
+
+    // Only the changed group takes the target's files and a new generation.
+    let filled = progressive(
+        open_snapshot(vec![sst_group(&dir, "a", 1), sst_group(&dir, "b", 1)]).await,
+        layout(2),
+    );
+    target.prepare_progressive_target(&filled, &[1]).unwrap();
+    assert!(same_store_at(&target, &filled, 0));
+    assert!(target.groups[1].is_none());
+    let generation = |snapshot: &KeyspaceEngineSnapshot, group| {
+        let scan = snapshot.progressive_scan.as_deref();
+        progressive::group_version(
+            scan,
+            KeyspaceScanCursor::from_parts(group, ContractEngineScanCursor::START),
+        )
+    };
+    assert_eq!(generation(&target, 0), Some(1));
+    assert_eq!(generation(&target, 1), Some(2));
+    assert_eq!(generation(&target, 2), Some(0), "outside the layout");
+    assert_eq!(generation(&atomic, 0), None);
+    // Cursors carry five bits of the generation.
+    let mut latest = target.clone();
+    for expected in (3..=31).chain([0, 1]) {
+        let mut next = progressive(empty_snapshot(2).await, layout(2));
+        next.prepare_progressive_target(&latest, &[1]).unwrap();
+        assert_eq!(generation(&next, 1), Some(expected));
+        latest = next;
+    }
+
+    let activated = filled.activate_group(&target, 1).unwrap();
+    assert!(same_store_at(&activated, &filled, 0));
+    assert!(activated.groups[1].is_none());
+    assert_eq!(generation(&activated, 1), Some(2));
+}
+
+fn same_store_at(a: &KeyspaceEngineSnapshot, b: &KeyspaceEngineSnapshot, group: usize) -> bool {
+    match (&a.groups[group], &b.groups[group]) {
+        (Some(a), Some(b)) => a.same_store(b),
+        _ => false,
+    }
+}
+
+#[test]
+fn preparing_and_composing_reuse_the_handles_of_unchanged_groups() {
+    let dir = tempfile::tempdir().unwrap();
+    brr_testutil::uring::start(async {
+        let group = |name: &str| sst_group(&dir, name, 1);
+        let mut source = open_snapshot(vec![group("a"), group("b"), None, None]).await;
+        source.enable_progressive_scan(&layout(4)).unwrap();
+        // Group 1 is replaced, group 2 gains files, group 3 stays empty.
+        let mut target = open_snapshot(vec![None, group("c"), group("d"), None]).await;
+        target.enable_progressive_scan(&layout(4)).unwrap();
+        target.prepare_progressive_target(&source, &[1, 2]).unwrap();
+
+        let old = source.open_handle().await.unwrap();
+        let prepared = target.prepare_handle(Some(&old)).await.unwrap();
+        let shares = |a: &KeyspaceEngineHandle, b: &KeyspaceEngineHandle, group: usize| match (
+            &a.groups[group],
+            &b.groups[group],
+        ) {
+            (Some(a), Some(b)) => Rc::ptr_eq(a, b),
+            _ => false,
+        };
+        assert!(shares(&prepared, &old, 0));
+        assert!(!shares(&prepared, &old, 1));
+        assert!(prepared.groups[2].is_some());
+        assert!(prepared.groups[3].is_none());
+
+        // With only group 1 switched, group 2 is still empty.
+        let step = source.activate_group(&target, 1).unwrap();
+        let composed = step.compose_handle(Some(&old), Some(&prepared)).unwrap();
+        assert!(shares(&composed, &old, 0));
+        assert!(shares(&composed, &prepared, 1));
+        assert!(composed.groups[2].is_none());
+        let slot = slot_of(1);
+        assert_eq!(
+            composed.get(slot, b"c0").await.unwrap().as_deref(),
+            Some(&b"c0"[..])
+        );
+        assert_eq!(composed.get(slot, b"b0").await.unwrap(), None);
+
+        let message = engine_message(step.compose_handle(Some(&old), None));
+        assert_eq!(message, "slot group 1 has no prepared handle");
+
+        // Only the replaced group retires, and only once its last user is gone.
+        let mut retired = old.retire_replaced(Some(&composed));
+        assert_eq!(retired.len(), 1);
+        let mut retired = retired.remove(0);
+        assert!(futures::poll!(&mut retired).is_pending());
+        drop(old);
+        retired.await.unwrap();
+    });
 }

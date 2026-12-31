@@ -323,3 +323,30 @@ fn an_error_after_some_entries_fails_the_whole_listing() {
 
     assert_eq!(all_or_error([Ok(1), Ok(2)].into_iter()).unwrap(), [1, 2]);
 }
+
+#[test]
+fn true_flags_are_true_1_or_yes_in_any_case() {
+    for value in ["true", "TRUE", " True\n", "1", "yes", "Yes"] {
+        assert!(is_true_flag(value), "{value:?}");
+    }
+    for value in ["", "false", "0", "no", "truee", "11", "on"] {
+        assert!(!is_true_flag(value), "{value:?}");
+    }
+}
+
+#[test]
+fn s3_environment_reads_the_variables_object_store_honours() {
+    let env = |vars: &[(&str, &str)]| {
+        let env = S3Environment::from_vars(|name| {
+            let (_, value) = vars.iter().find(|(set, _)| *set == name)?;
+            Some(value.into())
+        });
+        (env.allow_http, env.custom_endpoint)
+    };
+    assert_eq!(env(&[]), (false, false));
+    assert_eq!(env(&[("AWS_ALLOW_HTTP", "true")]), (true, false));
+    assert_eq!(env(&[("AWS_ALLOW_HTTP", "false")]), (false, false));
+    for name in ["AWS_ENDPOINT", "AWS_ENDPOINT_URL", "AWS_ENDPOINT_URL_S3"] {
+        assert_eq!(env(&[(name, "http://minio")]), (false, true), "{name}");
+    }
+}

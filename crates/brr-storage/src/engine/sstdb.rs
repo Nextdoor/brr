@@ -70,6 +70,8 @@ impl SstDbHandle {
         self.retired.0.borrow_mut().push(tx);
         let reclaimer = self.handle.mmap_reclaimer().cloned();
         Box::pin(async move {
+            // A notice dropped unsent means nothing confirmed that the old
+            // group was closed.
             rx.await.map_err(|_| {
                 super::EngineError::Engine("group retirement acknowledgement dropped".into())
             })?;
@@ -139,3 +141,6 @@ pub(crate) async fn open_sstdb_snapshot(
     store.set_bloom_filters_first(options.bloom_filters_first);
     Ok(SstDbSnapshot::new(Arc::new(store)))
 }
+
+#[cfg(test)]
+mod tests;

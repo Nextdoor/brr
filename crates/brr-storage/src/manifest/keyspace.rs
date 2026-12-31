@@ -475,11 +475,6 @@ impl SlotGroupSpec {
     pub fn slot_range(&self) -> (u16, u16) {
         (self.start_slot, self.end_slot)
     }
-
-    /// Returns the number of slots covered by this group.
-    pub fn slot_count(&self) -> u32 {
-        u32::from(self.end_slot) - u32::from(self.start_slot) + 1
-    }
 }
 
 #[cfg(test)]

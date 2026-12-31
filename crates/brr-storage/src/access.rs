@@ -189,14 +189,6 @@ pub struct KeyspaceAccessUpdate<E> {
     pub(crate) keyspaces: HashMap<String, KeyspaceAccessUpdateEntry<E>>,
 }
 
-impl<E> Default for KeyspaceAccessUpdate<E> {
-    fn default() -> Self {
-        Self {
-            keyspaces: HashMap::new(),
-        }
-    }
-}
-
 /// Scan identity for one keyspace in a keyspace access value.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct KeyspaceScanState {
@@ -439,15 +431,6 @@ impl<H> KeyspaceAccessHandle<H> {
 pub struct KeyspaceAccessHandles<H> {
     keyspaces: HashMap<String, KeyspaceAccessHandle<H>>,
     scan_entries: Vec<(KeyspaceIdentifier, String, KeyspaceScanState)>,
-}
-
-impl<H> Default for KeyspaceAccessHandles<H> {
-    fn default() -> Self {
-        Self {
-            keyspaces: HashMap::new(),
-            scan_entries: Vec::new(),
-        }
-    }
 }
 
 impl<H> KeyspaceAccessHandles<H> {
@@ -1055,20 +1038,20 @@ async fn materialize_engine_keyspace_access(
             |old| old.metrics.clone(),
         );
 
-        if old_snapshot_identifiers.get(&name) == Some(&snapshot_identifier) {
-            if let Some(old_keyspace) = old_keyspace {
-                next_snapshot_identifiers.insert(name.clone(), snapshot_identifier);
-                new_keyspaces.insert(
-                    name.clone(),
-                    KeyspaceAccessHandle::with_metrics(
-                        old_keyspace.handle.as_ref().map(Rc::clone),
-                        keyspace_update.query_activity,
-                        metrics,
-                        old_keyspace.scan_state,
-                    ),
-                );
-                continue;
-            }
+        let unchanged = old_keyspace
+            .filter(|_| old_snapshot_identifiers.get(&name) == Some(&snapshot_identifier));
+        if let Some(old_keyspace) = unchanged {
+            next_snapshot_identifiers.insert(name.clone(), snapshot_identifier);
+            new_keyspaces.insert(
+                name.clone(),
+                KeyspaceAccessHandle::with_metrics(
+                    old_keyspace.handle.as_ref().map(Rc::clone),
+                    keyspace_update.query_activity,
+                    metrics,
+                    old_keyspace.scan_state,
+                ),
+            );
+            continue;
         }
 
         let scan_state = KeyspaceScanState::from_update_entry(&keyspace_update);

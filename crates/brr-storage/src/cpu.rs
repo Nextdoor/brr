@@ -62,13 +62,19 @@ pub fn detect_cpu_limit() -> Option<CpuLimit> {
 /// that have already been pinned to a single core; both `available_cpus` and
 /// `available_parallelism` would otherwise return 1.
 pub fn effective_cpu_cores() -> usize {
-    if let Some(limit) = detect_cpu_limit() {
-        return limit.cores;
-    }
-    if let Some(n) = cpuset_cores() {
-        return n;
-    }
-    default_parallelism_cores()
+    first_known_cores(detect_cpu_limit(), cpuset_cores, default_parallelism_cores)
+}
+
+/// Resolution order of [`effective_cpu_cores`], with its sources passed in.
+fn first_known_cores(
+    quota: Option<CpuLimit>,
+    cpuset: impl FnOnce() -> Option<usize>,
+    parallelism: impl FnOnce() -> usize,
+) -> usize {
+    quota
+        .map(|limit| limit.cores)
+        .or_else(cpuset)
+        .unwrap_or_else(parallelism)
 }
 
 /// Read the pod's cpuset size without applying the calling thread's CPU
@@ -133,8 +139,8 @@ fn read_cgroup_v1(quota_path: &Path, period_path: &Path) -> Option<CpuLimit> {
     let quota: i64 = read_cgroup_value(quota_path)?;
     let period: i64 = read_cgroup_value(period_path)?;
 
-    // -1 means unlimited.
-    if quota < 0 || period <= 0 {
+    // -1 means unlimited; the kernel accepts no zero.
+    if quota <= 0 || period <= 0 {
         return None;
     }
 
@@ -202,12 +208,12 @@ fn affinity_cpus() -> Vec<usize> {
     use rustix::thread::{sched_getaffinity, CpuSet};
 
     // `None` targets the calling thread (pid 0).
-    match sched_getaffinity(None) {
-        Ok(set) => (0..CpuSet::MAX_CPU)
+    let cpus_in = |set: CpuSet| {
+        (0..CpuSet::MAX_CPU)
             .filter(|&cpu| set.is_set(cpu))
-            .collect(),
-        Err(_) => Vec::new(),
-    }
+            .collect()
+    };
+    sched_getaffinity(None).map(cpus_in).unwrap_or_default()
 }
 
 #[cfg(not(target_os = "linux"))]
@@ -259,9 +265,6 @@ pub(crate) fn parse_cpuset(s: &str) -> Option<Vec<usize>> {
         } else {
             cpus.push(part.parse().ok()?);
         }
-    }
-    if cpus.is_empty() {
-        return None;
     }
     cpus.sort_unstable();
     cpus.dedup();
@@ -321,18 +324,12 @@ pub fn pin_tid_to_cpu(_tid: libc::pid_t, _cpu: usize) -> bool {
 /// Returns an empty `Vec` if `/proc` is unavailable.
 #[cfg(target_os = "linux")]
 pub fn current_process_tids() -> Vec<libc::pid_t> {
-    let mut tids = Vec::new();
-    let Ok(entries) = std::fs::read_dir("/proc/self/task") else {
-        return tids;
-    };
-    for entry in entries.flatten() {
-        if let Some(name) = entry.file_name().to_str() {
-            if let Ok(tid) = name.parse::<libc::pid_t>() {
-                tids.push(tid);
-            }
-        }
-    }
-    tids
+    std::fs::read_dir("/proc/self/task")
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter_map(|entry| entry.file_name().to_str()?.parse().ok())
+        .collect()
 }
 
 #[cfg(not(target_os = "linux"))]
