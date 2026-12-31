@@ -331,3 +331,167 @@ fn test_gc_fails_when_the_listing_breaks_off() {
     let store = ContentStore::new(broken.path().to_path_buf(), temp.path().join("staging"));
     assert!(store.gc_orphaned_files(&HashSet::new()).is_err());
 }
+
+/// The next download then reports the problem; clearing is only a courtesy.
+#[test]
+fn test_clear_staging_survives_what_it_cannot_remove() {
+    let temp = TempDir::new().unwrap();
+    let store = create_test_store(&temp);
+    // A file cannot be removed as a directory.
+    fs::write(store.staging_dir(), b"file").unwrap();
+    store.clear_staging();
+    assert!(store.staging_dir().exists());
+}
+
+/// Another writer can create the destination after `insert` found it absent. A
+/// dangling symlink stands in for that: it cannot be read, but linking over it
+/// fails because the name is taken.
+#[test]
+#[cfg_attr(
+    miri,
+    ignore = "hard-links files (linkat), which Miri does not support"
+)]
+fn test_insert_replaces_a_bad_file_that_appeared_after_the_check() {
+    let temp = TempDir::new().unwrap();
+    let store = create_test_store(&temp);
+    let file = make_file_info(b"verified", "a.sst");
+    let source = temp.path().join("source.sst");
+    fs::write(&source, b"verified").unwrap();
+    fs::create_dir(temp.path().join("store")).unwrap();
+    std::os::unix::fs::symlink(temp.path().join("nowhere"), store.file_path(&file)).unwrap();
+
+    assert!(store.insert(&source, &file).unwrap());
+    let stored = store.file_path(&file);
+    assert!(!fs::symlink_metadata(&stored).unwrap().is_symlink());
+    assert_eq!(fs::read(&stored).unwrap(), b"verified");
+    assert!(!source.exists());
+}
+
+#[test]
+#[cfg_attr(
+    miri,
+    ignore = "hard-links files (linkat), which Miri does not support"
+)]
+fn test_insert_replaces_a_truncated_file_that_appeared_after_the_check() {
+    let temp = TempDir::new().unwrap();
+    let store = create_test_store(&temp);
+    let file = make_file_info(b"verified", "a.sst");
+    let source = temp.path().join("source.sst");
+    fs::write(&source, b"verified").unwrap();
+    fs::create_dir(temp.path().join("store")).unwrap();
+    fs::write(store.file_path(&file), b"verif").unwrap();
+
+    assert!(store.insert_after_lost_race(&source, &file).unwrap());
+    assert_eq!(fs::read(store.file_path(&file)).unwrap(), b"verified");
+    assert!(!source.exists());
+}
+
+#[test]
+fn test_insert_keeps_a_good_file_that_appeared_after_the_check() {
+    let temp = TempDir::new().unwrap();
+    let store = create_test_store(&temp);
+    let file = make_file_info(b"verified", "a.sst");
+    let source = temp.path().join("source.sst");
+    fs::write(&source, b"verified").unwrap();
+    fs::create_dir(temp.path().join("store")).unwrap();
+    // Same size, so it counts as valid; different bytes, to tell them apart.
+    fs::write(store.file_path(&file), b"winner's").unwrap();
+
+    assert!(!store.insert_after_lost_race(&source, &file).unwrap());
+    assert_eq!(fs::read(store.file_path(&file)).unwrap(), b"winner's");
+    assert!(!source.exists());
+}
+
+#[test]
+#[cfg_attr(
+    miri,
+    ignore = "hard-links files (linkat), which Miri does not support"
+)]
+fn test_insert_without_a_source_fails() {
+    let temp = TempDir::new().unwrap();
+    let store = create_test_store(&temp);
+    let file = make_file_info(b"data", "a.sst");
+    let err = store
+        .insert(&temp.path().join("missing.sst"), &file)
+        .unwrap_err();
+    assert_eq!(err.kind(), io::ErrorKind::NotFound);
+    assert!(!store.contains(&file));
+}
+
+#[test]
+fn test_gc_fails_when_the_store_cannot_be_listed() {
+    let temp = TempDir::new().unwrap();
+    let store = create_test_store(&temp);
+    fs::write(temp.path().join("store"), b"not a directory").unwrap();
+
+    let err = store.gc_orphaned_files(&HashSet::new()).unwrap_err();
+    assert_eq!(err.kind(), io::ErrorKind::NotADirectory);
+}
+
+/// One orphan that cannot be deleted fails the GC, so that it is retried, but
+/// does not stop the others from being deleted.
+#[test]
+fn test_gc_deletes_what_it_can_and_reports_the_failure() {
+    let temp = TempDir::new().unwrap();
+    let store = create_test_store(&temp);
+    store.residency_override.set(|_, _| 3).unwrap();
+    let stuck = store.file_path(&make_file_info(b"stuck", "a.sst"));
+    // A directory cannot be unlinked.
+    fs::create_dir_all(&stuck).unwrap();
+    let orphans = [&b"one"[..], b"two"].map(|data| {
+        let path = store.file_path(&make_file_info(data, "b.sst"));
+        fs::write(&path, data).unwrap();
+        path
+    });
+    let mut unparseable = vec![std::ffi::OsStr::new("not-a-checksum.sst")];
+    if cfg!(target_os = "linux") {
+        // macOS refuses to create such a name.
+        unparseable.push(std::os::unix::ffi::OsStrExt::from_bytes(b"bad\xff.sst"));
+    }
+    for name in &unparseable {
+        fs::write(temp.path().join("store").join(name), b"").unwrap();
+    }
+
+    assert!(store.gc_orphaned_files(&HashSet::new()).is_err());
+    assert!(stuck.exists());
+    assert!(orphans.iter().all(|path| !path.exists()));
+    for name in unparseable {
+        assert!(temp.path().join("store").join(name).exists());
+    }
+}
+
+#[test]
+fn test_gc_outcome_is_empty_only_without_removals() {
+    let one_empty_file = GcOutcome {
+        removed_files: 1,
+        ..GcOutcome::default()
+    };
+    assert!(!one_empty_file.is_empty());
+    assert!(GcOutcome::default().is_empty());
+}
+
+#[test]
+#[cfg_attr(miri, ignore = "calls cachestat (raw syscall 451)")]
+fn test_measured_residency_is_the_files_own() {
+    // tmpfs reports residency; overlayfs, the usual home of temporary files in
+    // a container, reports none, and the test could then prove nothing.
+    let shm = Path::new("/dev/shm");
+    let temp = if shm.is_dir() {
+        TempDir::new_in(shm).unwrap()
+    } else {
+        TempDir::new().unwrap()
+    };
+    let path = temp.path().join("a.sst");
+    let size = 3 * brr_sstfile::pagecache::page_size() as u64 + 1;
+    fs::write(&path, vec![1; size as usize]).unwrap();
+
+    // Just written, so all of it is cached wherever that can be measured. The
+    // first probe settles the answer for the whole process, so in a process
+    // shared with other tests it may be about another filesystem. `cargo nextest`
+    // runs each test in its own process, so there this check is never weakened.
+    let measurable = brr_sstfile::pagecache::probe_cachestat_in(temp.path());
+    let expected = if measurable { size } else { 0 };
+    assert_eq!(measure_resident_bytes(&path, size), expected);
+    assert_eq!(measure_resident_bytes(&path, 0), 0);
+    assert_eq!(measure_resident_bytes(&temp.path().join("gone"), size), 0);
+}

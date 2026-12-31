@@ -57,7 +57,9 @@ fn test_update_lifecycle() {
     store.complete_update();
     assert_eq!(store.lifecycle_state(), KeyspaceLifecycleState::Ready);
     assert_eq!(store.update_phase(), UpdatePhase::Idle);
-    assert!(store.last_update_success().is_some());
+    let stamp = store.update_state().last_update_success;
+    assert!(stamp.is_some());
+    assert_eq!(store.last_update_success(), stamp);
 }
 
 #[test]
@@ -114,6 +116,71 @@ fn test_update_lag() {
     let lag = store.update_lag_seconds();
     assert!(lag.is_some());
     assert!(lag.unwrap() < 2);
+
+    let hour_ago = store.last_update_success().unwrap() - 3600;
+    store.state.write().unwrap().last_update_success = Some(hour_ago);
+    let lag = store.update_lag_seconds().unwrap();
+    assert!((3600..3610).contains(&lag), "{lag}");
+}
+
+/// A setting that is not passed on silently keeps the store's own default, so
+/// every value here differs from it.
+#[test]
+fn test_the_coordinator_passes_every_setting_to_its_stores() {
+    let non_zero = |n| std::num::NonZeroU64::new(n).unwrap();
+    let dir = TempDir::new().unwrap();
+    let (untouched, _tmp) = create_test_store();
+    let config = crate::StorageConfig {
+        data_dir: dir.path().to_path_buf(),
+        progressive_activation_steady_state: !untouched.progressive_activation,
+        enable_mmap: !untouched.enable_mmap,
+        direct_io: !untouched.direct_io,
+        verify_checksums: !untouched.verify_checksums,
+        use_bloom_filters: !untouched.use_bloom_filters,
+        bloom_filters_first: !untouched.bloom_filters_first,
+        download_concurrency: 101,
+        download_concurrency_steady_state: 102,
+        download_range_size_bytes: non_zero(103),
+        download_intra_file_fanout: 104,
+        download_intra_file_fanout_steady_state: Some(105),
+        download_global_range_concurrency: 106,
+        download_verify_concurrency: 107,
+        max_user_key_size: 108,
+        max_value_size: 109,
+        ..Default::default()
+    };
+    let coordinator = crate::Coordinator::new(config);
+    let [store, other] = ["a", "b"].map(|name| coordinator.create_store(name.to_string()).unwrap());
+
+    assert_eq!(
+        store.progressive_activation,
+        !untouched.progressive_activation
+    );
+    assert_eq!(store.enable_mmap, !untouched.enable_mmap);
+    assert_eq!(store.direct_io, !untouched.direct_io);
+    assert_eq!(store.verify_checksums, !untouched.verify_checksums);
+    assert_eq!(store.use_bloom_filters, !untouched.use_bloom_filters);
+    assert_eq!(store.bloom_filters_first, !untouched.bloom_filters_first);
+    let options = &store.downloader.options;
+    assert_eq!(options.startup_file_concurrency, 101);
+    assert_eq!(options.steady_state_file_concurrency, 102);
+    assert_eq!(options.range_size_bytes, non_zero(103));
+    assert_eq!(options.intra_file_fanout, 104);
+    assert_eq!(options.steady_state_intra_file_fanout, Some(105));
+    assert_eq!(store.downloader.range_budget.available_permits(), 106);
+    assert_eq!(store.downloader.verify_budget.available_permits(), 107);
+    assert_eq!(store.size_limits.max_user_key_size, 108);
+    assert_eq!(store.size_limits.max_value_size, 109);
+
+    // The budgets are shared, not copied.
+    assert!(Arc::ptr_eq(
+        &store.downloader.range_budget,
+        &other.downloader.range_budget
+    ));
+    assert!(Arc::ptr_eq(
+        &store.downloader.verify_budget,
+        &other.downloader.verify_budget
+    ));
 }
 
 #[test]
@@ -377,4 +444,29 @@ fn test_version_size_dedups_files_shared_across_slot_groups() {
 
     assert_eq!(store.version_size_bytes(&files), 4096);
     assert_eq!(store.warm_plan(&files, &GcOutcome::default()).len(), 1);
+}
+
+/// A file that is present but cannot be read fails the update as an I/O error,
+/// not as a bad SST.
+#[tokio::test]
+async fn test_unreadable_store_file_is_an_io_error() {
+    let (store, _tmp) = create_test_store();
+    let mut file = warm_file("unreadable", 0);
+    // A directory of the declared size passes for a file already in the store.
+    let path = store.content_store.file_path(&file);
+    std::fs::create_dir_all(&path).unwrap();
+    // Some filesystems size a directory by its entries; make it larger than an
+    // SST footer, so that opening it gets as far as reading.
+    for i in 0..50 {
+        std::fs::write(path.join(format!("entry-{i}")), b"").unwrap();
+    }
+    file.size_bytes = std::fs::metadata(&path).unwrap().len();
+    let files = VersionedFileSet::single_group("v1".to_string(), vec![file]);
+    let err = store
+        .update(&files, super::super::downloader::DownloadMode::Startup)
+        .await
+        .unwrap_err();
+    assert!(matches!(err, UpdateError::Io(_)), "{err:?}");
+    assert_eq!(store.consecutive_failures(), 1);
+    assert!(store.published_snapshot().is_none());
 }

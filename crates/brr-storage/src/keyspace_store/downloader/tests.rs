@@ -4,6 +4,7 @@
 use std::fs;
 use std::io::Write;
 use std::sync::Arc;
+use std::time::Duration;
 
 use object_store::path::Path as ObjPath;
 use object_store::{GetOptions, ObjectStore, ObjectStoreExt};
@@ -331,8 +332,10 @@ async fn test_download_s3_checksum_mismatch() {
 struct ScriptedRangeStore {
     /// One entry per `get_opts` call: the chunks that call should stream.
     scripts: std::sync::Mutex<std::collections::VecDeque<Vec<bytes::Bytes>>>,
-    /// Number of `get_opts` calls served.
-    gets: std::sync::atomic::AtomicUsize,
+    /// Break the connection after the last chunk of this many first calls.
+    broken_gets: usize,
+    /// When each `get_opts` call came in.
+    gets: std::sync::Mutex<Vec<tokio::time::Instant>>,
     /// The range length the mock claims in `GetResult::range`.
     claimed_len: u64,
 }
@@ -341,7 +344,8 @@ impl ScriptedRangeStore {
     fn new(claimed_len: u64, scripts: Vec<Vec<bytes::Bytes>>) -> Self {
         Self {
             scripts: std::sync::Mutex::new(scripts.into()),
-            gets: std::sync::atomic::AtomicUsize::new(0),
+            broken_gets: 0,
+            gets: std::sync::Mutex::new(Vec::new()),
             claimed_len,
         }
     }
@@ -360,7 +364,11 @@ impl ObjectStore for ScriptedRangeStore {
         location: &ObjPath,
         _options: GetOptions,
     ) -> object_store::Result<object_store::GetResult> {
-        self.gets.fetch_add(1, Ordering::SeqCst);
+        let earlier_gets = {
+            let mut gets = self.gets.lock().unwrap();
+            gets.push(tokio::time::Instant::now());
+            gets.len() - 1
+        };
         // Pop the next scripted delivery, but keep the final one so it repeats
         // for every retry — a single-entry script models a persistently bad
         // response, while a two-entry script models "bad, then good on retry".
@@ -375,7 +383,13 @@ impl ObjectStore for ScriptedRangeStore {
                     .expect("get_opts called with no scripted deliveries")
             }
         };
-        let stream = futures::stream::iter(chunks.into_iter().map(Ok)).boxed();
+        let broken = (earlier_gets < self.broken_gets).then(|| {
+            Err(object_store::Error::Generic {
+                store: "scripted",
+                source: "connection reset".into(),
+            })
+        });
+        let stream = futures::stream::iter(chunks.into_iter().map(Ok).chain(broken)).boxed();
         Ok(object_store::GetResult {
             payload: object_store::GetResultPayload::Stream(stream),
             meta: object_store::ObjectMeta {
@@ -606,12 +620,16 @@ async fn test_range_retry_recovers_after_bad_delivery() {
 
 /// Run one file through the whole pipeline against `deliveries`, the last of
 /// which repeats. Returns the result, the bytes published to the store if any,
-/// and the number of GETs. One GET is one attempt: the file fits in one range, and
+/// and the time of each GET. One GET is one attempt: the file fits in one range, and
 /// a delivery of the right length never triggers a range-level retry.
 async fn ensure_scripted_file(
     content: &[u8],
     deliveries: &[&[u8]],
-) -> (Result<usize, DownloadError>, Option<Vec<u8>>, usize) {
+) -> (
+    Result<usize, DownloadError>,
+    Option<Vec<u8>>,
+    Vec<tokio::time::Instant>,
+) {
     let temp = TempDir::new().unwrap();
     let store = create_test_store(&temp);
     let scripts = deliveries
@@ -628,7 +646,8 @@ async fn ensure_scripted_file(
         .await;
     let path = store.file_path(&file);
     let stored = path.exists().then(|| fs::read(path).unwrap());
-    (result, stored, object_store.gets.load(Ordering::SeqCst))
+    let gets = object_store.gets.lock().unwrap().clone();
+    (result, stored, gets)
 }
 
 #[tokio::test(start_paused = true)]
@@ -638,7 +657,7 @@ async fn test_corrupt_download_is_fetched_again() {
 
     assert_eq!(result.unwrap(), 1);
     assert_eq!(stored.as_deref(), Some(&b"good bytes"[..]));
-    assert_eq!(gets, 2);
+    assert_eq!(gets.len(), 2);
 }
 
 #[tokio::test(start_paused = true)]
@@ -647,7 +666,7 @@ async fn test_persistent_corruption_gives_up_after_three_retries() {
 
     assert!(matches!(result, Err(DownloadError::Verification(_))));
     assert_eq!(stored, None, "corrupt bytes must not be published");
-    assert_eq!(gets, 4, "one attempt and three retries");
+    assert_eq!(gets.len(), 4, "one attempt and three retries");
 }
 
 #[tokio::test]
@@ -847,4 +866,237 @@ fn a_rate_is_in_decimal_megabytes_per_second() {
     assert_eq!(mbps(3_000_000, ms(1500)), 2.0);
     assert_eq!(mbps(0, ms(1500)), 0.0);
     assert_eq!(mbps(3_000_000, ms(0)), 0.0);
+}
+
+#[test]
+fn cycle_status_keeps_the_stages_apart() {
+    let stats = CycleStats::default();
+    stats.fetch_bytes.store(8_000_000, Ordering::Relaxed);
+    stats.verify_bytes.store(6_000_000, Ordering::Relaxed);
+    let metrics = DownloadMetrics::new();
+    let _fetching = [metrics.enter_fetch(), metrics.enter_fetch()];
+    let _verifying = metrics.enter_verify();
+    assert_eq!(
+        CycleStatus::new(Duration::from_secs(2), 4_000_000, &stats, &metrics),
+        CycleStatus {
+            fetch_in_flight: 2,
+            fetch_mbps: 4.0,
+            verify_in_flight: 1,
+            verify_mbps: 3.0,
+            aggregate_mbps: 2.0,
+        }
+    );
+}
+
+/// A file that fails verification was fetched, but not verified; one that
+/// cannot be read was neither.
+#[tokio::test]
+async fn cycle_stats_count_each_stage_when_it_succeeds() {
+    for (body, fetched, verified) in [(Some(b"body"), 4, 4), (Some(b"evil"), 4, 0), (None, 0, 0)] {
+        let temp = TempDir::new().unwrap();
+        let store = create_test_store(&temp);
+        store.prepare_staging().unwrap();
+        let source = temp.path().join("source.sst");
+        if let Some(body) = body {
+            fs::write(&source, body).unwrap();
+        }
+        let file = make_file_info_with_url(&format!("file://{}", source.display()), b"body");
+        let stats = CycleStats::default();
+        let result = Downloader::new()
+            .download_verify_insert(
+                &store,
+                &file,
+                Arc::new(Semaphore::new(1)),
+                &stats,
+                DownloadMode::Startup,
+            )
+            .await;
+        assert_eq!(result.is_ok(), verified == 4, "{result:?}");
+        assert_eq!(stats.fetch_bytes.load(Ordering::Relaxed), fetched);
+        assert_eq!(stats.verify_bytes.load(Ordering::Relaxed), verified);
+    }
+}
+
+/// The waits between GETs grow, in both retry loops.
+#[tokio::test(start_paused = true)]
+async fn test_retries_back_off() {
+    let waits = |gets: &[tokio::time::Instant]| -> Vec<u128> {
+        gets.windows(2)
+            .map(|pair| (pair[1] - pair[0]).as_millis())
+            .collect()
+    };
+    let (result, _, gets) = ensure_scripted_file(b"good bytes", &[b"bad bytes!"]).await;
+    assert!(result.is_err());
+    assert_eq!(waits(&gets), [500, 1000, 2000]);
+
+    // A short delivery is retried within each file attempt first, at once and
+    // then with waits of its own.
+    let (result, _, gets) = ensure_scripted_file(b"good bytes", &[b"short"]).await;
+    assert!(matches!(
+        result,
+        Err(DownloadError::IncompleteRange {
+            expected: 10,
+            actual: 5,
+            ..
+        })
+    ));
+    let range = [0, 250, 500, 1000, 2000];
+    let expected = [&range[..], &[500], &range, &[1000], &range, &[2000], &range].concat();
+    assert_eq!(waits(&gets), expected);
+}
+
+#[tokio::test]
+async fn test_range_recovers_from_a_broken_stream_and_empty_chunks() {
+    use std::os::unix::fs::FileExt;
+
+    let temp = TempDir::new().unwrap();
+    let staging = open_staging(&temp, 8);
+    let [ab, empty, cdefgh] = [&b"AB"[..], b"", b"CDEFGH"].map(bytes::Bytes::from_static);
+    let complete = vec![ab.clone(), empty, cdefgh];
+    let breaks_after = |first: Vec<bytes::Bytes>| {
+        let mut store = ScriptedRangeStore::new(8, vec![first, complete.clone()]);
+        store.broken_gets = 1;
+        store
+    };
+
+    let store = breaks_after(complete.clone());
+    let err = single_stream_attempt(&store, 0..8, &staging)
+        .await
+        .expect_err("a broken stream is an error even after the last byte");
+    let DownloadError::ObjectStoreError { url, error } = err else {
+        panic!("{err:?}");
+    };
+    assert_eq!(url, "s3://bucket/path/test.sst");
+    assert!(error.contains("connection reset"), "{error}");
+
+    staging.write_all_at(&[0; 8], 0).unwrap();
+    let store = breaks_after(vec![ab]);
+    let url = Url::parse("s3://bucket/path/test.sst").unwrap();
+    let path = ObjPath::from("/path/test.sst");
+    test_range_fetch(&store, &url, &path, staging.clone())
+        .fetch(0..8, 0)
+        .await
+        .expect("the range must be fetched again");
+    assert_eq!(store.gets.lock().unwrap().len(), 2);
+    let mut written = [0; 8];
+    staging.read_exact_at(&mut written, 0).unwrap();
+    assert_eq!(&written, b"ABCDEFGH");
+}
+
+/// The configured range size reaches the fetch path.
+#[tokio::test]
+async fn test_set_options_controls_the_ranges() {
+    let temp = TempDir::new().unwrap();
+    let store = create_test_store(&temp);
+    let object_store = Arc::new(ScriptedRangeStore::new(
+        4,
+        vec![vec![bytes::Bytes::from_static(b"same")]],
+    ));
+    let mut downloader = Downloader::new();
+    downloader.set_object_store(object_store.clone());
+    downloader.set_options(DownloadOptions {
+        range_size_bytes: std::num::NonZeroU64::new(4).unwrap(),
+        ..DownloadOptions::default()
+    });
+
+    let file = make_file_info_with_url("s3://bucket/f.sst", b"samesamesame");
+    let progress = KeyspaceFetchProgress::new("test");
+    let downloaded = downloader
+        .ensure_files(&store, &[&file], DownloadMode::Startup, &progress)
+        .await
+        .unwrap();
+    assert_eq!(downloaded, 1);
+    assert_eq!(object_store.gets.lock().unwrap().len(), 3);
+}
+
+#[tokio::test]
+async fn test_bad_object_path_is_reported_with_its_url() {
+    // An empty path segment is a valid URL but not a valid object path.
+    let url = "s3://bucket/a//b.sst";
+    let file = make_file_info_with_url(url, b"dummy");
+    let temp = TempDir::new().unwrap();
+    let store = create_test_store(&temp);
+    let own_client = Downloader::new();
+    let mut shared_client = Downloader::new();
+    shared_client.set_object_store(Arc::new(ScriptedRangeStore::new(0, vec![])));
+
+    for downloader in [own_client, shared_client] {
+        let err = downloader.download(&store, &file).await.unwrap_err();
+        let DownloadError::ObjectStoreError {
+            url: reported,
+            error,
+        } = err
+        else {
+            panic!("{err:?}");
+        };
+        assert_eq!(reported, url);
+        assert!(error.contains("empty path segment"), "{error}");
+    }
+}
+
+/// A closed budget fails the file and publishes nothing.
+#[tokio::test]
+async fn test_closed_budgets_are_errors() {
+    let closed = Arc::new(Semaphore::new(1));
+    closed.close();
+    // The fetch permit is held while a range permit is taken.
+    let open = Arc::new(Semaphore::new(2));
+
+    for (budget, expected) in [
+        ("fetch", "fetch semaphore closed"),
+        ("range", "range budget semaphore closed"),
+        ("verify", "verify budget semaphore closed"),
+    ] {
+        let pick = |name| Arc::clone(if budget == name { &closed } else { &open });
+        let temp = TempDir::new().unwrap();
+        let store = create_test_store(&temp);
+        store.prepare_staging().unwrap();
+        let body = bytes::Bytes::from_static(b"body");
+        let mut downloader = Downloader::new();
+        downloader.set_object_store(Arc::new(ScriptedRangeStore::new(4, vec![vec![body]])));
+        downloader.set_range_budget(pick("range"));
+        downloader.set_verify_budget(pick("verify"));
+
+        let file = make_file_info_with_url("s3://bucket/f.sst", b"body");
+        let err = downloader
+            .download_verify_insert(
+                &store,
+                &file,
+                pick("fetch"),
+                &CycleStats::default(),
+                DownloadMode::Startup,
+            )
+            .await
+            .unwrap_err();
+        assert!(
+            matches!(&err, DownloadError::Io(e) if e.to_string().starts_with(expected)),
+            "{budget}: {err:?}"
+        );
+        assert!(!store.contains(&file));
+    }
+}
+
+/// The mismatch is reported, not the failed cleanup. `/proc/version` can be read but not deleted.
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn test_an_undeletable_staging_file_is_still_a_mismatch() {
+    let err = verify::verify_staging(
+        std::path::Path::new("/proc/version"),
+        &make_file_info_with_url("s3://bucket/f.sst", b"other"),
+        &DownloadMetrics::new(),
+        DownloadMode::Startup,
+    )
+    .await
+    .unwrap_err();
+    assert!(matches!(err, DownloadError::Verification(_)), "{err:?}");
+}
+
+/// Startup fills the page cache on purpose; later downloads must not evict it.
+#[test]
+fn test_mode_properties() {
+    let (startup, steady) = (DownloadMode::Startup, DownloadMode::SteadyState);
+    assert_eq!(startup.label(), "startup");
+    assert_eq!(steady.label(), "steady-state");
+    assert!(!startup.wants_direct_io());
+    assert_eq!(steady.wants_direct_io(), cfg!(target_os = "linux"));
 }

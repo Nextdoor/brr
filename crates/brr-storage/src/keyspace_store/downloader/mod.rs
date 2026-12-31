@@ -66,6 +66,40 @@ struct CycleStats {
     verify_bytes: AtomicU64,
 }
 
+/// What the periodic `phase=reconcile.status` log line computes.
+///
+/// The line's exact field set is pinned by
+/// `docs/specs/content-store.md#observability` so operators tailing the log can
+/// identify which stage is the bottleneck: `fetch_in_flight` next to `fetch_limit` shows
+/// whether file-level concurrency is saturated, the per-stage `*_mbps` columns
+/// compare network vs disk throughput, and `aggregate_mbps` reports end-to-end
+/// progress.
+#[derive(Debug, PartialEq)]
+struct CycleStatus {
+    fetch_in_flight: u64,
+    fetch_mbps: f64,
+    verify_in_flight: u64,
+    verify_mbps: f64,
+    aggregate_mbps: f64,
+}
+
+impl CycleStatus {
+    fn new(
+        elapsed: std::time::Duration,
+        bytes_done: u64,
+        stats: &CycleStats,
+        metrics: &DownloadMetrics,
+    ) -> Self {
+        Self {
+            fetch_in_flight: metrics.fetch_in_flight(),
+            fetch_mbps: mbps(stats.fetch_bytes.load(Ordering::Relaxed), elapsed),
+            verify_in_flight: metrics.verify_in_flight(),
+            verify_mbps: mbps(stats.verify_bytes.load(Ordering::Relaxed), elapsed),
+            aggregate_mbps: mbps(bytes_done, elapsed),
+        }
+    }
+}
+
 /// Fills a [`ContentStore`] from manifest sources, verified and bounded.
 ///
 /// Owns the object store used for `s3://` downloads, the pipeline tuning
@@ -73,7 +107,7 @@ struct CycleStats {
 /// store being filled is supplied per [`ensure_files`](Downloader::ensure_files).
 pub struct Downloader {
     object_store: Option<Arc<dyn ObjectStore>>,
-    options: DownloadOptions,
+    pub(super) options: DownloadOptions,
     metrics: DownloadMetrics,
     /// Ceiling on concurrent in-flight byte-range fetches.
     ///
@@ -84,7 +118,7 @@ pub struct Downloader {
     /// stream count and collapse into mass request timeouts. The per-keyspace
     /// knobs (`file_concurrency`, `intra_file_fanout`) shape how one keyspace
     /// spends the budget; this bounds what all of them spend together.
-    range_budget: Arc<Semaphore>,
+    pub(super) range_budget: Arc<Semaphore>,
     /// Ceiling on concurrent verification hashes.
     ///
     /// Shared across every keyspace's downloader, like [`Self::range_budget`],
@@ -93,13 +127,7 @@ pub struct Downloader {
     /// dispatch is bounded only by the blocking pool (32 threads on a
     /// handful of cores), oversubscribing the CPU and crowding the same pool
     /// the fetch path needs for staging writes and fsyncs.
-    verify_budget: Arc<Semaphore>,
-}
-
-impl Default for Downloader {
-    fn default() -> Self {
-        Self::new()
-    }
+    pub(super) verify_budget: Arc<Semaphore>,
 }
 
 impl Downloader {
@@ -284,16 +312,22 @@ impl Downloader {
                     bytes_done += bytes;
                     progress.record_file_done(bytes);
                     if last_status.elapsed() >= std::time::Duration::from_secs(5) {
-                        log_status(
-                            mode,
-                            pipeline_start.elapsed(),
-                            to_fetch,
-                            downloaded_count,
-                            file_concurrency,
-                            total_bytes,
+                        let elapsed = pipeline_start.elapsed();
+                        let status =
+                            CycleStatus::new(elapsed, bytes_done, &cycle_stats, &self.metrics);
+                        tracing::info!(
+                            mode = mode.label(),
+                            elapsed_secs = elapsed.as_secs_f64(),
+                            remaining_files = to_fetch - downloaded_count,
+                            fetch_in_flight = status.fetch_in_flight,
+                            fetch_limit = file_concurrency,
+                            fetch_mbps = status.fetch_mbps,
+                            verify_in_flight = status.verify_in_flight,
+                            verify_mbps = status.verify_mbps,
+                            bytes_total = total_bytes,
                             bytes_done,
-                            &cycle_stats,
-                            &self.metrics,
+                            aggregate_mbps = status.aggregate_mbps,
+                            "phase=reconcile.status"
                         );
                         last_status = Instant::now();
                     }
@@ -486,49 +520,6 @@ fn mbps(bytes: u64, elapsed: std::time::Duration) -> f64 {
     } else {
         0.0
     }
-}
-
-/// Emit the periodic `phase=reconcile.status` log line.
-///
-/// The exact field set is pinned by `docs/specs/content-store.md#observability`
-/// so operators tailing the log can identify which stage is the bottleneck:
-/// `fetch_in_flight=.../limit` shows whether file-level concurrency is
-/// saturated, the per-stage `*_mbps` columns compare network vs disk
-/// throughput, and `aggregate_mbps` reports end-to-end progress.
-#[allow(clippy::too_many_arguments)]
-fn log_status(
-    mode: DownloadMode,
-    elapsed: std::time::Duration,
-    to_fetch: usize,
-    downloaded_count: usize,
-    file_concurrency: usize,
-    total_bytes: u64,
-    bytes_done: u64,
-    stats: &CycleStats,
-    metrics: &DownloadMetrics,
-) {
-    let elapsed_secs = elapsed.as_secs_f64();
-    let aggregate_mbps = mbps(bytes_done, elapsed);
-    let fetch_bytes = stats.fetch_bytes.load(Ordering::Relaxed);
-    let verify_bytes = stats.verify_bytes.load(Ordering::Relaxed);
-    let fetch_mbps = mbps(fetch_bytes, elapsed);
-    let verify_mbps = mbps(verify_bytes, elapsed);
-    let fetch_in_flight = metrics.fetch_in_flight();
-    let verify_in_flight = metrics.verify_in_flight();
-    tracing::info!(
-        mode = mode.label(),
-        elapsed_secs,
-        remaining_files = to_fetch - downloaded_count,
-        fetch_in_flight,
-        fetch_limit = file_concurrency,
-        fetch_mbps,
-        verify_in_flight,
-        verify_mbps,
-        bytes_total = total_bytes,
-        bytes_done,
-        aggregate_mbps,
-        "phase=reconcile.status"
-    );
 }
 
 #[cfg(test)]

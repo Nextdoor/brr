@@ -132,19 +132,15 @@ pub(crate) fn scan_store_dir(
             continue;
         }
 
-        let stem = match path.file_stem().and_then(|s| s.to_str()) {
-            Some(s) => s,
-            None => continue,
-        };
-        let checksum = match Sha256Digest::from_hex(stem) {
-            Ok(c) => c,
-            Err(_) => {
-                warn!(
-                    path = %path.display(),
-                    "Startup verification: skipping file with unparseable name"
-                );
-                continue;
-            }
+        let Some(checksum) = path
+            .file_stem()
+            .and_then(|stem| Sha256Digest::from_hex(stem.to_str()?).ok())
+        else {
+            warn!(
+                path = %path.display(),
+                "Startup verification: skipping file with unparseable name"
+            );
+            continue;
         };
 
         if let Some(&expected_size) = expected.get(&checksum) {

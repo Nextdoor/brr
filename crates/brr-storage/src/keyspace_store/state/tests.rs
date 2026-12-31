@@ -18,6 +18,7 @@ fn test_update_phase_display() {
     assert_eq!(UpdatePhase::Downloading.to_string(), "downloading");
     assert_eq!(UpdatePhase::Verifying.to_string(), "verifying");
     assert_eq!(UpdatePhase::Ingesting.to_string(), "ingesting");
+    assert_eq!(UpdatePhase::Activating.to_string(), "activating");
     assert_eq!(UpdatePhase::Cleanup.to_string(), "cleanup");
 }
 
@@ -132,19 +133,6 @@ fn test_error_context_preserved_across_failures() {
 }
 
 #[test]
-fn test_error_context_cleared_on_recover() {
-    let mut state = KeyspaceUpdateState::new_ready();
-    state.begin_update();
-    state.fail_update(1, "some error", Some("v1"));
-    assert_eq!(state.state, KeyspaceLifecycleState::Degraded);
-
-    state.recover();
-    assert!(state.last_error.is_none());
-    assert!(state.last_error_ts.is_none());
-    assert!(state.last_error_version.is_none());
-}
-
-#[test]
 fn test_truncate_reason() {
     // Short strings pass through unchanged
     let short = "short error";
@@ -200,6 +188,22 @@ fn test_set_error_without_reason() {
     state.set_error(None);
     assert_eq!(state.state, KeyspaceLifecycleState::Error);
     assert!(state.last_error.is_none());
+}
+
+#[test]
+fn test_updates_are_stamped_with_the_unix_time() {
+    let now = || {
+        SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_secs()
+    };
+    let mut state = KeyspaceUpdateState::new_ready();
+    let before = now();
+    state.begin_update();
+    state.complete_update();
+    let stamp = state.last_update_success.unwrap();
+    assert!((before..=now()).contains(&stamp), "{stamp}");
 }
 
 #[test]

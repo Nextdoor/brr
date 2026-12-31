@@ -18,7 +18,7 @@ use url::Url;
 use super::directio;
 use super::{DownloadError, DownloadMode, Downloader};
 use crate::manifest::FileInfo;
-use crate::util::{format_error_chain, parse_s3_url};
+use crate::util::{blocking_result, format_error_chain, parse_s3_url};
 
 impl Downloader {
     /// Fetch stage: write the file's bytes into `dest_path` inside staging.
@@ -53,7 +53,7 @@ impl Downloader {
         let source = source_path.to_string();
         let dest = dest_path.to_path_buf();
         let fetch_bytes = self.metrics.fetch_bytes.clone();
-        tokio::task::spawn_blocking(move || -> Result<(), DownloadError> {
+        let copy = tokio::task::spawn_blocking(move || -> Result<(), DownloadError> {
             use std::io::{Read, Write};
 
             let map_err = |e| DownloadError::FileError {
@@ -74,9 +74,8 @@ impl Downloader {
             }
             dst.sync_all().map_err(&map_err)?;
             Ok(())
-        })
-        .await
-        .map_err(|e| io::Error::other(format!("blocking fetch task panicked: {e}")))?
+        });
+        blocking_result("fetch", copy.await)?
     }
 
     /// Object-store fetch path with intra-file fanout.
@@ -110,11 +109,10 @@ impl Downloader {
         // after any EINVAL fallback to buffered.
         let (staging_file, direct_io) = {
             let dest = dest.clone();
-            tokio::task::spawn_blocking(move || -> io::Result<(std::fs::File, bool)> {
+            let open = tokio::task::spawn_blocking(move || {
                 directio::open_for_write(&dest, total_size, want_direct)
-            })
-            .await
-            .map_err(|e| io::Error::other(format!("blocking open task panicked: {e}")))??
+            });
+            blocking_result("open", open.await)??
         };
         let staging_file = Arc::new(staging_file);
 
@@ -167,12 +165,11 @@ impl Downloader {
 
         // Durably flush the file before releasing the fetch permit. On the
         // O_DIRECT path, directio trims the alignment padding back to true size.
-        tokio::task::spawn_blocking({
+        let fsync = tokio::task::spawn_blocking({
             let f = staging_file.clone();
             move || directio::finish_write(&f, total_size, direct_io)
-        })
-        .await
-        .map_err(|e| io::Error::other(format!("blocking fsync task panicked: {e}")))??;
+        });
+        blocking_result("fsync", fsync.await)??;
 
         Ok(())
     }

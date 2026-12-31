@@ -183,15 +183,6 @@ impl KeyspaceUpdateState {
         }
     }
 
-    /// Recover from Degraded state (called after successful update).
-    pub fn recover(&mut self) {
-        self.state = KeyspaceLifecycleState::Ready;
-        self.consecutive_failures = 0;
-        self.last_error = None;
-        self.last_error_ts = None;
-        self.last_error_version = None;
-    }
-
     /// Truncate a reason string to at most 1024 characters, respecting UTF-8 char boundaries.
     fn truncate_reason(reason: &str) -> String {
         const MAX_LEN: usize = 1024;
