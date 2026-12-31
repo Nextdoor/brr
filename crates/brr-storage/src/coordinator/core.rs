@@ -72,7 +72,6 @@ use super::access_channel::{
     SpscTrySendError,
 };
 use super::error::CoordinatorError;
-use super::error::ManifestRejection;
 use super::manifest_source::{InvalidManifest, ManifestSet, ManifestSource, ManifestSourceError};
 use super::reconciler::{DeferredLoad, Reconciler, ReconcilerConfig};
 use super::types::{
@@ -281,13 +280,6 @@ impl Phase {
         }
     }
 
-    fn as_str(self) -> &'static str {
-        match self {
-            Self::Startup => "startup",
-            Self::SteadyState => "steady-state",
-        }
-    }
-
     /// Map to the content-store fanout mode (see `content-store.md#modes`).
     fn content_store_mode(self) -> crate::keyspace_store::DownloadMode {
         match self {
@@ -454,6 +446,9 @@ pub struct Coordinator {
     /// rate a true global ceiling.
     warm_gate: Arc<tokio::sync::Semaphore>,
 
+    /// Where the memory headroom for warm passes is read.
+    cgroup_root: std::path::PathBuf,
+
     /// Counters for failed manifest fetches and worker refreshes.
     metrics: CoordinatorMetrics,
 
@@ -599,6 +594,7 @@ impl Coordinator {
             warm_tasks: std::sync::Mutex::new(HashMap::new()),
             metrics: CoordinatorMetrics::new(),
             warm_gate: Arc::new(tokio::sync::Semaphore::new(1)),
+            cgroup_root: "/sys/fs/cgroup".into(),
             next_activation: std::sync::Mutex::new(None),
             warm_shutdown_rx: std::sync::Mutex::new(None),
             next_worker_slot: std::sync::atomic::AtomicUsize::new(0),
@@ -745,6 +741,25 @@ impl Coordinator {
         FetchGeneration::allocate(&self.latest_fetch_generation)
     }
 
+    /// Fetch a listing. Its date is taken before the fetch, because a listing is
+    /// only known to be true from when it was asked for.
+    ///
+    /// Its generation is allocated before the fetch too. While the fetch is in
+    /// flight, an execution loop holding an older snapshot then sees `planned <
+    /// latest_fetch_generation` and does not stamp the up-to-date gauge.
+    async fn fetch_listing(
+        &self,
+        source: &mut ManifestSource,
+    ) -> (
+        FetchGeneration,
+        std::time::Instant,
+        Result<ManifestSet, ManifestSourceError>,
+    ) {
+        let generation = self.allocate_fetch_generation();
+        let listed_at = std::time::Instant::now();
+        (generation, listed_at, source.fetch_all().await)
+    }
+
     /// Promote `latest_successful_fetch_generation` to `generation`.
     ///
     /// Callers must perform this update BEFORE publishing the snapshot to the
@@ -856,42 +871,20 @@ impl Coordinator {
             "Probed cachestat(2) against the data directory"
         );
 
-        // Fetch initial manifests. Allocate the generation BEFORE the fetch
-        // so an in-flight execution loop reading an older snapshot cannot
-        // mistakenly stamp the up-to-date gauge while the fetch is in
-        // progress. On failure, seed the channel with the gen-0 sentinel
-        // so the loop's empty-plan path short-circuits the stamp check.
+        // Fetch initial manifests. On failure, seed the channel with the
+        // gen-0 sentinel so the loop's empty-plan path short-circuits the
+        // stamp check.
         let mut source = ManifestSource::new(self.config.manifest_path.clone());
         if let Some(ref store) = self.object_store {
             source = source.with_object_store(store.clone());
         }
-        let initial_generation = self.allocate_fetch_generation();
-        let listed_at = std::time::Instant::now();
-        let (initial_update, initial_fetch_failed) = match source.fetch_all().await {
+        let (initial_generation, listed_at, fetched) = self.fetch_listing(&mut source).await;
+        let (initial_update, initial_fetch_failed) = match fetched {
             Ok(set) => {
                 info!("Initial manifest fetch: {} manifests", set.manifests.len());
-                // Record the success BEFORE seeding the channel so any
-                // execution loop that reads the snapshot also observes the
-                // matching `latest_successful_fetch_generation`.
-                self.record_fetch_success(initial_generation);
-                self.record_listing(&set);
-                let last_listed = with_listed(
-                    &HashMap::new(),
-                    &set,
-                    listed_at,
-                    self.listing_history_window(),
-                    |keyspace| self.contains_keyspace(keyspace),
-                );
-                (
-                    ManifestSnapshot {
-                        last_listed,
-                        manifests: set.manifests,
-                        invalid: set.invalid,
-                        fetch_generation: initial_generation,
-                        listed_at: Some(listed_at),
-                    },
-                    false,
-                )
+                let snapshot =
+                    self.accept_listing(&HashMap::new(), set, initial_generation, listed_at);
+                (snapshot, false)
             }
             Err(e) => {
                 // Log but don't fail - polling will retry
@@ -959,23 +952,17 @@ impl Coordinator {
         // us, honor it: tear down what we just built.
         {
             let mut state = self.lifecycle.lock().unwrap();
-            match *state {
-                CoordinatorLifecycle::Starting => {
-                    *state = CoordinatorLifecycle::Running { shutdown_tx, tasks };
-                }
-                CoordinatorLifecycle::Stopped => {
-                    warn!("stop() called during start(); stopping background tasks");
-                    drop(state);
-                    let _ = shutdown_tx.send(true);
-                    for task in tasks {
-                        task.abort();
-                    }
-                    return Ok(());
-                }
-                _ => unreachable!("start_inner should only run from Starting or Stopped state"),
+            if matches!(*state, CoordinatorLifecycle::Starting) {
+                *state = CoordinatorLifecycle::Running { shutdown_tx, tasks };
+                return Ok(());
             }
         }
 
+        warn!("stop() called during start(); stopping background tasks");
+        let _ = shutdown_tx.send(true);
+        for task in tasks {
+            task.abort();
+        }
         Ok(())
     }
 
@@ -1461,6 +1448,36 @@ impl Coordinator {
         );
     }
 
+    /// Record a successful fetch and build the snapshot to publish for it.
+    ///
+    /// The outcome is recorded here, before the caller publishes, so an
+    /// execution loop that reads the snapshot also observes the matching
+    /// `latest_successful_fetch_generation`.
+    fn accept_listing(
+        &self,
+        previously_listed: &HashMap<String, std::time::Instant>,
+        set: ManifestSet,
+        fetch_generation: FetchGeneration,
+        listed_at: std::time::Instant,
+    ) -> ManifestSnapshot {
+        self.record_fetch_success(fetch_generation);
+        self.record_listing(&set);
+        let last_listed = with_listed(
+            previously_listed,
+            &set,
+            listed_at,
+            self.listing_history_window(),
+            |keyspace| self.contains_keyspace(keyspace),
+        );
+        ManifestSnapshot {
+            last_listed,
+            manifests: set.manifests,
+            invalid: set.invalid,
+            fetch_generation,
+            listed_at: Some(listed_at),
+        }
+    }
+
     /// Replace the manifests the manifest-age gauges report with those in a
     /// successful listing. A manifest that is no longer listed drops its
     /// gauges to 0: exporters keep sending a gauge's last value, so leaving
@@ -1730,11 +1747,6 @@ impl Coordinator {
         }
     }
 
-    /// Execute a Remove action.
-    ///
-    /// Removes the store from memory. The data directory is cleaned up later
-    /// in `execute_plan` after data-plane workers have acknowledged the
-    /// access refresh that removes the keyspace.
     /// How long the poller remembers a keyspace after its last listing.
     fn listing_history_window(&self) -> Duration {
         let config = &self.reconciler_config;
@@ -1744,6 +1756,11 @@ impl Coordinator {
             .saturating_mul(2)
     }
 
+    /// Execute a Remove action.
+    ///
+    /// Removes the store from memory. The data directory is cleaned up later
+    /// in `execute_plan` after data-plane workers have acknowledged the
+    /// access refresh that removes the keyspace.
     fn execute_remove(&self, keyspace: &str) -> ActionResult {
         info!(keyspace, "Removing keyspace");
         self.remove_store(keyspace);
@@ -1836,17 +1853,14 @@ impl Coordinator {
             // logs. Availability reflects the startup probe against the data
             // directory itself, so it speaks for the filesystem GC actually
             // measured.
-            let reason = if brr_sstfile::pagecache::cachestat_available() {
-                WarmSkipReason::NoBudget
-            } else {
-                WarmSkipReason::CachestatUnavailable
-            };
-            metrics.record_skip(reason);
+            let measurable = brr_sstfile::pagecache::cachestat_available();
+            metrics.record_skip(no_hole_reason(measurable));
             return None;
         }
 
         let version_bytes = store.version_size_bytes(files);
-        let budget_bytes = Self::warm_budget(gc.removed_resident_bytes, version_bytes);
+        let headroom = crate::cgroup::memory_headroom_bytes(&self.cgroup_root);
+        let budget_bytes = Self::warm_budget(gc.removed_resident_bytes, headroom, version_bytes);
         if budget_bytes == 0 {
             metrics.record_skip(WarmSkipReason::NoBudget);
             return None;
@@ -1882,10 +1896,13 @@ impl Coordinator {
     /// the very reclaim we are avoiding. Capped at the version's own size — there
     /// is nothing else to warm — and unchanged from the hole alone when the
     /// cgroup limit cannot be read (uncapped host, or cgroup files absent).
-    fn warm_budget(released_resident_bytes: u64, version_bytes: u64) -> u64 {
-        let from_headroom = crate::cgroup::memory_headroom_bytes().map_or(0, |free| free / 2);
+    fn warm_budget(
+        released_resident_bytes: u64,
+        headroom_bytes: Option<u64>,
+        version_bytes: u64,
+    ) -> u64 {
         released_resident_bytes
-            .max(from_headroom)
+            .max(headroom_bytes.map_or(0, |free| free / 2))
             .min(version_bytes)
     }
 
@@ -2134,7 +2151,7 @@ impl Coordinator {
         debug!(
             actions = plan.action_count(),
             concurrency,
-            phase = phase.as_str(),
+            phase = mode.label(),
             "Executing reconciliation plan",
         );
 
@@ -2158,12 +2175,7 @@ impl Coordinator {
         }
         let mut stream = futures::stream::iter(futs).buffer_unordered(concurrency);
         while let Some((idx, result)) = stream.next().await {
-            let target_version = match &plan.actions[idx] {
-                KeyspaceAction::Add { files, .. } | KeyspaceAction::Update { files, .. } => {
-                    Some(files.version.as_str())
-                }
-                KeyspaceAction::Remove { .. } => None,
-            };
+            let target_version = plan.actions[idx].target_version();
 
             if !result.success {
                 error!(
@@ -2533,6 +2545,15 @@ fn manifest_age_secs(
     ((now - modified).num_milliseconds().max(0) as f64) / 1000.0
 }
 
+/// Why a GC that released no measured residency gets no warm pass.
+fn no_hole_reason(cachestat_available: bool) -> WarmSkipReason {
+    if cachestat_available {
+        WarmSkipReason::NoBudget
+    } else {
+        WarmSkipReason::CachestatUnavailable
+    }
+}
+
 /// Format a Unix timestamp (seconds) as an RFC 3339 UTC string.
 fn format_timestamp(ts: u64) -> String {
     chrono::DateTime::from_timestamp(ts as i64, 0)
@@ -2571,49 +2592,23 @@ async fn run_manifest_poller(
     loop {
         // Wait for interval or shutdown
         tokio::select! {
-            _ = tokio::time::sleep(interval) => {}
-            _ = shutdown_rx.changed() => {
-                if *shutdown_rx.borrow() {
-                    info!("Manifest poller received shutdown signal");
-                    return;
-                }
+            // Shutdown wins when both are ready, so no fetch starts after it.
+            biased;
+            () = shutdown_requested(&mut shutdown_rx) => {
+                info!("Manifest poller received shutdown signal");
+                return;
             }
+            () = tokio::time::sleep(interval) => {}
         }
 
-        // Check shutdown again before doing work
-        if *shutdown_rx.borrow() {
-            return;
-        }
-
-        // Allocate the generation BEFORE starting the fetch. While the
-        // fetch is in flight, an execution loop holding a snapshot from
-        // an earlier generation will see `planned < latest_fetch_generation`
-        // and refuse to stamp the up-to-date gauge.
-        let generation = coordinator.allocate_fetch_generation();
-        let listed_at = std::time::Instant::now();
         debug!("Polling manifest from {}", manifest_path);
-        match source.fetch_all().await {
+        let (generation, listed_at, fetched) = coordinator.fetch_listing(&mut source).await;
+        match fetched {
             Ok(set) => {
                 debug!("Fetched {} manifests", set.manifests.len());
-                // Promote `latest_successful_fetch_generation` BEFORE
-                // publishing, so an execution loop that reads the new
-                // snapshot also observes the matching successful generation.
-                coordinator.record_fetch_success(generation);
-                coordinator.record_listing(&set);
-                let last_listed = with_listed(
-                    &tx.borrow().last_listed,
-                    &set,
-                    listed_at,
-                    coordinator.listing_history_window(),
-                    |keyspace| coordinator.contains_keyspace(keyspace),
-                );
-                let _ = tx.send(ManifestSnapshot {
-                    manifests: set.manifests,
-                    invalid: set.invalid,
-                    fetch_generation: generation,
-                    listed_at: Some(listed_at),
-                    last_listed,
-                });
+                let previous = Arc::clone(&tx.borrow().last_listed);
+                let snapshot = coordinator.accept_listing(&previous, set, generation, listed_at);
+                let _ = tx.send(snapshot);
             }
             Err(e) => {
                 coordinator.record_fetch_failure("Failed to fetch manifests", &e);
@@ -2637,17 +2632,12 @@ async fn run_stats_loop(coordinator: Arc<Coordinator>, mut shutdown_rx: watch::R
 
     loop {
         tokio::select! {
-            _ = tokio::time::sleep(STATS_SAMPLE_INTERVAL) => {}
-            _ = shutdown_rx.changed() => {
-                if *shutdown_rx.borrow() {
-                    info!("Metrics sampler received shutdown signal");
-                    return;
-                }
+            biased;
+            () = shutdown_requested(&mut shutdown_rx) => {
+                info!("Metrics sampler received shutdown signal");
+                return;
             }
-        }
-
-        if *shutdown_rx.borrow() {
-            return;
+            () = tokio::time::sleep(STATS_SAMPLE_INTERVAL) => {}
         }
 
         coordinator.record_stats();
@@ -3015,7 +3005,7 @@ impl LoadFailures {
         let startup_wait = self.startup_wait;
         for (action, result) in actions.iter().zip(&outcome.results) {
             let keyspace = action.keyspace();
-            let Some(version) = target_version(action).filter(|_| !result.success) else {
+            let Some(version) = action.target_version().filter(|_| !result.success) else {
                 self.failures.remove(keyspace);
                 continue;
             };
@@ -3084,13 +3074,9 @@ impl LoadFailure {
     }
 }
 
-fn target_version(action: &KeyspaceAction) -> Option<&str> {
-    match action {
-        KeyspaceAction::Add { files, .. } | KeyspaceAction::Update { files, .. } => {
-            Some(files.version.as_str())
-        }
-        KeyspaceAction::Remove { .. } => None,
-    }
+/// Resolves once shutdown is signalled, or its sender is gone.
+async fn shutdown_requested(shutdown_rx: &mut watch::Receiver<bool>) {
+    let _ = shutdown_rx.wait_for(|stop| *stop).await;
 }
 
 /// Background task that executes actions one at a time, re-reconciling after each.
@@ -3215,43 +3201,37 @@ async fn run_execution_loop(
 
             let mut plan = match result {
                 ReconciliationResult::Accepted(plan) => plan,
-                ReconciliationResult::Rejected(rejection) => {
-                    if matches!(rejection, ManifestRejection::EmptyManifest) {
-                        if suppress_first_empty_warn {
-                            // Already reported as an ERROR during initial fetch.
-                            suppress_first_empty_warn = false;
-                        } else if stores.is_empty() {
-                            warn!(
-                                manifest_path = %coordinator.config.manifest_path,
-                                "No keyspace manifests found at the configured manifest path. \
-                                 Initial reconciliation is still pending; startup remains blocked."
-                            );
-                        } else {
-                            warn!(
-                                manifest_path = %coordinator.config.manifest_path,
-                                "No keyspace manifests found in latest poll; \
-                                 keeping current data and waiting for the next poll."
-                            );
-                        }
+                // The only reason a whole set is rejected is that it is empty;
+                // a fault in one manifest holds back only its keyspace.
+                ReconciliationResult::Rejected(reason) => {
+                    if suppress_first_empty_warn {
+                        // Already reported as an ERROR during initial fetch.
+                        suppress_first_empty_warn = false;
+                    } else if stores.is_empty() {
+                        warn!(
+                            manifest_path = %coordinator.config.manifest_path,
+                            reason = %reason,
+                            "No keyspace manifests found at the configured manifest path. \
+                             Initial reconciliation is still pending; startup remains blocked."
+                        );
                     } else {
-                        warn!("Manifest rejected: {}", rejection);
+                        warn!(
+                            manifest_path = %coordinator.config.manifest_path,
+                            reason = %reason,
+                            "No keyspace manifests found in latest poll; \
+                             keeping current data and waiting for the next poll."
+                        );
                     }
                     if reconciler.should_alert() {
-                        if matches!(rejection, ManifestRejection::EmptyManifest) {
-                            error!(
-                                manifest_path = %coordinator.config.manifest_path,
-                                consecutive_rejections = reconciler.consecutive_rejections(),
-                                "ALERT: No keyspace manifests found for {} consecutive polls. \
-                                 Check that the manifest path is correct and that storage \
-                                 credentials allow listing the path.",
-                                reconciler.consecutive_rejections()
-                            );
-                        } else {
-                            error!(
-                                "ALERT: {} consecutive manifest rejections",
-                                reconciler.consecutive_rejections()
-                            );
-                        }
+                        error!(
+                            manifest_path = %coordinator.config.manifest_path,
+                            reason = %reason,
+                            consecutive_rejections = reconciler.consecutive_rejections(),
+                            "ALERT: No keyspace manifests found for {} consecutive polls. \
+                             Check that the manifest path is correct and that storage \
+                             credentials allow listing the path.",
+                            reconciler.consecutive_rejections()
+                        );
                     }
                     break; // Wait for next manifest change
                 }
@@ -3357,16 +3337,17 @@ async fn run_execution_loop(
 
         // Wait for new manifests, a due retry, or shutdown before processing again
         tokio::select! {
+            // On shutdown the poller also closes the manifest channel; report
+            // the cause, not that.
+            biased;
+            () = shutdown_requested(&mut shutdown_rx) => {
+                info!("Execution loop received shutdown signal");
+                return;
+            }
             result = manifest_rx.changed() => {
                 if result.is_err() {
                     // Channel closed
                     info!("Manifest channel closed, execution loop exiting");
-                    return;
-                }
-            }
-            _ = shutdown_rx.changed() => {
-                if *shutdown_rx.borrow() {
-                    info!("Execution loop received shutdown signal");
                     return;
                 }
             }

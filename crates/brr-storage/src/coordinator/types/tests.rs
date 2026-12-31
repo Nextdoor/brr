@@ -175,3 +175,73 @@ fn test_reconciliation_result_rejected() {
     assert!(result.plan().is_none());
     assert!(result.rejection().is_some());
 }
+
+// ---- HoldReason ----
+
+#[test]
+fn hold_reasons_carry_their_details_and_metric_label() {
+    let bulk = HoldReason::PendingBulkRemoval {
+        missing: 7,
+        allowed: 2,
+    };
+    let over = HoldReason::OverBudget {
+        required_bytes: 900,
+        available_bytes: 800,
+    };
+    let failed = HoldReason::FailedToLoad {
+        attempts: 4,
+        error: "no such file".to_string(),
+    };
+    for (reason, metric, text) in [
+        (
+            HoldReason::PendingRemoval,
+            HeldBackReason::PendingRemoval,
+            "missing for the removal grace period",
+        ),
+        (
+            bulk,
+            HeldBackReason::PendingBulkRemoval,
+            "7 manifests went missing at once, more than the 2 removed",
+        ),
+        (
+            HoldReason::Invalid(ManifestRejection::InvalidFormat("bad json".to_string())),
+            HeldBackReason::Invalid,
+            "invalid format: bad json",
+        ),
+        (
+            over,
+            HeldBackReason::OverBudget,
+            "footprint of 900 bytes but the storage budget is 800 bytes",
+        ),
+        (
+            failed,
+            HeldBackReason::FailedToLoad,
+            "4 consecutive attempts to load its target version failed, retrying with backoff: no such file",
+        ),
+    ] {
+        assert_eq!(reason.metric_reason(), metric);
+        let shown = reason.to_string();
+        assert!(shown.contains(text), "{shown:?} lacks {text:?}");
+    }
+}
+
+#[test]
+fn only_loading_actions_have_a_target_version() {
+    let keyspace = || "ks".to_string();
+    let files = dummy_fileset();
+    let add = KeyspaceAction::Add {
+        keyspace: keyspace(),
+        files: files.clone(),
+    };
+    let update = KeyspaceAction::Update {
+        keyspace: keyspace(),
+        files,
+    };
+    let remove = KeyspaceAction::Remove {
+        keyspace: keyspace(),
+    };
+    assert_eq!(add.target_version(), Some("v1"));
+    assert_eq!(update.target_version(), Some("v1"));
+    assert_eq!(remove.target_version(), None);
+    assert!(remove.files().is_none());
+}

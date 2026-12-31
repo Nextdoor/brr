@@ -194,6 +194,15 @@ pub(crate) fn format_error_chain(error: &(dyn std::error::Error + 'static)) -> S
     out
 }
 
+/// Flatten a `spawn_blocking` result, turning a panicked or cancelled task into
+/// an `io::Error` that names the task.
+pub(crate) fn blocking_result<T>(
+    task: &str,
+    joined: Result<T, tokio::task::JoinError>,
+) -> std::io::Result<T> {
+    joined.map_err(|e| std::io::Error::other(format!("blocking {task} task failed: {e}")))
+}
+
 /// The complete listing of `dir`.
 ///
 /// `ReadDir` ends after a read error, so skipping the error would pass off the

@@ -46,6 +46,8 @@ use brr_sstfile::pagecache::CacheStat;
 use tokio::sync::{watch, Semaphore};
 use tracing::{debug, info};
 
+use crate::util::blocking_result;
+
 /// Bytes advised per `posix_fadvise` call.
 ///
 /// Linux caps forced readahead at max(bdi->io_pages, ra->ra_pages). On our
@@ -124,19 +126,9 @@ async fn run_with_probe(
         metrics,
     } = request;
 
-    let _permit = match gate.acquire().await {
-        Ok(permit) => permit,
-        // The semaphore is only closed on teardown.
-        Err(_) => {
-            metrics.record_skip(WarmSkipReason::Shutdown);
-            return WarmSummary {
-                stopped_for_shutdown: true,
-                ..WarmSummary::default()
-            };
-        }
-    };
-
-    if is_shutting_down(&shutdown_rx) {
+    // The gate is only closed on teardown.
+    let permit = gate.acquire().await;
+    if permit.is_err() || is_shutting_down(&shutdown_rx) {
         metrics.record_skip(WarmSkipReason::Shutdown);
         return WarmSummary {
             stopped_for_shutdown: true,
@@ -172,14 +164,10 @@ async fn run_with_probe(
             move || std::fs::File::open(&path)
         })
         .await;
-        let file = match opened {
-            Ok(Ok(file)) => Arc::new(file),
-            Ok(Err(e)) => {
-                debug!(path = %path.display(), error = %e, "phase=warm.skip_file cannot open");
-                continue;
-            }
+        let file = match blocking_result("warm open", opened).flatten() {
+            Ok(file) => Arc::new(file),
             Err(e) => {
-                debug!(path = %path.display(), error = %e, "phase=warm.skip_file open task failed");
+                debug!(path = %path.display(), error = %e, "phase=warm.skip_file cannot open");
                 continue;
             }
         };
@@ -231,22 +219,17 @@ async fn run_with_probe(
                 }
             }
 
-            let advised = tokio::task::spawn_blocking({
+            let advise = tokio::task::spawn_blocking({
                 let file = Arc::clone(&file);
                 let path = path.clone();
                 move || {
                     brr_sstfile::pagecache::advise_willneed(&file, offset, len, &path);
                     len
                 }
-            })
-            .await;
-            let advised = match advised {
-                Ok(len) => len,
-                Err(e) => {
-                    debug!(path = %path.display(), error = %e, "phase=warm.skip_file advise task failed");
-                    break;
-                }
-            };
+            });
+            // Fails only when the runtime is shutting down, or when the task
+            // panicked, which the panic hook has already reported.
+            let Ok(advised) = advise.await else { break };
 
             metrics.record_advised(advised);
             advised_total += advised;

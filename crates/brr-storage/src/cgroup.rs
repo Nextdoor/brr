@@ -16,17 +16,17 @@ pub(crate) fn read_cgroup_value<T: std::str::FromStr>(path: &Path) -> Option<T> 
 ///
 /// Tries cgroup v2 (`memory.max`) then v1 (`memory.limit_in_bytes`). An
 /// implausibly large value means "no real cap" and reads as `None`.
-pub(crate) fn memory_limit_bytes() -> Option<u64> {
-    let limit: u64 = read_cgroup_value(Path::new("/sys/fs/cgroup/memory.max"))
-        .or_else(|| read_cgroup_value(Path::new("/sys/fs/cgroup/memory/memory.limit_in_bytes")))?;
+fn memory_limit_bytes(cgroup_root: &Path) -> Option<u64> {
+    let limit: u64 = read_cgroup_value(&cgroup_root.join("memory.max"))
+        .or_else(|| read_cgroup_value(&cgroup_root.join("memory/memory.limit_in_bytes")))?;
     (limit <= 1 << 62).then_some(limit)
 }
 
 /// Bytes currently charged to the container's memory cgroup, including page
 /// cache.
-pub(crate) fn memory_current_bytes() -> Option<u64> {
-    read_cgroup_value(Path::new("/sys/fs/cgroup/memory.current"))
-        .or_else(|| read_cgroup_value(Path::new("/sys/fs/cgroup/memory/memory.usage_in_bytes")))
+fn memory_current_bytes(cgroup_root: &Path) -> Option<u64> {
+    read_cgroup_value(&cgroup_root.join("memory.current"))
+        .or_else(|| read_cgroup_value(&cgroup_root.join("memory/memory.usage_in_bytes")))
 }
 
 /// Memory the container could allocate right now without forcing reclaim, or
@@ -37,8 +37,13 @@ pub(crate) fn memory_current_bytes() -> Option<u64> {
 /// `memory.current` to the limit. Callers should therefore spend only a fraction
 /// of it — filling it exactly would trigger the reclaim they are trying to
 /// avoid.
-pub(crate) fn memory_headroom_bytes() -> Option<u64> {
-    let limit = memory_limit_bytes()?;
-    let current = memory_current_bytes()?;
+///
+/// `cgroup_root` is `/sys/fs/cgroup` in production.
+pub(crate) fn memory_headroom_bytes(cgroup_root: &Path) -> Option<u64> {
+    let limit = memory_limit_bytes(cgroup_root)?;
+    let current = memory_current_bytes(cgroup_root)?;
     Some(limit.saturating_sub(current))
 }
+
+#[cfg(test)]
+mod tests;

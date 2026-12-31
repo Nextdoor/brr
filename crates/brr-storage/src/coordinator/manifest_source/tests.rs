@@ -211,10 +211,12 @@ async fn test_filesystem_skips_empty_keyspace_filename() {
     .unwrap();
 
     let mut source = FilesystemManifestSource::new(temp_dir.path());
-    let manifests = source.fetch_all().await.unwrap().manifests;
+    let set = source.fetch_all().await.unwrap();
 
-    assert_eq!(manifests.len(), 1, "empty-keyspace file should be skipped");
-    assert_eq!(manifests[0].keyspace, "valid");
+    assert_eq!(set.manifests.len(), 1);
+    assert_eq!(set.manifests[0].keyspace, "valid");
+    // Nor may it show up as a keyspace with an empty name that is held back.
+    assert!(set.invalid.is_empty(), "{:?}", set.invalid);
 }
 
 #[tokio::test]
@@ -239,31 +241,6 @@ async fn test_filesystem_parse_error_is_reported_and_other_manifests_still_load(
     assert!(set.invalid[0]
         .reason
         .contains("Failed to parse manifest for 'broken'"));
-}
-
-#[test]
-fn test_manifest_source_error_from_manifest_error() {
-    use crate::manifest::ManifestError;
-
-    let manifest_err = ManifestError::InvalidChecksum("bad hash".to_string());
-    let display_msg = manifest_err.to_string();
-
-    let source_err: ManifestSourceError = manifest_err.into();
-    match source_err {
-        ManifestSourceError::ParseError {
-            keyspace, reason, ..
-        } => {
-            assert_eq!(
-                keyspace, "unknown",
-                "From<ManifestError> should use 'unknown' as keyspace"
-            );
-            assert_eq!(
-                reason, display_msg,
-                "reason should preserve the original error message"
-            );
-        }
-        other => panic!("expected ParseError, got: {other:?}"),
-    }
 }
 
 #[tokio::test]
@@ -737,8 +714,6 @@ mod relisted_store {
         ObjectMeta, ObjectStore, PutMultipartOptions, PutOptions, PutPayload, PutResult, Result,
     };
 
-    const ETAG: &str = "unchanged";
-
     #[derive(Debug, Clone, Copy, PartialEq)]
     pub(super) enum GetFault {
         /// The GET itself fails.
@@ -751,6 +726,8 @@ mod relisted_store {
     pub(super) struct RelistedStore {
         pub(super) inner: InMemory,
         pub(super) last_modified: Mutex<DateTime<Utc>>,
+        /// The ETag of every object.
+        pub(super) etag: Mutex<Option<String>>,
         pub(super) gets: AtomicUsize,
         /// When set, a GET returns this ETag and LastModified instead, as if
         /// the object was overwritten after the LIST.
@@ -764,6 +741,7 @@ mod relisted_store {
             Self {
                 inner: InMemory::new(),
                 last_modified: Mutex::new(last_modified),
+                etag: Mutex::new(Some("unchanged".to_string())),
                 gets: AtomicUsize::new(0),
                 overwritten: Mutex::new(None),
                 fault: Mutex::new(None),
@@ -771,7 +749,7 @@ mod relisted_store {
         }
 
         fn relist(&self, mut meta: ObjectMeta) -> ObjectMeta {
-            meta.e_tag = Some(ETAG.to_string());
+            meta.e_tag = self.etag.lock().unwrap().clone();
             meta.last_modified = *self.last_modified.lock().unwrap();
             meta
         }
@@ -1053,4 +1031,119 @@ async fn an_s3_path_that_names_no_bucket_is_an_invalid_location() {
             "{url}: {err}"
         );
     }
+}
+
+#[tokio::test]
+async fn test_s3_manifests_without_an_etag_are_fetched_every_time() {
+    use std::sync::atomic::Ordering;
+
+    let store = Arc::new(relisted_store::RelistedStore::new(Utc::now()));
+    *store.etag.lock().unwrap() = None;
+    store
+        .put(
+            &ObjPath::from("manifests/users.json"),
+            PutPayload::from_bytes(make_manifest_json("users").into()),
+        )
+        .await
+        .unwrap();
+    let mut source = S3ManifestSource::new("s3://bucket/manifests/");
+    source.set_object_store(store.clone());
+
+    for fetches in 1..=2 {
+        let set = source.fetch_all().await.unwrap();
+        assert_eq!(set.manifests.len(), 1);
+        assert_eq!(store.gets.load(Ordering::SeqCst), fetches);
+        assert_eq!(source.cache_size(), 0);
+    }
+}
+
+#[tokio::test]
+async fn test_s3_objects_that_name_no_keyspace_are_skipped() {
+    let store = Arc::new(InMemory::new());
+    for key in ["users.json", "users.json.bak", "README", ".json"] {
+        let body = PutPayload::from_bytes(make_manifest_json("users").into());
+        let path = ObjPath::from(format!("manifests/{key}"));
+        store.put(&path, body).await.unwrap();
+    }
+    let mut source = S3ManifestSource::new("s3://bucket/manifests/");
+    source.set_object_store(store);
+
+    let set = source.fetch_all().await.unwrap();
+    assert_eq!(set.manifests.len(), 1);
+    assert_eq!(set.manifests[0].keyspace, "users");
+    assert!(set.invalid.is_empty(), "{:?}", set.invalid);
+    assert_eq!(set.modified.keys().collect::<Vec<_>>(), ["users"]);
+}
+
+#[tokio::test]
+async fn test_s3_bad_urls_are_errors() {
+    let mut source = S3ManifestSource::new("not a url");
+    let result = source.fetch_all().await;
+    assert!(
+        matches!(result, Err(ManifestSourceError::InvalidUrl(_))),
+        "{result:?}"
+    );
+
+    // An empty path segment is a valid URL but not a valid object path.
+    let url = "s3://bucket/a//b";
+    let own_client = S3ManifestSource::new(url);
+    let mut shared_client = S3ManifestSource::new(url);
+    shared_client.set_object_store(Arc::new(InMemory::new()));
+    for mut source in [own_client, shared_client] {
+        let err = source.fetch_all().await.unwrap_err();
+        assert!(err.hint().is_none());
+        let ManifestSourceError::ObjectStoreError {
+            url: reported,
+            error,
+            ..
+        } = err
+        else {
+            panic!("{err:?}");
+        };
+        assert_eq!(reported, url);
+        assert!(error.contains("empty path segment"), "{error}");
+    }
+}
+
+/// A stalled filesystem must not hold up the runtime, which has only this
+/// thread and also answers liveness probes. Opening a named pipe stalls until
+/// it has a writer.
+#[tokio::test]
+async fn test_a_stalled_manifest_read_does_not_hold_up_the_runtime() {
+    let dir = TempDir::new().unwrap();
+    let pipe = dir.path().join("users.json");
+    let made = std::process::Command::new("mkfifo").arg(&pipe).status();
+    assert!(made.unwrap().success());
+
+    // Another thread writes the manifest, in the end also when the runtime is
+    // stuck, so that the test fails instead of hanging.
+    let (running_tx, running_rx) = std::sync::mpsc::channel();
+    let writer = std::thread::spawn(move || {
+        let runtime_went_on = running_rx.recv_timeout(std::time::Duration::from_secs(10));
+        std::fs::write(&pipe, make_manifest_json("users")).unwrap();
+        runtime_went_on.is_ok()
+    });
+    let mut source = FilesystemManifestSource::new(dir.path());
+    let (fetched, ()) = tokio::join!(biased; source.fetch_all(), async {
+        running_tx.send(()).unwrap();
+    });
+    assert!(writer.join().unwrap(), "the read held up the runtime");
+    let fetched = fetched.unwrap();
+    assert_eq!(fetched.manifests.len(), 1, "{fetched:?}");
+    assert_eq!(fetched.manifests[0].keyspace, "users");
+}
+
+#[tokio::test]
+async fn test_a_panic_while_reading_manifests_is_an_error() {
+    let source = FilesystemManifestSource::new("/manifests");
+    let err = source.fetch_with(|_| panic!("boom")).await.unwrap_err();
+    let ManifestSourceError::FileError { path, source } = err else {
+        panic!("{err:?}");
+    };
+    assert_eq!(path, "/manifests");
+    let message = source.to_string();
+    assert!(
+        message.starts_with("blocking manifest fetch task failed"),
+        "{message}"
+    );
 }

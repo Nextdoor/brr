@@ -1253,3 +1253,21 @@ fn test_a_further_disappearance_moves_pending_removals_to_the_bulk_grace() {
     assert_eq!(held_names(&plan), vec!["a", "b"]);
     assert_eq!(plan.action_count(), 0);
 }
+
+#[test]
+fn test_an_empty_keyspace_name_is_held() {
+    let mut reconciler = Reconciler::new();
+    let manifests = vec![
+        make_keyspace_manifest("", &["a.sst"]),
+        make_keyspace_manifest("ok", &["b.sst"]),
+    ];
+    let plan = accepted(reconciler.reconcile(&manifests, &[], &empty_stores(), None));
+    assert_eq!(
+        hold_reason(&plan, ""),
+        &HoldReason::Invalid(ManifestRejection::InvalidFormat(
+            "keyspace name cannot be empty".to_string()
+        ))
+    );
+    assert_eq!(plan.action_count(), 1);
+    assert!(action_for(&plan, "ok").is_some());
+}

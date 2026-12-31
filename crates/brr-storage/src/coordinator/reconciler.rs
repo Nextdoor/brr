@@ -141,6 +141,7 @@ struct Missing {
 
 impl Reconciler {
     /// Create a new Reconciler with default configuration.
+    #[cfg(test)]
     pub fn new() -> Self {
         Self::with_config(ReconcilerConfig::default())
     }
@@ -222,13 +223,7 @@ impl Reconciler {
             let Some(deferred) = self.deferred_loads.get(action.keyspace()) else {
                 return true;
             };
-            let target = match action {
-                KeyspaceAction::Add { files, .. } | KeyspaceAction::Update { files, .. } => {
-                    &files.version
-                }
-                KeyspaceAction::Remove { .. } => return true,
-            };
-            if *target != deferred.version {
+            if action.target_version() != Some(deferred.version.as_str()) {
                 return true;
             }
             plan.held.push(HeldKeyspace {
@@ -415,13 +410,13 @@ impl Reconciler {
         let mut admitted = Vec::with_capacity(changes.len());
         for action in changes {
             let mut new_files: HashMap<&Sha256Digest, u64> = HashMap::new();
-            if let KeyspaceAction::Add { files, .. } | KeyspaceAction::Update { files, .. } =
-                &action
+            for file in action
+                .files()
+                .into_iter()
+                .flat_map(VersionedFileSet::all_files)
             {
-                for file in files.all_files() {
-                    if !footprint.contains(&file.checksum) {
-                        new_files.entry(&file.checksum).or_insert(file.size_bytes);
-                    }
+                if !footprint.contains(&file.checksum) {
+                    new_files.entry(&file.checksum).or_insert(file.size_bytes);
                 }
             }
             let required_bytes = new_files
@@ -552,12 +547,6 @@ impl Reconciler {
                 })
                 .collect(),
         )
-    }
-}
-
-impl Default for Reconciler {
-    fn default() -> Self {
-        Self::new()
     }
 }
 

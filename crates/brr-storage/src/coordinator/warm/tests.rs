@@ -205,6 +205,23 @@ async fn test_warm_pass_advises_up_to_the_budget() {
     assert!(!summary.stopped_for_shutdown);
 }
 
+/// A pass waits after every chunk but the last, so that it holds its rate
+/// without delaying the next keyspace's pass.
+#[tokio::test(start_paused = true)]
+async fn test_warm_pass_paces_between_chunks() {
+    let dir = tempfile::TempDir::new().unwrap();
+    let files = vec![temp_sst(&dir, "a.sst", 4 * CHUNK_BYTES as usize)];
+    let (_tx, rx) = watch::channel(false);
+    for shutdown_rx in [None, Some(rx)] {
+        let started = tokio::time::Instant::now();
+        // One chunk per ten seconds.
+        let request = request(files.clone(), 3 * CHUNK_BYTES, CHUNK_BYTES / 10);
+        let summary = run_cold(request, Arc::new(Semaphore::new(1)), shutdown_rx).await;
+        assert_eq!(summary.advised_bytes, 3 * CHUNK_BYTES);
+        assert_eq!(started.elapsed().as_secs(), 20);
+    }
+}
+
 #[tokio::test]
 async fn test_warm_pass_handles_a_budget_larger_than_the_version() {
     let dir = tempfile::TempDir::new().unwrap();
@@ -273,10 +290,11 @@ async fn test_warm_pass_stops_mid_run_on_shutdown() {
         tx.send(true).unwrap();
         stat(0, len)
     };
+    let (recorder, request) = counted_request(files, len, 1);
     let summary = tokio::time::timeout(
         Duration::from_secs(10),
         run_with_probe(
-            request(files, len, 1),
+            request,
             Arc::new(Semaphore::new(1)),
             Some(rx),
             Arc::new(probe),
@@ -290,6 +308,7 @@ async fn test_warm_pass_stops_mid_run_on_shutdown() {
         summary.advised_bytes, CHUNK_BYTES,
         "the chunk in progress finishes and no other starts"
     );
+    assert_one_shutdown_skip(&recorder);
 }
 
 #[tokio::test]
@@ -496,4 +515,118 @@ async fn test_resident_chunks_do_not_consume_budget() {
         "resident bytes must not be charged, advised {}",
         summary.advised_bytes
     );
+}
+
+/// A request whose metrics go to the returned recorder: the request resolves
+/// its counters when it is built.
+fn counted_request(
+    files: Vec<(PathBuf, u64)>,
+    budget: u64,
+    rate: u64,
+) -> (metrics_util::debugging::DebuggingRecorder, WarmRequest) {
+    let recorder = metrics_util::debugging::DebuggingRecorder::new();
+    let request = metrics::with_local_recorder(&recorder, || request(files, budget, rate));
+    (recorder, request)
+}
+
+fn assert_one_shutdown_skip(recorder: &metrics_util::debugging::DebuggingRecorder) {
+    let counted = recorder.snapshotter().snapshot().into_vec();
+    let skips: Vec<_> = counted
+        .iter()
+        .filter(|(key, _, _, value)| {
+            key.key().name() == "keyspace.warm.skipped_total"
+                && *value != metrics_util::debugging::DebugValue::Counter(0)
+        })
+        .collect();
+    let [(key, _, _, value)] = skips[..] else {
+        panic!("{skips:?}");
+    };
+    assert!(key.key().labels().any(|l| l.value() == "shutdown"));
+    assert_eq!(*value, metrics_util::debugging::DebugValue::Counter(1));
+}
+
+#[tokio::test]
+async fn test_a_closed_gate_counts_as_shutdown() {
+    let dir = tempfile::TempDir::new().unwrap();
+    let files = vec![temp_sst(&dir, "a.sst", 1024)];
+    let gate = Arc::new(Semaphore::new(1));
+    gate.close();
+
+    let (recorder, request) = counted_request(files, 1024, FAST);
+    let summary = run_cold(request, gate, None).await;
+    let stopped = WarmSummary {
+        stopped_for_shutdown: true,
+        ..WarmSummary::default()
+    };
+    assert_eq!(summary, stopped);
+    assert_one_shutdown_skip(&recorder);
+}
+
+/// A pass can wait for its turn until after the shutdown.
+#[tokio::test]
+async fn test_a_pass_that_gets_its_turn_after_shutdown_does_nothing() {
+    let dir = tempfile::TempDir::new().unwrap();
+    let files = vec![temp_sst(&dir, "a.sst", 1024)];
+    let gate = Arc::new(Semaphore::new(1));
+    let turn = Arc::clone(&gate).acquire_owned().await.unwrap();
+    let (tx, rx) = watch::channel(false);
+
+    let (recorder, request) = counted_request(files, 1024, FAST);
+    let mut pass = std::pin::pin!(run_cold(request, gate, Some(rx)));
+    assert!(futures::poll!(&mut pass).is_pending());
+    tx.send(true).unwrap();
+    drop(turn);
+    let stopped = WarmSummary {
+        stopped_for_shutdown: true,
+        ..WarmSummary::default()
+    };
+    assert_eq!(pass.await, stopped, "no file may be opened");
+    assert_one_shutdown_skip(&recorder);
+}
+
+/// Resident chunks are skipped without a pause, so shutdown has to be noticed
+/// between them too.
+#[tokio::test]
+async fn test_shutdown_stops_a_pass_over_resident_chunks() {
+    let dir = tempfile::TempDir::new().unwrap();
+    let len = 3 * CHUNK_BYTES;
+    let files = vec![temp_sst(&dir, "warm.sst", len as usize)];
+    let (tx, rx) = watch::channel(false);
+    let probes = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let probe = {
+        let probes = Arc::clone(&probes);
+        move |_: &Path, _: &std::fs::File, _, len| {
+            probes.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            tx.send(true).unwrap();
+            stat(u64::MAX, len)
+        }
+    };
+
+    let (recorder, request) = counted_request(files, len, FAST);
+    let summary = run_with_probe(
+        request,
+        Arc::new(Semaphore::new(1)),
+        Some(rx),
+        Arc::new(probe),
+    )
+    .await;
+    assert!(summary.stopped_for_shutdown);
+    assert_one_shutdown_skip(&recorder);
+    assert_eq!(summary.advised_bytes, 0);
+    assert_eq!(probes.load(std::sync::atomic::Ordering::SeqCst), 1);
+}
+
+#[tokio::test]
+async fn test_a_file_that_cannot_be_opened_does_not_end_the_pass() {
+    let dir = tempfile::TempDir::new().unwrap();
+    let files = vec![
+        temp_sst(&dir, "a.sst", 1000),
+        (dir.path().join("gone.sst"), 1000),
+        temp_sst(&dir, "b.sst", 500),
+    ];
+    let request = request(files, 1200, FAST);
+    let summary = run_cold(request, Arc::new(Semaphore::new(1)), None).await;
+    assert_eq!(summary.files_touched, 2);
+    // The missing file uses up none of the budget.
+    assert_eq!(summary.advised_bytes, 1200);
 }
