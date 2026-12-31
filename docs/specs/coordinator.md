@@ -211,6 +211,11 @@ starts with an empty volume) and only if the fixed manifest names the same
 files, and it would skip the integrity check that store verification gives
 files left by a crash, while leaving them outside the storage budget.
 
+When verification ends, one log line reports what it found: the store
+directories, orphaned files and corrupt files it removed, the valid files it
+kept, and any files whose check did not finish (which stay in the store;
+release builds abort on a panic, so they never report any).
+
 Startup verification is always enabled and delays the first reconciliation
 cycle. Since the shard does not serve traffic until initial reconciliation
 completes, this does not affect availability.
@@ -345,7 +350,7 @@ Updates, and entire store directories for Removes (the latter would also
 collide with a future re-add of the same keyspace name). To prevent
 divergence, each post-fan-out cleanup is retried inline until it
 succeeds, with a 50 ms pause between attempts and the failing error
-logged on every retry.
+logged on every retry and counted in `keyspace.cleanup_retries_total`.
 
 Cleanups for sibling actions in the same execution run concurrently, so
 one stuck keyspace does not block cleanup for others. The current
@@ -888,6 +893,16 @@ refreshed on a timer rather than emitted on an event.
 | `keyspace.manifest_overdue_seconds{keyspace}` | Gauge | Seconds the manifest is past its declared `stale_after_secs`; `0` while it is not, when it declares none, and once it is no longer listed |
 | `keyspace.held_back_seconds{keyspace,reason}` | Gauge | Seconds the keyspace has been held back for `reason` (`pending_removal`, `pending_bulk_removal`, `invalid`, `over_budget`, `failed_to_load`; see [Holding Back a Keyspace](#holding-back-a-keyspace)). Set when the hold starts, re-sampled on the 5-second cadence, and dropped to `0` when the hold clears or changes reason |
 | `cache.capacity_bytes` | Gauge | SST cache capacity in bytes (configured at startup) |
+
+Failures are counted as they happen, not sampled:
+
+| Metric | Type | Meaning |
+|--------|------|---------|
+| `coordinator.manifest_fetch_failures_total{reason}` | Counter | Manifest fetches that failed, at startup or on a poll. `reason` is `access_denied`, `credentials_unavailable`, `expired_token`, `object_store` (any other object-store error), `filesystem`, `invalid_location` (an `s3://` path that is not a valid URL or names no bucket; any path that does not start with `s3://` is read as a local directory, so it fails as `filesystem`) or `other` (a fallback that no current failure uses). A manifest that is read but cannot be parsed is not counted: it holds back its keyspace (`invalid`) |
+| `coordinator.worker_refresh_failures_total{reason}` | Counter | Refreshes of the data-plane workers that failed, including the steps of a progressive activation, by the first worker failure met: `channel_closed`, `channel_full`, `failed`, `died` or `timed_out`. One failure halts reconciliation until a restart |
+| `keyspace.cleanup_retries_total{keyspace}` | Counter | Failed attempts to delete a keyspace's unused files after an update or removal. The series first appears with the keyspace's first failed attempt |
+
+The `coordinator.*` series are exported as `0` from startup.
 
 The `keyspace.warm.*` family is recorded by the post-GC warm pass itself as it
 runs, not sampled. All four are labelled `keyspace`.

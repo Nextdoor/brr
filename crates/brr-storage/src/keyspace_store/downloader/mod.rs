@@ -308,18 +308,14 @@ impl Downloader {
         }
 
         let elapsed = pipeline_start.elapsed();
-        let mbps = if elapsed.as_secs_f64() > 0.0 {
-            (bytes_done as f64) / 1_000_000.0 / elapsed.as_secs_f64()
-        } else {
-            0.0
-        };
+        let aggregate_mbps = mbps(bytes_done, elapsed);
         tracing::info!(
             mode = mode.label(),
             elapsed_secs = elapsed.as_secs_f64(),
             files_downloaded = downloaded_count,
             files_attempted = to_fetch,
             bytes_done,
-            aggregate_mbps = mbps,
+            aggregate_mbps,
             "phase=reconcile.done"
         );
 
@@ -365,11 +361,7 @@ impl Downloader {
             .fetch_bytes
             .fetch_add(file.size_bytes, Ordering::Relaxed);
 
-        let fetch_mbps = if fetch_elapsed.as_secs_f64() > 0.0 {
-            (file.size_bytes as f64) / 1_000_000.0 / fetch_elapsed.as_secs_f64()
-        } else {
-            0.0
-        };
+        let fetch_mbps = mbps(file.size_bytes, fetch_elapsed);
         tracing::debug!(
             store_file = %file.store_filename(),
             bytes = file.size_bytes,
@@ -399,11 +391,7 @@ impl Downloader {
             .verify_bytes
             .fetch_add(file.size_bytes, Ordering::Relaxed);
         let verify_elapsed = verify_start.elapsed();
-        let verify_mbps = if verify_elapsed.as_secs_f64() > 0.0 {
-            (file.size_bytes as f64) / 1_000_000.0 / verify_elapsed.as_secs_f64()
-        } else {
-            0.0
-        };
+        let verify_mbps = mbps(file.size_bytes, verify_elapsed);
         tracing::debug!(
             store_file = %file.store_filename(),
             duration_secs = verify_elapsed.as_secs_f64(),
@@ -490,6 +478,16 @@ impl Downloader {
     }
 }
 
+/// Average rate in megabytes (10^6 bytes) per second; 0 when no time has passed.
+fn mbps(bytes: u64, elapsed: std::time::Duration) -> f64 {
+    let secs = elapsed.as_secs_f64();
+    if secs > 0.0 {
+        (bytes as f64) / 1_000_000.0 / secs
+    } else {
+        0.0
+    }
+}
+
 /// Emit the periodic `phase=reconcile.status` log line.
 ///
 /// The exact field set is pinned by `docs/specs/content-store.md#observability`
@@ -510,23 +508,11 @@ fn log_status(
     metrics: &DownloadMetrics,
 ) {
     let elapsed_secs = elapsed.as_secs_f64();
-    let aggregate_mbps = if elapsed_secs > 0.0 {
-        (bytes_done as f64) / 1_000_000.0 / elapsed_secs
-    } else {
-        0.0
-    };
+    let aggregate_mbps = mbps(bytes_done, elapsed);
     let fetch_bytes = stats.fetch_bytes.load(Ordering::Relaxed);
     let verify_bytes = stats.verify_bytes.load(Ordering::Relaxed);
-    let fetch_mbps = if elapsed_secs > 0.0 {
-        (fetch_bytes as f64) / 1_000_000.0 / elapsed_secs
-    } else {
-        0.0
-    };
-    let verify_mbps = if elapsed_secs > 0.0 {
-        (verify_bytes as f64) / 1_000_000.0 / elapsed_secs
-    } else {
-        0.0
-    };
+    let fetch_mbps = mbps(fetch_bytes, elapsed);
+    let verify_mbps = mbps(verify_bytes, elapsed);
     let fetch_in_flight = metrics.fetch_in_flight();
     let verify_in_flight = metrics.verify_in_flight();
     tracing::info!(

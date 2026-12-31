@@ -29,6 +29,9 @@ const MANIFEST_OVERDUE_SECONDS: &str = "keyspace.manifest_overdue_seconds";
 const KEYSPACE_COUNT: &str = "keyspace.count";
 const COORDINATOR_AGE: &str = "coordinator.up_to_date_age_seconds";
 const COORDINATOR_PROGRESS_AGE: &str = "coordinator.progress_age_seconds";
+const MANIFEST_FETCH_FAILURES: &str = "coordinator.manifest_fetch_failures_total";
+const WORKER_REFRESH_FAILURES: &str = "coordinator.worker_refresh_failures_total";
+const CLEANUP_RETRIES: &str = "keyspace.cleanup_retries_total";
 const CACHE_CAPACITY: &str = "cache.capacity_bytes";
 
 // ============================================================================
@@ -289,6 +292,88 @@ impl KeyspaceWarmMetrics {
 }
 
 // ============================================================================
+// Coordinator failure counters
+// ============================================================================
+
+metric_enum! {
+    /// Why a manifest fetch failed, for
+    /// `coordinator.manifest_fetch_failures_total{reason=…}`.
+    pub enum ManifestFetchFailureReason {
+        /// The object store refused the credentials' permissions.
+        AccessDenied           => "access_denied",
+        /// No object-store credentials could be obtained.
+        CredentialsUnavailable => "credentials_unavailable",
+        ExpiredToken           => "expired_token",
+        /// Any other object-store error.
+        ObjectStore            => "object_store",
+        /// A local manifest directory or file could not be read.
+        Filesystem             => "filesystem",
+        /// The configured manifest path is not a usable location.
+        InvalidLocation        => "invalid_location",
+        Other                  => "other",
+    }
+}
+
+metric_enum! {
+    /// Why the data-plane workers could not all be refreshed, for
+    /// `coordinator.worker_refresh_failures_total{reason=…}`.
+    pub enum WorkerRefreshFailureReason {
+        /// The worker was gone before the refresh was sent.
+        ChannelClosed => "channel_closed",
+        /// The worker had not taken the previous refresh.
+        ChannelFull   => "channel_full",
+        /// The worker reported an error, such as a file it could not open.
+        Failed        => "failed",
+        /// The worker went away during the refresh.
+        Died          => "died",
+        TimedOut      => "timed_out",
+    }
+}
+
+/// Pre-resolved handles for the coordinator's failure counters, so that every
+/// series is exported as 0 before its first failure.
+#[derive(Clone)]
+pub struct CoordinatorMetrics {
+    manifest_fetch_failures: [Counter; ManifestFetchFailureReason::COUNT],
+    worker_refresh_failures: [Counter; WorkerRefreshFailureReason::COUNT],
+}
+
+impl CoordinatorMetrics {
+    pub fn new() -> Self {
+        Self {
+            manifest_fetch_failures: std::array::from_fn(
+                |i| counter!(MANIFEST_FETCH_FAILURES, "reason" => ManifestFetchFailureReason::LABELS[i]),
+            ),
+            worker_refresh_failures: std::array::from_fn(
+                |i| counter!(WORKER_REFRESH_FAILURES, "reason" => WorkerRefreshFailureReason::LABELS[i]),
+            ),
+        }
+    }
+
+    /// Count one failed manifest fetch.
+    pub fn record_manifest_fetch_failure(&self, reason: ManifestFetchFailureReason) {
+        self.manifest_fetch_failures[reason as usize].increment(1);
+    }
+
+    /// Count one failed refresh, by the first worker failure it met.
+    pub fn record_worker_refresh_failure(&self, reason: WorkerRefreshFailureReason) {
+        self.worker_refresh_failures[reason as usize].increment(1);
+    }
+}
+
+impl Default for CoordinatorMetrics {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+/// `keyspace.cleanup_retries_total` handle. Cold path: resolved per retry,
+/// because a removed keyspace has no store left to hold it.
+pub fn keyspace_cleanup_retries(keyspace: &str) -> Counter {
+    counter!(CLEANUP_RETRIES, "keyspace" => keyspace.to_string())
+}
+
+// ============================================================================
 // Coordinator snapshot gauges (cold path — resolved per sample)
 // ============================================================================
 
@@ -399,6 +484,25 @@ pub fn describe() {
         "Warm passes not run, labelled by keyspace and reason \
          (disabled|direct_io|not_queried|no_budget|cachestat_unavailable|\
          superseded|shutdown)."
+    );
+    describe_counter!(
+        MANIFEST_FETCH_FAILURES,
+        "Manifest fetches that failed, labelled by reason \
+         (access_denied|credentials_unavailable|expired_token|object_store|\
+         filesystem|invalid_location|other)."
+    );
+    describe_counter!(
+        WORKER_REFRESH_FAILURES,
+        "Refreshes of the data-plane workers that failed, including the steps of a \
+         progressive activation, labelled by the reason of the first worker \
+         failure (channel_closed|channel_full|failed|died|timed_out). One \
+         failure halts reconciliation until a restart."
+    );
+    describe_counter!(
+        CLEANUP_RETRIES,
+        "Failed attempts to delete a keyspace's unused files after an update or \
+         removal, labelled by keyspace. Each is retried after 50 ms, and \
+         reconciliation waits until one succeeds."
     );
     // NOTE: described for parity; currently has no emitter (reserved).
     describe_gauge!(

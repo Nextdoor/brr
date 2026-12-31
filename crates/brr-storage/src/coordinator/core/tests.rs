@@ -1,6 +1,7 @@
 use super::super::types::ReconciliationPlan;
 use super::*;
 use crate::manifest::FileInfo;
+use crate::tests::metric_capture::counters_after;
 use brr_testgen::{generate_test_data, TestDataConfig};
 use sha2::Digest;
 use tempfile::TempDir;
@@ -2028,7 +2029,7 @@ async fn test_up_to_date_gauge_advances_at_observation_time() {
     // Simulate one successful fetch + zero-action reconcile cycle, then
     // never touch the timestamp again — mimicking the halted-loop case.
     let gen = coord.allocate_fetch_generation();
-    coord.record_fetch_outcome(gen, true);
+    coord.record_fetch_success(gen);
     coord.mark_up_to_date_if_fetch_consistent(gen);
 
     let first = coord.time_since_up_to_date();
@@ -2070,7 +2071,7 @@ async fn test_mark_up_to_date_tracks_most_recent_fetch_outcome() {
 
     // First success — stamps against its own generation.
     let gen1 = coord.allocate_fetch_generation();
-    coord.record_fetch_outcome(gen1, true);
+    coord.record_fetch_success(gen1);
     coord.mark_up_to_date_if_fetch_consistent(gen1);
     let first_stamp = coord.last_up_to_date_at_ns.load(Ordering::Relaxed);
     assert!(first_stamp > 0, "stamp should advance after first success");
@@ -2078,8 +2079,8 @@ async fn test_mark_up_to_date_tracks_most_recent_fetch_outcome() {
     // Failure follows — bumps `latest_fetch_generation` past `gen1`, so a
     // late zero-action plan against `gen1` is rejected and the existing
     // stamp is preserved.
-    let gen2 = coord.allocate_fetch_generation();
-    coord.record_fetch_outcome(gen2, false);
+    coord.allocate_fetch_generation();
+    coord.record_fetch_failure("fetch failed", &ManifestSourceError::InvalidUrl("x".into()));
     coord.mark_up_to_date_if_fetch_consistent(gen1);
     assert_eq!(
         coord.last_up_to_date_at_ns.load(Ordering::Relaxed),
@@ -2091,7 +2092,7 @@ async fn test_mark_up_to_date_tracks_most_recent_fetch_outcome() {
     // generation stamps again.
     tokio::time::sleep(Duration::from_millis(2)).await;
     let gen3 = coord.allocate_fetch_generation();
-    coord.record_fetch_outcome(gen3, true);
+    coord.record_fetch_success(gen3);
     coord.mark_up_to_date_if_fetch_consistent(gen3);
     let recovered_stamp = coord.last_up_to_date_at_ns.load(Ordering::Relaxed);
     assert!(
@@ -2115,7 +2116,7 @@ async fn test_stale_zero_action_plan_does_not_reset_after_newer_successful_fetch
 
     // First success at gen N — stamps.
     let stale_gen = coord.allocate_fetch_generation();
-    coord.record_fetch_outcome(stale_gen, true);
+    coord.record_fetch_success(stale_gen);
     coord.mark_up_to_date_if_fetch_consistent(stale_gen);
     let first_stamp = coord.last_up_to_date_at_ns.load(Ordering::Relaxed);
     assert!(first_stamp > 0, "first success must stamp");
@@ -2125,7 +2126,7 @@ async fn test_stale_zero_action_plan_does_not_reset_after_newer_successful_fetch
     // empty plan that was computed against the stale gen N snapshot.
     tokio::time::sleep(Duration::from_millis(2)).await;
     let fresh_gen = coord.allocate_fetch_generation();
-    coord.record_fetch_outcome(fresh_gen, true);
+    coord.record_fetch_success(fresh_gen);
     assert_ne!(stale_gen, fresh_gen, "generations must be distinct");
 
     // The stale plan tries to stamp using the older generation. Both
@@ -3074,7 +3075,7 @@ async fn test_verify_stores_on_startup_fresh_install() {
     // No store directory exists — should succeed without error.
     let manifests = vec![make_manifest("ns1", "v1", vec![])];
     let result = verify_stores_on_startup(tmp.path(), &manifests, None, None).await;
-    assert!(result.is_ok());
+    assert_eq!(result.unwrap(), StartupVerification::default());
 }
 
 #[tokio::test]
@@ -3088,11 +3089,36 @@ async fn test_verify_stores_on_startup_orphan_keyspace_removed() {
     // Manifest only knows about "ns1", not "old_keyspace".
     let manifests = vec![make_manifest("ns1", "v1", vec![])];
     let result = verify_stores_on_startup(tmp.path(), &manifests, None, None).await;
-    assert!(result.is_ok());
+    assert_eq!(
+        result.unwrap(),
+        StartupVerification {
+            keyspaces_removed: 1,
+            ..Default::default()
+        }
+    );
     assert!(
         !orphan_dir.exists(),
         "orphan keyspace dir should be deleted"
     );
+}
+
+#[tokio::test]
+async fn test_a_keyspace_directory_that_cannot_be_deleted_is_not_counted_as_removed() {
+    use std::os::unix::fs::PermissionsExt;
+    let tmp = TempDir::new().unwrap();
+    let root = tmp.path().join("store");
+    let orphan = root.join("old_keyspace");
+    std::fs::create_dir_all(&orphan).unwrap();
+    for (mode, keyspaces_removed) in [(0o555, 0), (0o755, 1)] {
+        std::fs::set_permissions(&root, std::fs::Permissions::from_mode(mode)).unwrap();
+        let found = verify_stores_on_startup(tmp.path(), &[], None, None).await;
+        let expected = StartupVerification {
+            keyspaces_removed,
+            ..Default::default()
+        };
+        assert_eq!(found.unwrap(), expected);
+        assert_eq!(orphan.exists(), keyspaces_removed == 0);
+    }
 }
 
 #[tokio::test]
@@ -3114,7 +3140,13 @@ async fn test_verify_stores_on_startup_valid_files_kept() {
     let manifests = vec![make_manifest("ns1", "v1", vec![(0, vec![file_info])])];
 
     let result = verify_stores_on_startup(tmp.path(), &manifests, None, None).await;
-    assert!(result.is_ok());
+    assert_eq!(
+        result.unwrap(),
+        StartupVerification {
+            files_valid: 1,
+            ..Default::default()
+        }
+    );
     assert!(ns_dir.join(&filename).exists(), "valid file should be kept");
 }
 
@@ -3139,7 +3171,14 @@ async fn test_verify_stores_on_startup_corrupt_file_removed() {
     let manifests = vec![make_manifest("ns1", "v1", vec![(0, vec![file_info])])];
 
     let result = verify_stores_on_startup(tmp.path(), &manifests, None, None).await;
-    assert!(result.is_ok());
+    assert_eq!(
+        result.unwrap(),
+        StartupVerification {
+            corrupt_removed: 1,
+            corrupt_bytes_removed: 17,
+            ..Default::default()
+        }
+    );
     assert!(
         !ns_dir.join(&filename).exists(),
         "corrupt file should be removed"
@@ -3199,7 +3238,15 @@ async fn test_verify_stores_on_startup_shard_filtering() {
 
     // Verify with local_shard_id=1 — only shard 1's owned slot groups are expected.
     let result = verify_stores_on_startup(tmp.path(), &manifests, Some(1), Some(2)).await;
-    assert!(result.is_ok());
+    assert_eq!(
+        result.unwrap(),
+        StartupVerification {
+            files_valid: 1,
+            orphans_removed: 1,
+            orphan_bytes_removed: 24,
+            ..Default::default()
+        }
+    );
 
     assert!(
         ns_dir.join(format!("{}.sst", kept_digest.hex())).exists(),
@@ -3244,6 +3291,55 @@ async fn test_verify_stores_on_startup_empty_manifests_skips() {
     assert!(result.is_ok());
     // With empty manifests, all keyspace dirs are orphans and get deleted.
     assert!(!orphan_dir.exists());
+}
+
+/// A check that panics proves nothing about its file: the file is not counted as
+/// valid, stays in the store, and does not stop the others from being checked.
+/// Release builds abort on a panic and never get here.
+#[tokio::test]
+async fn test_a_file_whose_check_panics_is_counted_as_unverified() {
+    let tmp = TempDir::new().unwrap();
+    let file = |name: &str| {
+        let path = tmp.path().join(name);
+        std::fs::write(&path, b"x").unwrap();
+        FileToVerify {
+            path,
+            checksum: make_digest(b""),
+            expected_size: 1,
+        }
+    };
+    let files = vec![file("panics"), file("corrupt"), file("valid")];
+    let verify = |file: FileToVerify| {
+        assert!(!file.path.ends_with("panics"), "boom");
+        if file.path.ends_with("valid") {
+            return FileVerificationOutcome::Valid;
+        }
+        FileVerificationOutcome::Corrupt {
+            path: file.path,
+            reason: "test".to_string(),
+            size: 5,
+        }
+    };
+    // Earlier counts are added to, not replaced.
+    let mut found = StartupVerification {
+        files_valid: 10,
+        ..Default::default()
+    };
+    verify_file_contents(files, verify, &mut found)
+        .await
+        .unwrap();
+    assert_eq!(
+        found,
+        StartupVerification {
+            files_valid: 11,
+            corrupt_removed: 1,
+            corrupt_bytes_removed: 5,
+            files_unverified: 1,
+            ..Default::default()
+        }
+    );
+    assert!(tmp.path().join("panics").exists());
+    assert!(!tmp.path().join("corrupt").exists());
 }
 
 #[test]
@@ -3336,7 +3432,15 @@ async fn test_verify_stores_on_startup_multiple_keyspaces() {
     ];
 
     let result = verify_stores_on_startup(tmp.path(), &manifests, None, None).await;
-    assert!(result.is_ok());
+    assert_eq!(
+        result.unwrap(),
+        StartupVerification {
+            files_valid: 2,
+            orphans_removed: 2,
+            orphan_bytes_removed: 32,
+            ..Default::default()
+        }
+    );
 
     // Valid files kept.
     assert!(ns1_dir
@@ -3815,4 +3919,177 @@ async fn test_startup_fails_when_a_listed_keyspace_directory_cannot_be_examined(
         .unwrap_err();
     let expected = format!("Cannot examine {}", looped.display());
     assert!(err.to_string().contains(&expected), "{err}");
+}
+
+// ========================================================================
+// Failure counters
+// ========================================================================
+
+/// The initial fetch and each poll count their own failure, and a fetch that
+/// succeeds counts none.
+#[test]
+fn test_every_failed_manifest_fetch_is_counted() {
+    // Polls are due every 10 s. Only the initial fetch falls into the first
+    // outage; one poll and two polls also fall into the others.
+    for (outage_secs, failures) in [(5, 1), (15, 2), (25, 3)] {
+        let counters = counters_after(async {
+            let temp_dir = TempDir::new().unwrap();
+            let mut config = create_test_config(&temp_dir);
+            config.poll_interval_secs = 10;
+            let manifests = std::path::PathBuf::from(&config.manifest_path);
+            std::fs::remove_dir(&manifests).unwrap();
+            let coord = Arc::new(Coordinator::new(config));
+            coord.start().await.unwrap();
+            tokio::time::sleep(Duration::from_secs(outage_secs)).await;
+            // The next poll succeeds.
+            std::fs::create_dir(&manifests).unwrap();
+            tokio::time::sleep(Duration::from_secs(10)).await;
+            assert!(
+                coord
+                    .latest_successful_fetch_generation
+                    .load(std::sync::atomic::Ordering::Relaxed)
+                    > 0
+            );
+            coord.stop_async().await;
+        });
+        let series = "coordinator.manifest_fetch_failures_total{reason=filesystem}";
+        assert_eq!(
+            counters,
+            [(series.to_string(), failures)],
+            "outage of {outage_secs} s"
+        );
+    }
+}
+
+/// Refresh `workers` workers, which `behave` controls, and return whether the
+/// refresh succeeded and the counters.
+fn refresh_outcome<F: std::future::Future<Output = ()>>(
+    workers: usize,
+    behave: impl FnOnce(Vec<KeyspaceAccessRegistration>) -> F,
+) -> (bool, Vec<(String, u64)>) {
+    let mut succeeded = false;
+    let counters = counters_after(async {
+        let temp_dir = TempDir::new().unwrap();
+        let coord = Coordinator::new(create_test_config(&temp_dir));
+        coord.set_expected_access_workers(workers);
+        let mut regs = Vec::new();
+        for worker in 0..workers {
+            let mut reg = coord.register_access_worker(worker);
+            let (ready_tx, _) = ack_channel();
+            std::mem::replace(&mut reg.ready_tx, ready_tx)
+                .send(Ok(()))
+                .unwrap();
+            regs.push(reg);
+        }
+        coord.await_access_workers_ready().await.unwrap();
+        let (result, ()) = tokio::join!(coord.fan_out_refresh(), behave(regs));
+        succeeded = result.is_ok();
+    });
+    (succeeded, counters)
+}
+
+async fn next_refresh(reg: &mut KeyspaceAccessRegistration) -> AckSender<Result<(), EngineError>> {
+    match reg.cmd_rx.recv().await {
+        Some(KeyspaceAccessCommand::Refresh { done, .. }) => done,
+        _ => panic!("expected a refresh"),
+    }
+}
+
+#[test]
+fn test_a_failed_worker_refresh_is_counted_by_reason() {
+    let failure = |reason: &str| {
+        let name = format!("coordinator.worker_refresh_failures_total{{reason={reason}}}");
+        (false, vec![(name, 1)])
+    };
+    let succeeded = refresh_outcome(1, |mut regs| async move {
+        next_refresh(&mut regs[0]).await.send(Ok(())).unwrap();
+    });
+    assert_eq!(succeeded, (true, vec![]));
+
+    let failed = refresh_outcome(1, |mut regs| async move {
+        let error = EngineError::Engine("injected".into());
+        next_refresh(&mut regs[0]).await.send(Err(error)).unwrap();
+    });
+    assert_eq!(failed, failure("failed"));
+
+    let died = refresh_outcome(1, |mut regs| async move {
+        drop(next_refresh(&mut regs[0]).await);
+    });
+    assert_eq!(died, failure("died"));
+
+    let timed_out = refresh_outcome(1, |mut regs| async move {
+        let _unanswered = next_refresh(&mut regs[0]).await;
+        tokio::time::sleep(ACCESS_REFRESH_TIMEOUT * 2).await;
+    });
+    assert_eq!(timed_out, failure("timed_out"));
+
+    // Several failed workers are one failed refresh.
+    let two_failed = refresh_outcome(3, |mut regs| async move {
+        next_refresh(&mut regs[0]).await.send(Ok(())).unwrap();
+        drop(next_refresh(&mut regs[1]).await);
+        let error = EngineError::Engine("injected".into());
+        next_refresh(&mut regs[2]).await.send(Err(error)).unwrap();
+    });
+    assert_eq!(two_failed, failure("died"));
+}
+
+#[test]
+fn test_a_refresh_that_cannot_be_sent_is_counted_by_reason() {
+    for (worker_gone, reason) in [(true, "channel_closed"), (false, "channel_full")] {
+        let counters = counters_after(async {
+            let temp_dir = TempDir::new().unwrap();
+            let coord = Coordinator::new(create_test_config(&temp_dir));
+            coord.set_expected_access_workers(1);
+            let KeyspaceAccessRegistration {
+                ready_tx, cmd_rx, ..
+            } = coord.register_access_worker(0);
+            ready_tx.send(Ok(())).unwrap();
+            coord.await_access_workers_ready().await.unwrap();
+            let _cmd_rx = if worker_gone {
+                drop(cmd_rx);
+                None
+            } else {
+                let (done, _) = ack_channel();
+                let workers = coord.access_workers.read().unwrap();
+                let update = coord.access_update_for_worker(workers[0].worker_slot);
+                let taken = KeyspaceAccessCommand::Refresh { update, done };
+                assert!(workers[0].cmd_tx.try_send(taken).is_ok());
+                Some(cmd_rx)
+            };
+            coord.fan_out_refresh().await.unwrap_err();
+        });
+        let name = format!("coordinator.worker_refresh_failures_total{{reason={reason}}}");
+        assert_eq!(counters, [(name, 1)]);
+    }
+}
+
+#[test]
+fn test_every_cleanup_retry_is_counted() {
+    use std::os::unix::fs::PermissionsExt;
+    let counters = counters_after(async {
+        let temp_dir = TempDir::new().unwrap();
+        let coord = Coordinator::new(create_test_config(&temp_dir));
+        let root = temp_dir.path().join("store");
+        let remove = |keyspace: &str| {
+            std::fs::create_dir_all(root.join(keyspace)).unwrap();
+            KeyspaceAction::Remove {
+                keyspace: keyspace.to_string(),
+            }
+        };
+        coord.cleanup_after_action(&remove("easy")).await;
+
+        let stuck = remove("stuck");
+        let writable = |mode| {
+            std::fs::set_permissions(&root, std::fs::Permissions::from_mode(mode)).unwrap();
+        };
+        writable(0o555);
+        // Attempts at 0, 50 and 100 ms fail; the one at 150 ms succeeds.
+        tokio::join!(coord.cleanup_after_action(&stuck), async {
+            tokio::time::sleep(Duration::from_millis(125)).await;
+            writable(0o755);
+        });
+        assert!(!root.join("stuck").exists());
+    });
+    let retries = "keyspace.cleanup_retries_total{keyspace=stuck}";
+    assert_eq!(counters, [(retries.to_string(), 3)]);
 }

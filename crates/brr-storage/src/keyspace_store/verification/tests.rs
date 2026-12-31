@@ -431,3 +431,23 @@ fn test_scan_fails_when_the_listing_breaks_off() {
     let result = scan_store_dir(broken.path(), &tmp.path().join("staging"), &HashMap::new());
     assert!(result.is_err());
 }
+
+#[test]
+fn an_orphan_that_cannot_be_deleted_is_not_counted_as_removed() {
+    use std::os::unix::fs::PermissionsExt;
+    let tmp = TempDir::new().unwrap();
+    let store_dir = tmp.path().join("store");
+    std::fs::create_dir(&store_dir).unwrap();
+    let orphan = store_dir.join(format!("{}.sst", "ab".repeat(32)));
+    std::fs::write(&orphan, b"orphan").unwrap();
+    let scan = |mode| {
+        std::fs::set_permissions(&store_dir, std::fs::Permissions::from_mode(mode)).unwrap();
+        let scan = scan_store_dir(&store_dir, &tmp.path().join("staging"), &HashMap::new());
+        let scan = scan.unwrap();
+        (scan.orphans_removed, scan.orphan_bytes_removed)
+    };
+    assert_eq!(scan(0o555), (0, 0));
+    assert!(orphan.exists());
+    assert_eq!(scan(0o755), (1, 6));
+    assert!(!orphan.exists());
+}

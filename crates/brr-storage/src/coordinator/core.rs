@@ -73,7 +73,7 @@ use super::access_channel::{
 };
 use super::error::CoordinatorError;
 use super::error::ManifestRejection;
-use super::manifest_source::{InvalidManifest, ManifestSet, ManifestSource};
+use super::manifest_source::{InvalidManifest, ManifestSet, ManifestSource, ManifestSourceError};
 use super::reconciler::{DeferredLoad, Reconciler, ReconcilerConfig};
 use super::types::{
     ActionResult, HeldKeyspace, HoldReason, KeyspaceAction, ReconciliationPlan,
@@ -83,11 +83,14 @@ use super::warm;
 use crate::config::StorageConfig;
 use crate::engine::{EngineError, KeyspaceEngineSnapshot, KeyspaceIdentifier};
 use crate::keyspace_store::{
-    GcOutcome, KeyspaceLifecycleState, KeyspaceStore, KeyspaceUpdateState, UpdatePhase,
+    scan_store_dir, verify_file_integrity, FileToVerify, FileVerificationOutcome, GcOutcome,
+    KeyspaceLifecycleState, KeyspaceStore, KeyspaceUpdateState, UpdatePhase,
 };
 use crate::manifest::{KeyspaceManifest, VersionedFileSet};
 use crate::util::{build_shared_s3_client, list_dir, S3ClientOptions};
-use brr_metrics::storage::{HeldBackReason, WarmSkipReason};
+use brr_metrics::storage::{
+    CoordinatorMetrics, HeldBackReason, WarmSkipReason, WorkerRefreshFailureReason,
+};
 
 /// Manifest set published by the manifest poller, tagged with the
 /// generation of the fetch attempt that produced it.
@@ -451,6 +454,9 @@ pub struct Coordinator {
     /// rate a true global ceiling.
     warm_gate: Arc<tokio::sync::Semaphore>,
 
+    /// Counters for failed manifest fetches and worker refreshes.
+    metrics: CoordinatorMetrics,
+
     /// Process-wide cooldown, retained across keyspaces and reconciliation batches.
     next_activation: std::sync::Mutex<Option<tokio::time::Instant>>,
 
@@ -591,6 +597,7 @@ impl Coordinator {
             pending_access_workers: std::sync::Mutex::new(Vec::new()),
             pending_access_worker_notify: Notify::new(),
             warm_tasks: std::sync::Mutex::new(HashMap::new()),
+            metrics: CoordinatorMetrics::new(),
             warm_gate: Arc::new(tokio::sync::Semaphore::new(1)),
             next_activation: std::sync::Mutex::new(None),
             warm_shutdown_rx: std::sync::Mutex::new(None),
@@ -738,20 +745,27 @@ impl Coordinator {
         FetchGeneration::allocate(&self.latest_fetch_generation)
     }
 
-    /// Record the outcome of the fetch attempt for `generation`.
+    /// Promote `latest_successful_fetch_generation` to `generation`.
     ///
-    /// On success, promotes `latest_successful_fetch_generation` to
-    /// `generation`; on failure, leaves it at the prior value (so a later
-    /// zero-action plan against an older snapshot won't pass the
-    /// `planned == latest_successful` check). Callers must perform this
-    /// update BEFORE publishing the snapshot to the watch channel, so an
-    /// execution loop reading the new snapshot also observes the matching
-    /// `latest_successful_fetch_generation`.
-    fn record_fetch_outcome(&self, generation: FetchGeneration, succeeded: bool) {
-        if succeeded {
-            self.latest_successful_fetch_generation
-                .store(generation.raw(), std::sync::atomic::Ordering::Release);
+    /// Callers must perform this update BEFORE publishing the snapshot to the
+    /// watch channel, so an execution loop reading the new snapshot also
+    /// observes the matching `latest_successful_fetch_generation`.
+    fn record_fetch_success(&self, generation: FetchGeneration) {
+        self.latest_successful_fetch_generation
+            .store(generation.raw(), std::sync::atomic::Ordering::Release);
+    }
+
+    /// Report a failed fetch: log it with its likely cause, when that is
+    /// known, and count it. `latest_successful_fetch_generation` stays at the
+    /// prior value, so a later zero-action plan against an older snapshot
+    /// won't pass the `planned == latest_successful` check.
+    fn record_fetch_failure(&self, what: &str, e: &ManifestSourceError) {
+        error!(manifest_path = %self.config.manifest_path, "{what}: {e}");
+        if let Some(hint) = e.hint() {
+            error!("{hint}");
         }
+        self.metrics
+            .record_manifest_fetch_failure(e.metric_reason());
     }
 
     /// Inject a pre-built ObjectStore for S3 access.
@@ -859,7 +873,7 @@ impl Coordinator {
                 // Record the success BEFORE seeding the channel so any
                 // execution loop that reads the snapshot also observes the
                 // matching `latest_successful_fetch_generation`.
-                self.record_fetch_outcome(initial_generation, true);
+                self.record_fetch_success(initial_generation);
                 self.record_listing(&set);
                 let last_listed = with_listed(
                     &HashMap::new(),
@@ -881,14 +895,7 @@ impl Coordinator {
             }
             Err(e) => {
                 // Log but don't fail - polling will retry
-                error!(
-                    manifest_path = %self.config.manifest_path,
-                    "Initial manifest fetch failed: {e}",
-                );
-                if let Some(hint) = e.hint() {
-                    error!("{hint}");
-                }
-                self.record_fetch_outcome(initial_generation, false);
+                self.record_fetch_failure("Initial manifest fetch failed", &e);
                 // Seed with the gen-0 sentinel so the execution loop cannot
                 // stamp the up-to-date gauge from an empty failed-fetch
                 // state. The next successful poll will publish a real
@@ -1320,6 +1327,8 @@ impl Coordinator {
         command: impl Fn(&AccessWorkerHandle, AckSender<Result<(), EngineError>>) -> KeyspaceAccessCommand
             + Sync,
     ) -> Result<(), EngineError> {
+        let failed = |reason| self.metrics.record_worker_refresh_failure(reason);
+
         // Send to all workers under the read lock using try_send (non-blocking).
         // The channel capacity is 1 and we always drain before the next fan-out,
         // so try_send is guaranteed to succeed under normal operation. A Full or
@@ -1337,6 +1346,7 @@ impl Coordinator {
                 match handle.cmd_tx.try_send(cmd) {
                     Ok(()) => {}
                     Err(SpscTrySendError::Disconnected(_)) => {
+                        failed(WorkerRefreshFailureReason::ChannelClosed);
                         error!(
                             worker_id = handle.worker_id,
                             "data-plane worker SPSC channel closed (worker died)"
@@ -1347,6 +1357,7 @@ impl Coordinator {
                         )));
                     }
                     Err(SpscTrySendError::Full(_)) => {
+                        failed(WorkerRefreshFailureReason::ChannelFull);
                         error!(
                             worker_id = handle.worker_id,
                             "data-plane worker SPSC channel full (worker unresponsive)"
@@ -1374,6 +1385,7 @@ impl Coordinator {
             match result {
                 Ok(Ok(Ok(()))) => {}
                 Ok(Ok(Err(e))) => {
+                    failed(WorkerRefreshFailureReason::Failed);
                     error!(
                         worker_id = tid,
                         error = %e,
@@ -1385,6 +1397,7 @@ impl Coordinator {
                 }
                 Ok(Err(_)) => {
                     // Ack sender dropped — worker died during refresh.
+                    failed(WorkerRefreshFailureReason::Died);
                     error!(
                         worker_id = tid,
                         "data-plane worker died during refresh (ack sender dropped)"
@@ -1394,6 +1407,7 @@ impl Coordinator {
                     )));
                 }
                 Err(_) => {
+                    failed(WorkerRefreshFailureReason::TimedOut);
                     error!(
                         worker_id = tid,
                         timeout_secs = ACCESS_REFRESH_TIMEOUT.as_secs(),
@@ -1779,6 +1793,7 @@ impl Coordinator {
                         error = %e,
                         "Cleanup failed; retrying in 50 ms"
                     );
+                    brr_metrics::storage::keyspace_cleanup_retries(keyspace).increment(1);
                     tokio::time::sleep(Duration::from_millis(50)).await;
                 }
             }
@@ -2583,7 +2598,7 @@ async fn run_manifest_poller(
                 // Promote `latest_successful_fetch_generation` BEFORE
                 // publishing, so an execution loop that reads the new
                 // snapshot also observes the matching successful generation.
-                coordinator.record_fetch_outcome(generation, true);
+                coordinator.record_fetch_success(generation);
                 coordinator.record_listing(&set);
                 let last_listed = with_listed(
                     &tx.borrow().last_listed,
@@ -2601,14 +2616,7 @@ async fn run_manifest_poller(
                 });
             }
             Err(e) => {
-                error!(
-                    manifest_path = %manifest_path,
-                    "Failed to fetch manifests: {e}",
-                );
-                if let Some(hint) = e.hint() {
-                    error!("{hint}");
-                }
-                coordinator.record_fetch_outcome(generation, false);
+                coordinator.record_fetch_failure("Failed to fetch manifests", &e);
             }
         }
     }
@@ -2646,6 +2654,21 @@ async fn run_stats_loop(coordinator: Arc<Coordinator>, mut shutdown_rx: watch::R
     }
 }
 
+/// What startup verification found in the store, and removed from it.
+#[derive(Debug, Default, PartialEq, Eq)]
+struct StartupVerification {
+    /// Store directories of keyspaces that are not in the manifest.
+    keyspaces_removed: usize,
+    /// Files no manifest references, in the directories of listed keyspaces.
+    orphans_removed: usize,
+    orphan_bytes_removed: u64,
+    files_valid: usize,
+    corrupt_removed: usize,
+    corrupt_bytes_removed: u64,
+    /// Files whose check did not finish. They stay in the store.
+    files_unverified: usize,
+}
+
 /// Verify existing store files against the manifest before the first reconciliation.
 ///
 /// Runs once at startup. For each keyspace in the manifest that has a store
@@ -2660,15 +2683,14 @@ async fn run_stats_loop(coordinator: Arc<Coordinator>, mut shutdown_rx: watch::R
 ///    `spawn_blocking`. At startup all cores are idle (data-plane workers haven't
 ///    spawned yet), so the blocking pool grows to saturate available CPUs.
 ///
-/// See docs/specs/keyspace-store-manager.md#startup-store-verification.
+/// See docs/specs/coordinator.md#startup-store-verification.
 async fn verify_stores_on_startup(
     data_dir: &std::path::Path,
     manifests: &[KeyspaceManifest],
     local_shard_id: Option<u32>,
     shard_count: Option<usize>,
-) -> Result<(), CoordinatorError> {
-    use crate::keyspace_store::{scan_store_dir, verify_file_integrity, FileVerificationOutcome};
-
+) -> Result<StartupVerification, CoordinatorError> {
+    let mut found = StartupVerification::default();
     let store_root = data_dir.join("store");
 
     // Build expected file sets per keyspace from manifests.
@@ -2685,7 +2707,7 @@ async fn verify_stores_on_startup(
         Ok(entries) => entries,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
             info!("Store root does not exist, skipping startup verification");
-            return Ok(());
+            return Ok(found);
         }
         Err(e) => {
             return Err(CoordinatorError::Other(format!(
@@ -2738,12 +2760,13 @@ async fn verify_stores_on_startup(
                 path = %path.display(),
                 "Startup verification: removing store directory for keyspace not in manifest"
             );
-            if let Err(e) = std::fs::remove_dir_all(&path) {
-                warn!(
+            match std::fs::remove_dir_all(&path) {
+                Ok(()) => found.keyspaces_removed += 1,
+                Err(e) => warn!(
                     keyspace = %name,
                     error = %e,
                     "Failed to remove orphaned keyspace store directory"
-                );
+                ),
             }
             // Also remove the staging parent dir if it exists.
             let staging_parent = data_dir.join(&name);
@@ -2781,6 +2804,8 @@ async fn verify_stores_on_startup(
                         "Startup verification: scan completed with removals"
                     );
                 }
+                found.orphans_removed += scan.orphans_removed;
+                found.orphan_bytes_removed += scan.orphan_bytes_removed;
                 all_files_to_verify.extend(scan.files_to_verify);
             }
             Err(e) => {
@@ -2792,75 +2817,8 @@ async fn verify_stores_on_startup(
         }
     }
 
-    // Phase 2: Verify file integrity concurrently using the blocking thread pool.
-    // At startup all cores are idle (data-plane workers haven't spawned yet), so the
-    // blocking pool grows to saturate available CPUs for SHA256 hashing.
-    let file_count = all_files_to_verify.len();
-    if file_count > 0 {
-        info!(
-            files = file_count,
-            "Startup verification: verifying file integrity"
-        );
-
-        let mut join_set = tokio::task::JoinSet::new();
-        for file in all_files_to_verify {
-            join_set.spawn_blocking(move || verify_file_integrity(file));
-        }
-
-        let mut valid_count = 0usize;
-        let mut corrupt_count = 0usize;
-        let mut corrupt_bytes = 0u64;
-        let mut removal_failed = false;
-        while let Some(result) = join_set.join_next().await {
-            match result {
-                Ok(FileVerificationOutcome::Valid) => {
-                    valid_count += 1;
-                }
-                Ok(FileVerificationOutcome::Corrupt { path, reason, size }) => {
-                    error!(
-                        path = %path.display(),
-                        reason,
-                        "Startup verification: removing corrupt file"
-                    );
-                    if let Err(e) = std::fs::remove_file(&path) {
-                        error!(
-                            path = %path.display(),
-                            error = %e,
-                            "Failed to remove corrupt file during startup verification"
-                        );
-                        removal_failed = true;
-                    }
-                    corrupt_count += 1;
-                    corrupt_bytes += size;
-                }
-                Err(e) => {
-                    error!("Startup verification: file verification task failed: {e}");
-                }
-            }
-        }
-
-        if removal_failed {
-            return Err(CoordinatorError::Other(
-                "Cannot remove corrupt store files — refusing to start with potentially bad data"
-                    .to_string(),
-            ));
-        }
-
-        if corrupt_count > 0 {
-            info!(
-                files_verified = file_count,
-                files_valid = valid_count,
-                corrupt_removed = corrupt_count,
-                corrupt_bytes_removed = corrupt_bytes,
-                "Startup verification: integrity check completed with removals"
-            );
-        } else {
-            info!(
-                files_verified = file_count,
-                "Startup verification: all files valid"
-            );
-        }
-    }
+    // Phase 2: hash what is left.
+    verify_file_contents(all_files_to_verify, verify_file_integrity, &mut found).await?;
 
     // Clean up staging directories for keyspaces that have a manifest entry
     // but no store directory yet (staging leftover without a store).
@@ -2878,6 +2836,67 @@ async fn verify_stores_on_startup(
         }
     }
 
+    Ok(found)
+}
+
+/// Check every file's size and SHA-256 with `verify`, deleting the corrupt ones,
+/// and add the counts to `found`.
+///
+/// Runs concurrently on the blocking thread pool. At startup all cores are idle
+/// (data-plane workers haven't spawned yet), so the pool grows to saturate the
+/// available CPUs.
+async fn verify_file_contents(
+    files: Vec<FileToVerify>,
+    verify: fn(FileToVerify) -> FileVerificationOutcome,
+    found: &mut StartupVerification,
+) -> Result<(), CoordinatorError> {
+    if !files.is_empty() {
+        info!(
+            files = files.len(),
+            "Startup verification: verifying file integrity"
+        );
+    }
+
+    let mut join_set = tokio::task::JoinSet::new();
+    for file in files {
+        join_set.spawn_blocking(move || verify(file));
+    }
+
+    let mut removal_failed = false;
+    while let Some(result) = join_set.join_next().await {
+        match result {
+            Ok(FileVerificationOutcome::Valid) => found.files_valid += 1,
+            Ok(FileVerificationOutcome::Corrupt { path, reason, size }) => {
+                error!(
+                    path = %path.display(),
+                    reason,
+                    "Startup verification: removing corrupt file"
+                );
+                if let Err(e) = std::fs::remove_file(&path) {
+                    error!(
+                        path = %path.display(),
+                        error = %e,
+                        "Failed to remove corrupt file during startup verification"
+                    );
+                    removal_failed = true;
+                    continue;
+                }
+                found.corrupt_removed += 1;
+                found.corrupt_bytes_removed += size;
+            }
+            Err(e) => {
+                error!("Startup verification: file verification task failed: {e}");
+                found.files_unverified += 1;
+            }
+        }
+    }
+
+    if removal_failed {
+        return Err(CoordinatorError::Other(
+            "Cannot remove corrupt store files — refusing to start with potentially bad data"
+                .to_string(),
+        ));
+    }
     Ok(())
 }
 
@@ -3102,7 +3121,7 @@ async fn run_execution_loop(
     // orphans, corrupt files, and staging leftovers so reconciliation starts
     // from a known-good state. It waits for that listing rather than running
     // on the initial fetch only, so a failed initial fetch cannot skip it. See
-    // docs/specs/keyspace-store-manager.md#startup-store-verification.
+    // docs/specs/coordinator.md#startup-store-verification.
     let mut stores_verified = false;
 
     loop {
@@ -3148,18 +3167,30 @@ async fn run_execution_loop(
             // directory survives the restart unverified.
             let listed_any = !snapshot.manifests.is_empty() || !snapshot.invalid.is_empty();
             if !stores_verified && listed_any {
-                if let Err(e) = verify_stores_on_startup(
+                let verified = verify_stores_on_startup(
                     &coordinator.config.data_dir,
                     &snapshot.manifests,
                     coordinator.reconciler_config.local_shard_id,
                     coordinator.reconciler_config.shard_count,
                 )
-                .await
-                {
-                    error!("Fatal: startup store verification failed: {e}");
-                    // Cannot safely serve — exit the execution loop. Startup will
-                    // remain blocked (initial_reconcile_notify is never fired).
-                    return;
+                .await;
+                match verified {
+                    Ok(found) => info!(
+                        keyspaces_removed = found.keyspaces_removed,
+                        orphans_removed = found.orphans_removed,
+                        orphan_bytes_removed = found.orphan_bytes_removed,
+                        files_valid = found.files_valid,
+                        corrupt_removed = found.corrupt_removed,
+                        corrupt_bytes_removed = found.corrupt_bytes_removed,
+                        files_unverified = found.files_unverified,
+                        "Startup verification complete"
+                    ),
+                    Err(e) => {
+                        error!("Fatal: startup store verification failed: {e}");
+                        // Cannot safely serve — exit the execution loop. Startup will
+                        // remain blocked (initial_reconcile_notify is never fired).
+                        return;
+                    }
                 }
                 stores_verified = true;
             }

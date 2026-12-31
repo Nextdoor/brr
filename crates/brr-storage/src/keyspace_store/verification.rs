@@ -160,9 +160,10 @@ pub(crate) fn scan_store_dir(
                 checksum = %checksum,
                 "Startup verification: removing orphaned file"
             );
-            remove_file_best_effort(&path);
-            result.orphans_removed += 1;
-            result.orphan_bytes_removed += size;
+            if remove_file_best_effort(&path) {
+                result.orphans_removed += 1;
+                result.orphan_bytes_removed += size;
+            }
         }
     }
 
@@ -330,14 +331,17 @@ fn cleanup_staging(staging_dir: &Path, result: &mut ScanResult) {
     }
 }
 
-fn remove_file_best_effort(path: &Path) {
-    if let Err(e) = std::fs::remove_file(path) {
-        warn!(
-            path = %path.display(),
-            error = %e,
-            "Startup verification: failed to remove file"
-        );
-    }
+/// Whether the file was removed; a failure is logged.
+fn remove_file_best_effort(path: &Path) -> bool {
+    std::fs::remove_file(path)
+        .inspect_err(|e| {
+            warn!(
+                path = %path.display(),
+                error = %e,
+                "Startup verification: failed to remove file"
+            );
+        })
+        .is_ok()
 }
 
 /// Verify a file's SHA256 checksum by reading it from disk.

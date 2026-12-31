@@ -16,6 +16,7 @@ use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::Arc;
 
+use brr_metrics::storage::ManifestFetchFailureReason;
 use chrono::{DateTime, Utc};
 use object_store::path::Path as ObjPath;
 use object_store::{ObjectStore, ObjectStoreExt};
@@ -162,6 +163,31 @@ impl ManifestSourceError {
         match self {
             Self::ObjectStoreError { hint, .. } => hint.as_ref(),
             _ => None,
+        }
+    }
+
+    /// The label this error is counted under when it fails a fetch.
+    pub(crate) fn metric_reason(&self) -> ManifestFetchFailureReason {
+        match self {
+            Self::ObjectStoreError { hint, .. } => match hint {
+                Some(ObjectStoreHint::AccessDenied) => ManifestFetchFailureReason::AccessDenied,
+                Some(ObjectStoreHint::CredentialsUnavailable) => {
+                    ManifestFetchFailureReason::CredentialsUnavailable
+                }
+                Some(ObjectStoreHint::ExpiredToken) => ManifestFetchFailureReason::ExpiredToken,
+                None => ManifestFetchFailureReason::ObjectStore,
+            },
+            Self::DirectoryReadError { .. } | Self::FileError { .. } => {
+                ManifestFetchFailureReason::Filesystem
+            }
+            Self::InvalidUrl(_) | Self::UnsupportedScheme(_) => {
+                ManifestFetchFailureReason::InvalidLocation
+            }
+            // A manifest that cannot be decoded holds back its keyspace; it
+            // does not fail the fetch.
+            Self::Utf8Error(_) | Self::ParseError { .. } | Self::KeyspaceMismatch { .. } => {
+                ManifestFetchFailureReason::Other
+            }
         }
     }
 }
@@ -367,6 +393,11 @@ impl S3ManifestSource {
             let path =
                 ObjPath::parse(url.path()).map_err(|e| object_store_error_other(&self.url, &e))?;
             (store.clone(), path)
+        } else if url.host_str().is_none_or(str::is_empty) {
+            return Err(ManifestSourceError::InvalidUrl(format!(
+                "no bucket name in '{}'",
+                self.url
+            )));
         } else {
             parse_s3_url(&url).map_err(|e| object_store_error_other(&self.url, &e))?
         };

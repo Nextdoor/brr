@@ -37,7 +37,7 @@ pub(crate) use downloader::{DownloadError, DownloadOptions, DEFAULT_GLOBAL_RANGE
 pub(crate) use store::{PreparedActivation, DEFAULT_QUERY_ACTIVITY_WINDOW};
 pub(crate) use update::UpdateError;
 pub(crate) use verification::{
-    scan_store_dir, verify_file_integrity, FileVerificationOutcome, VerificationError,
+    scan_store_dir, verify_file_integrity, FileToVerify, FileVerificationOutcome, VerificationError,
 };
 
 // Test-only exports

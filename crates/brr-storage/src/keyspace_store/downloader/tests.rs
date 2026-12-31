@@ -840,3 +840,11 @@ fn test_verify_hash_direct_matches_sha256() {
         "aligned verify read must match SHA-256 of bytes"
     );
 }
+
+#[test]
+fn a_rate_is_in_decimal_megabytes_per_second() {
+    let ms = std::time::Duration::from_millis;
+    assert_eq!(mbps(3_000_000, ms(1500)), 2.0);
+    assert_eq!(mbps(0, ms(1500)), 0.0);
+    assert_eq!(mbps(3_000_000, ms(0)), 0.0);
+}

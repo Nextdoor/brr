@@ -167,3 +167,63 @@ fn keyspace_memory_usage_emits_one_gauge_per_component() {
         assert_eq!(g["dict"], 3.0);
     });
 }
+
+/// Each failure adds one to its own series only, and the series without a
+/// failure are already there at 0, so a first failure shows as an increase.
+#[test]
+fn coordinator_failures_are_counted_by_reason() {
+    use super::storage::{
+        CoordinatorMetrics, ManifestFetchFailureReason as Fetch,
+        WorkerRefreshFailureReason as Refresh,
+    };
+    use metrics_util::debugging::{DebugValue, DebuggingRecorder};
+
+    let recorder = DebuggingRecorder::new();
+    let snapshotter = recorder.snapshotter();
+    metrics::with_local_recorder(&recorder, || {
+        let coordinator = CoordinatorMetrics::new();
+        coordinator.record_manifest_fetch_failure(Fetch::ExpiredToken);
+        coordinator.record_worker_refresh_failure(Refresh::TimedOut);
+        coordinator.record_worker_refresh_failure(Refresh::TimedOut);
+        super::storage::keyspace_cleanup_retries("ks").increment(1);
+    });
+    let mut counters: Vec<_> = snapshotter
+        .snapshot()
+        .into_vec()
+        .into_iter()
+        .map(|(key, _, _, value)| {
+            let DebugValue::Counter(count) = value else {
+                panic!("not a counter: {key:?}");
+            };
+            let labels: Vec<_> = key
+                .key()
+                .labels()
+                .map(|label| format!("{}={}", label.key(), label.value()))
+                .collect();
+            let series = format!("{} {}", key.key().name(), labels.join(","));
+            (series, count)
+        })
+        .collect();
+    counters.sort();
+    let fetch = |reason: &str| format!("coordinator.manifest_fetch_failures_total reason={reason}");
+    let refresh =
+        |reason: &str| format!("coordinator.worker_refresh_failures_total reason={reason}");
+    assert_eq!(
+        counters,
+        [
+            (fetch("access_denied"), 0),
+            (fetch("credentials_unavailable"), 0),
+            (fetch("expired_token"), 1),
+            (fetch("filesystem"), 0),
+            (fetch("invalid_location"), 0),
+            (fetch("object_store"), 0),
+            (fetch("other"), 0),
+            (refresh("channel_closed"), 0),
+            (refresh("channel_full"), 0),
+            (refresh("died"), 0),
+            (refresh("failed"), 0),
+            (refresh("timed_out"), 2),
+            ("keyspace.cleanup_retries_total keyspace=ks".to_string(), 1),
+        ]
+    );
+}
