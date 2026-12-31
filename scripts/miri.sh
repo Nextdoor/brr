@@ -102,10 +102,11 @@ suite_brr-sstdb() {
 # store's download/open/verification paths, the coordinator's core loop, and
 # the end-to-end tests, all of which drive io_uring, object stores, or RocksDB
 # fixtures; plus tests marked `cfg_attr(miri, ignore)` for hard links,
-# cachestat, or setpriority (none of which Miri implements) or for being too
-# slow to interpret (each successful AmazonS3 client build takes ~10 minutes).
+# cachestat, setpriority, or spawning a process (none of which Miri
+# implements) or for being too slow to interpret (each successful AmazonS3
+# client build takes ~10 minutes).
 suite_brr-storage() {
-    run_miri brr-storage 229 "-Zmiri-disable-isolation" -p brr-storage --lib -- \
+    run_miri brr-storage 230 "-Zmiri-disable-isolation" -p brr-storage --lib -- \
         access::tests \
         config::tests \
         coordinator::error::tests \

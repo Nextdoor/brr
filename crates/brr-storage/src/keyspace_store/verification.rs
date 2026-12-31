@@ -17,6 +17,7 @@ use thiserror::Error;
 use tracing::{debug, warn};
 
 use crate::manifest::Sha256Digest;
+use crate::util::list_dir;
 
 /// Errors that can occur during checksum verification.
 #[derive(Debug, Error)]
@@ -100,7 +101,8 @@ pub(crate) struct ScanResult {
 ///
 /// # Errors
 ///
-/// Returns `Err` if the store directory cannot be read (e.g. permission denied).
+/// Returns `Err` if the store directory cannot be listed completely (e.g.
+/// permission denied, or a read error partway).
 pub(crate) fn scan_store_dir(
     store_dir: &Path,
     staging_dir: &Path,
@@ -113,7 +115,7 @@ pub(crate) fn scan_store_dir(
         staging_cleaned: false,
     };
 
-    let entries = match std::fs::read_dir(store_dir) {
+    let entries = match list_dir(store_dir) {
         Ok(entries) => entries,
         Err(e) if e.kind() == io::ErrorKind::NotFound => {
             debug!(path = %store_dir.display(), "Store directory does not exist, skipping verification");
@@ -124,14 +126,6 @@ pub(crate) fn scan_store_dir(
     };
 
     for entry in entries {
-        let entry = match entry {
-            Ok(e) => e,
-            Err(e) => {
-                warn!(error = %e, "Failed to read directory entry during verification");
-                continue;
-            }
-        };
-
         let path = entry.path();
 
         if path.extension().and_then(|e| e.to_str()) != Some("sst") {

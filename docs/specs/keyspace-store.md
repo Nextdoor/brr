@@ -139,7 +139,10 @@ so files can be deleted immediately.
 
 **Error handling:**
 
-- **Store directory unreadable** (e.g. permission denied) → startup aborts.
+- **Store directory unreadable** (e.g. permission denied, or an I/O error
+  partway through the listing) → startup aborts. Files after such an error
+  would otherwise go unverified. The same goes for the directory of a
+  keyspace in the manifest that cannot be examined.
 - **Individual file I/O error** (stat or read failure) → treated as corrupt,
   deleted, and re-downloaded. An unreadable file might be valid, but we
   cannot prove it — deleting and re-downloading is safe.
@@ -198,7 +201,7 @@ read availability through the current published view.
 | A store directory does not exist for a keyspace in the manifest | Verification skips that keyspace; the directory is created by `ensure_files` |
 | Startup verification encounters an I/O error reading a file | The file is treated as corrupt and deleted; `ensure_files` re-downloads it |
 | Startup verification detects corruption but cannot delete the file | Startup aborts — a corrupt file that survives would be served |
-| Startup verification cannot read the store directory (permission denied) | Startup aborts with an error |
+| Startup verification cannot list the store directory completely (permission denied, or an I/O error partway), or cannot examine the directory of a keyspace in the manifest | Startup aborts with an error |
 
 ## Store Garbage Collection
 
@@ -261,8 +264,8 @@ total on-disk bytes, and the page-cache residency the removal released (see
 residency](./content-store.md#garbage-collection-measures-released-residency)).
 The coordinator uses the released residency to size a page-cache warm pass for
 the version just activated. On failure GC returns the first I/O error
-encountered (unreadable store directory or a `remove_file` failure) and the
-coordinator retries. See
+encountered (a store directory that cannot be listed completely, or a
+`remove_file` failure) and the coordinator retries. See
 [Coordinator: Cleanup retry](./coordinator.md#cleanup-retry) and
 [Coordinator: Post-GC Page Cache
 Warming](./coordinator.md#post-gc-page-cache-warming).

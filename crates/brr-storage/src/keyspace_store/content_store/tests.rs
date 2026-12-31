@@ -321,3 +321,13 @@ fn test_gc_skips_unparseable_filenames() {
     assert_eq!(gc.removed_files, 0);
     assert!(bad_name.exists(), "unparseable files should not be deleted");
 }
+
+#[cfg(target_os = "linux")]
+#[test]
+#[cfg_attr(miri, ignore = "spawns a process")]
+fn test_gc_fails_when_the_listing_breaks_off() {
+    let temp = TempDir::new().unwrap();
+    let broken = crate::tests::broken_dir::BrokenDir::new();
+    let store = ContentStore::new(broken.path().to_path_buf(), temp.path().join("staging"));
+    assert!(store.gc_orphaned_files(&HashSet::new()).is_err());
+}

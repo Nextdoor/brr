@@ -86,7 +86,7 @@ use crate::keyspace_store::{
     GcOutcome, KeyspaceLifecycleState, KeyspaceStore, KeyspaceUpdateState, UpdatePhase,
 };
 use crate::manifest::{KeyspaceManifest, VersionedFileSet};
-use crate::util::{build_shared_s3_client, S3ClientOptions};
+use crate::util::{build_shared_s3_client, list_dir, S3ClientOptions};
 use brr_metrics::storage::{HeldBackReason, WarmSkipReason};
 
 /// Manifest set published by the manifest poller, tagged with the
@@ -2681,7 +2681,7 @@ async fn verify_stores_on_startup(
 
     // Scan the store root for keyspace subdirectories. If the store root
     // doesn't exist, this is a fresh install — nothing to verify.
-    let root_entries = match std::fs::read_dir(&store_root) {
+    let root_entries = match list_dir(&store_root) {
         Ok(entries) => entries,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
             info!("Store root does not exist, skipping startup verification");
@@ -2699,15 +2699,35 @@ async fn verify_stores_on_startup(
     // Delete store directories for keyspaces not in the manifest, then
     // collect the ones that need verification.
     let mut keyspace_dirs: Vec<(String, std::path::PathBuf)> = Vec::new();
-    for entry in root_entries.filter_map(Result::ok) {
+    for entry in root_entries {
         let path = entry.path();
-        if !path.is_dir() {
-            continue;
-        }
         let name = match entry.file_name().into_string() {
             Ok(n) => n,
             Err(_) => continue,
         };
+        // `Path::is_dir` would also be false for a directory that cannot be
+        // examined, and leave its files unverified without a word. A keyspace
+        // in the manifest would be served from them, so startup fails; any
+        // other directory is left over, like one that cannot be removed below.
+        match std::fs::metadata(&path) {
+            Ok(meta) if meta.is_dir() => {}
+            Ok(_) => continue,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(e) if expected_per_keyspace.contains_key(&name) => {
+                return Err(CoordinatorError::Other(format!(
+                    "Cannot examine {}: {e}",
+                    path.display()
+                )));
+            }
+            Err(e) => {
+                warn!(
+                    path = %path.display(),
+                    error = %e,
+                    "Startup verification: leaving an entry that cannot be examined and is not in the manifest"
+                );
+                continue;
+            }
+        }
 
         if expected_per_keyspace.contains_key(&name) {
             keyspace_dirs.push((name, path));
