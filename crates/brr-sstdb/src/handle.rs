@@ -19,8 +19,9 @@ use crate::store::{ReadOnlySstStore, SstFileMeta};
 ///
 /// Encodes a coarse block position. The intra-block field is a quantized
 /// resume token, not an exact entry identifier, so resumed scans may return
-/// duplicates but must not skip unread entries. Only brr-sstdb can interpret
-/// the internal structure. Value 0 means "start from beginning."
+/// duplicates but must not skip unread entries of the snapshot that the cursor
+/// came from. Only brr-sstdb can interpret the internal structure. Value 0
+/// means "start from beginning."
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct EngineScanCursor(u64);
 
@@ -94,6 +95,24 @@ fn note_unexpected_tombstone(key: &[u8]) {
     );
 }
 
+/// Report a tombstone among the results that hold no value.
+fn warn_if_tombstone(key: &[u8], absent: &GetResult) {
+    if matches!(absent, GetResult::Tombstone) {
+        note_unexpected_tombstone(key);
+    }
+}
+
+/// The value found for `key`, if any.
+fn into_value(key: &[u8], result: GetResult) -> Option<Bytes> {
+    match result {
+        GetResult::Found(value) => Some(value),
+        absent => {
+            warn_if_tombstone(key, &absent);
+            None
+        }
+    }
+}
+
 /// Compute bits needed for block indices: `max(1, ceil(log2(num_blocks + 1)))`.
 fn block_idx_bits(num_blocks: u32) -> u32 {
     if num_blocks == 0 {
@@ -118,9 +137,10 @@ fn decode_position(cursor: EngineScanCursor, num_blocks: u32) -> DecodedPosition
     // NOTE: The bit split between `block_idx` and `position_token` depends on
     // the store's block count at encode time. If a stale cursor survives the
     // 5-bit version check and reaches a different snapshot shape, this decode
-    // can misparse the split. That is intentional and bounded: out-of-range
-    // `block_idx` falls through to exhaustion, and wrong `position_token`
-    // resumes only cause duplicates or early exhaustion, not skipped keys.
+    // can misparse the split. That is intentional and bounded: the scan resumes
+    // at some other place, or ends when `block_idx` is out of range. It can
+    // then repeat or skip keys. Only a cursor from the same snapshot is
+    // guaranteed not to skip.
     let blk_bits = block_idx_bits(num_blocks);
     let ent_bits = POSITION_BITS - blk_bits;
 
@@ -146,10 +166,6 @@ fn quantize_entry_idx_to_position_token(
     num_blocks: u32,
 ) -> u32 {
     let ent_bits = POSITION_BITS - block_idx_bits(num_blocks);
-    if ent_bits == 0 || entries_len <= 1 {
-        return 0;
-    }
-
     let bucket_count = 1usize << ent_bits;
     let bucket_width = entries_len.div_ceil(bucket_count).max(1);
     (entry_idx / bucket_width).min(bucket_count - 1) as u32
@@ -161,10 +177,6 @@ fn decode_position_token_to_entry_idx(
     num_blocks: u32,
 ) -> usize {
     let ent_bits = POSITION_BITS - block_idx_bits(num_blocks);
-    if ent_bits == 0 || entries_len == 0 {
-        return 0;
-    }
-
     let bucket_count = 1usize << ent_bits;
     let bucket_width = entries_len.div_ceil(bucket_count).max(1);
     ((position_token as usize) * bucket_width).min(entries_len)
@@ -182,8 +194,6 @@ struct ScanState {
     entry_idx: usize,
     /// Current block index in the flat index.
     block_idx: u32,
-    /// Total number of blocks in the store.
-    num_blocks: u32,
     /// True when all blocks have been consumed.
     exhausted: bool,
 }
@@ -360,14 +370,7 @@ impl<R: BlockReader> StoreHandleInner<R> {
     }
 
     async fn get(&self, key: &[u8]) -> brr_sstfile::Result<Option<Bytes>> {
-        match self.get_result(key).await? {
-            GetResult::Found(v) => Ok(Some(v)),
-            GetResult::Tombstone => {
-                note_unexpected_tombstone(key);
-                Ok(None)
-            }
-            GetResult::NotFound => Ok(None),
-        }
+        Ok(into_value(key, self.get_result(key).await?))
     }
 
     async fn multi_get(&self, keys: &[&[u8]]) -> brr_sstfile::Result<Vec<Option<Bytes>>> {
@@ -376,14 +379,7 @@ impl<R: BlockReader> StoreHandleInner<R> {
             .await?
             .into_iter()
             .zip(keys)
-            .map(|(r, key)| match r {
-                GetResult::Found(v) => Some(v),
-                GetResult::Tombstone => {
-                    note_unexpected_tombstone(key);
-                    None
-                }
-                GetResult::NotFound => None,
-            })
+            .map(|(result, key)| into_value(key, result))
             .collect())
     }
 
@@ -426,13 +422,9 @@ impl<R: BlockReader> StoreHandleInner<R> {
                 .await?;
             // Tombstones cannot appear in a snapshot store (rejected at open);
             // filtering here keeps a mislabeled entry from surfacing as data.
-            results.extend(entries.into_iter().filter_map(|(key, r)| match r {
-                GetResult::Found(v) => Some((key, v)),
-                GetResult::Tombstone => {
-                    note_unexpected_tombstone(&key);
-                    None
-                }
-                GetResult::NotFound => None,
+            results.extend(entries.into_iter().filter_map(|(key, result)| {
+                let value = into_value(&key, result)?;
+                Some((key, value))
             }));
             if results.len() >= limit {
                 results.truncate(limit);
@@ -615,8 +607,8 @@ impl<R: BlockReader> StoreHandleInner<R> {
     /// The cursor's bit split also depends on the block count at encode time.
     /// If a stale cursor survives the 5-bit version check and reaches a
     /// different snapshot shape, decode can misparse `block_idx` versus
-    /// `position_token`. That is still bounded to duplicates or early
-    /// exhaustion; it must not panic or skip unread keys.
+    /// `position_token`. The scan then resumes at another place, so it can
+    /// repeat or skip keys or end early, but it must not panic.
     ///
     /// `None` cursor means the store is fully exhausted.
     async fn scan_positioned(
@@ -686,8 +678,7 @@ impl<R: BlockReader> StoreHandleInner<R> {
                 Some((key, value)) => {
                     match value {
                         GetResult::Found(_) => keys.push(key.to_vec()),
-                        GetResult::Tombstone => note_unexpected_tombstone(key),
-                        GetResult::NotFound => {}
+                        absent => warn_if_tombstone(key, absent),
                     }
                     state.advance();
                 }
@@ -704,26 +695,21 @@ impl<R: BlockReader> StoreHandleInner<R> {
         start_position_token: u32,
         cursor_blocks: u32,
     ) -> brr_sstfile::Result<ScanState> {
-        let num_blocks = self.store.index.num_blocks();
-
-        if num_blocks == 0 || start_block >= num_blocks {
+        // A stale cursor can name a block past the end of this store.
+        let Some(entries) = self.load_scan_block(start_block).await? else {
             return Ok(ScanState {
                 entries: Vec::new(),
                 entry_idx: 0,
-                block_idx: start_block.min(num_blocks),
-                num_blocks,
+                block_idx: start_block,
                 exhausted: true,
             });
-        }
-
-        let entries = self.load_scan_block(start_block).await?;
+        };
         let start_entry_idx =
             decode_position_token_to_entry_idx(start_position_token, entries.len(), cursor_blocks);
         Ok(ScanState {
             entry_idx: start_entry_idx,
             entries,
             block_idx: start_block,
-            num_blocks,
             exhausted: false,
         })
     }
@@ -732,25 +718,25 @@ impl<R: BlockReader> StoreHandleInner<R> {
     async fn ensure_scan_current(&self, state: &mut ScanState) -> brr_sstfile::Result<()> {
         while state.entry_idx >= state.entries.len() && !state.exhausted {
             let next_block = state.block_idx + 1;
-            if next_block >= state.num_blocks {
+            let Some(entries) = self.load_scan_block(next_block).await? else {
                 state.exhausted = true;
                 break;
-            }
+            };
             state.block_idx = next_block;
-            state.entries = self.load_scan_block(next_block).await?;
+            state.entries = entries;
             state.entry_idx = 0;
         }
         Ok(())
     }
 
-    /// Read and decode all entries from a single block.
+    /// Read and decode all entries from a single block, or `None` past the
+    /// last block.
     async fn load_scan_block(
         &self,
         block_idx: u32,
-    ) -> brr_sstfile::Result<Vec<(Vec<u8>, GetResult)>> {
-        let resolved = match self.store.index.resolve_at(block_idx) {
-            Some(r) => r,
-            None => return Ok(Vec::new()),
+    ) -> brr_sstfile::Result<Option<Vec<(Vec<u8>, GetResult)>>> {
+        let Some(resolved) = self.store.index.resolve_at(block_idx) else {
+            return Ok(None);
         };
         let meta = &self.store.metas[resolved.reader_idx];
 
@@ -764,6 +750,7 @@ impl<R: BlockReader> StoreHandleInner<R> {
             scan_all,
         )
         .await
+        .map(Some)
     }
 
     /// Decompress `body` into the scratch, parse its `BlockMeta`, and run `f`

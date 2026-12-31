@@ -1,8 +1,8 @@
 use std::future::Future;
 use std::path::Path;
 
-use brr_sstfile::TokioBlockReader;
 use brr_testutil::sst::SstBuilder;
+use bytes::Bytes;
 use rocksdb::Options;
 use tempfile::tempdir;
 
@@ -10,6 +10,14 @@ use super::*;
 
 fn bh(offset: u64) -> BlockHandle {
     BlockHandle { offset, size: 4096 }
+}
+
+/// The reader and block offset of each resolved block.
+fn locations(blocks: &[ResolvedBlock]) -> Vec<(usize, u64)> {
+    blocks
+        .iter()
+        .map(|block| (block.reader_idx, block.handle.offset))
+        .collect()
 }
 
 fn run_on_tokio<F>(future: F) -> F::Output
@@ -32,9 +40,31 @@ fn write_sst(path: &Path, entries: &[(&[u8], &[u8])]) {
     builder.finish().unwrap();
 }
 
-async fn open_sst(path: &Path) -> Arc<SstReader<TokioBlockReader>> {
-    let reader = TokioBlockReader::open(path).await.unwrap();
-    Arc::new(SstReader::open(reader).await.unwrap())
+/// `BlockReader` over a whole SST in memory, cheap enough to open thousands.
+struct MemoryReader(Bytes);
+
+impl BlockReader for MemoryReader {
+    async fn read_exact_at(&self, offset: u64, len: usize) -> std::io::Result<Bytes> {
+        let start = usize::try_from(offset).ok();
+        let end = start.and_then(|start| start.checked_add(len));
+        match (start, end) {
+            (Some(start), Some(end)) if end <= self.0.len() => Ok(self.0.slice(start..end)),
+            _ => Err(std::io::ErrorKind::UnexpectedEof.into()),
+        }
+    }
+
+    fn file_size(&self) -> u64 {
+        self.0.len() as u64
+    }
+
+    fn file_id(&self) -> u64 {
+        0
+    }
+}
+
+async fn open_sst(path: &Path) -> SstReader<MemoryReader> {
+    let file = Bytes::from(std::fs::read(path).unwrap());
+    SstReader::open(MemoryReader(file)).await.unwrap()
 }
 
 /// Index with separators ["c", "f", "i"] each in reader 0.
@@ -100,23 +130,16 @@ fn test_resolve_range_empty_index() {
 fn test_resolve_range_covers_all() {
     let idx = four_block_index();
     let blocks = idx.resolve_range(b"a", b"z");
-    assert_eq!(blocks.len(), 4);
+    assert_eq!(locations(&blocks), [(0, 0), (0, 100), (1, 0), (1, 100)]);
 }
 
 #[test]
 fn test_resolve_range_partial() {
     let idx = four_block_index(); // separators: c, f, i, m
-                                  // Range [e, j) should include blocks with separators f, i, and
-                                  // potentially m (since the block with separator i may contain keys up
-                                  // to just before m).
+                                  // "j" sorts after separator "i", so only the block of "m" can hold keys
+                                  // just before it.
     let blocks = idx.resolve_range(b"e", b"j");
-    // partition_point(< "e") = 1 (sep "f"), partition_point(< "j") = 2 (sep "i")
-    // so range is [1..=2] = 2 blocks (f, i). But let's verify:
-    assert!(blocks.len() >= 2);
-    // All returned blocks should have valid handles.
-    for b in &blocks {
-        assert_eq!(b.handle.size, 4096);
-    }
+    assert_eq!(locations(&blocks), [(0, 100), (1, 0), (1, 100)]);
 }
 
 #[test]
@@ -170,24 +193,29 @@ fn test_resolve_multi_beyond_range_keys_skipped() {
     assert_eq!(key_entries[0].1, b"a");
 }
 
+/// An empty range still returns the block its bound falls in. The block search
+/// then finds no key in the range.
 #[test]
 fn test_resolve_range_start_equals_end() {
     let idx = four_block_index(); // separators: c, f, i, m
-                                  // Empty range [f, f) — no keys can be in a zero-width range,
-                                  // but the block whose separator is "f" may contain keys < "f",
-                                  // so the function may return that block. The important thing is
-                                  // it doesn't panic and returns at most 1 block.
     let blocks = idx.resolve_range(b"f", b"f");
-    assert!(blocks.len() <= 1);
+    assert_eq!(locations(&blocks), [(0, 100)]);
+}
+
+#[test]
+fn test_resolve_range_inverted_bounds() {
+    let idx = four_block_index(); // separators: c, f, i, m
+    assert!(idx.resolve_range(b"j", b"b").is_empty());
 }
 
 #[test]
 fn test_resolve_range_exact_separator_boundaries() {
     let idx = four_block_index(); // separators: c, f, i, m
-                                  // Range [c, m) — start and end are exact separators.
+                                  // The block of separator "m" can hold keys before "m".
     let blocks = idx.resolve_range(b"c", b"m");
-    // Should include blocks c, f, i, and m (m's block may contain keys < m).
-    assert!(blocks.len() >= 3);
+    assert_eq!(locations(&blocks), [(0, 0), (0, 100), (1, 0), (1, 100)]);
+    let blocks = idx.resolve_range(b"c", b"i");
+    assert_eq!(locations(&blocks), [(0, 0), (0, 100), (1, 0)]);
 }
 
 #[test]
@@ -208,8 +236,10 @@ fn test_resolve_range_binary_keys_with_null_bytes() {
         (b"\x00\x02", 0, bh(100)),
         (b"\x01\x00", 0, bh(200)),
     ]);
+    let blocks = idx.resolve_range(b"\x00\x01", b"\x00\x02");
+    assert_eq!(locations(&blocks), [(0, 0), (0, 100)]);
     let blocks = idx.resolve_range(b"\x00\x01", b"\x00\x03");
-    assert!(blocks.len() >= 2);
+    assert_eq!(locations(&blocks), [(0, 0), (0, 100), (0, 200)]);
 }
 
 // --- resolve_multi() additional ---
@@ -261,18 +291,179 @@ fn test_resolve_multi_preserves_key_indices() {
 // --- heap_size() ---
 
 #[test]
-fn test_heap_size_scales_with_entries() {
-    let empty = SharedIndex::from_entries(&[]);
-    assert_eq!(empty.heap_size(), 0);
+fn test_heap_size_of_empty_index_is_zero() {
+    assert_eq!(SharedIndex::from_entries(&[]).heap_size(), 0);
+}
 
-    let keys: Vec<Vec<u8>> = (0..64).map(|i| vec![i as u8; 16]).collect();
-    let entries: Vec<(&[u8], u16, BlockHandle)> = keys
-        .iter()
-        .enumerate()
-        .map(|(i, key)| (key.as_slice(), 0, bh(i as u64 * 100)))
-        .collect();
-    let large = SharedIndex::from_entries(&entries);
-    assert!(large.heap_size() > 0);
+/// `heap_size` counts every buffer, and `build` leaves no spare capacity in
+/// them: growing them entry by entry would keep up to twice the memory. The
+/// files differ in size because doubling fits two equal files exactly.
+#[test]
+#[cfg_attr(miri, ignore = "builds a RocksDB fixture (FFI)")]
+fn test_build_heap_size_is_exact() {
+    run_on_tokio(async {
+        let dir = tempdir().unwrap();
+        let mut readers = Vec::new();
+        for (file, entries) in [("p-a", 100), ("p-b", 50)] {
+            let mut opts = Options::default();
+            let mut block_opts = rocksdb::BlockBasedOptions::default();
+            // One entry per block.
+            block_opts.set_block_size(1);
+            opts.set_block_based_table_factory(&block_opts);
+            let path = dir.path().join(file);
+            let mut builder = SstBuilder::new(&path, &opts).unwrap();
+            for i in 0..entries {
+                builder
+                    .put(format!("{file}{i:03}").as_bytes(), b"v")
+                    .unwrap();
+            }
+            builder.finish().unwrap();
+            readers.push(open_sst(&path).await);
+        }
+        let index = SharedIndex::build(&mut readers).unwrap();
+
+        let blocks = 150;
+        assert_eq!(index.num_blocks(), blocks as u32);
+        let key_bytes: usize = index
+            .flat_entries
+            .iter()
+            .map(|entry| usize::from(entry.key_len))
+            .sum();
+        // Every 64th entry is sampled, and slot 0 of each tree is a dummy.
+        let tree_slots = 3 + 1;
+        let common_prefix = "p-".len();
+        // A 24-byte entry and an 8-byte key prefix per block.
+        let expected = blocks * (24 + 8) + key_bytes + tree_slots * (8 + 4) + common_prefix;
+        assert_eq!(index.heap_size(), expected);
+    });
+}
+
+/// Opening a file walks its first and last index partitions. Damage in another
+/// one must fail the build, or the blocks it lists would be missing.
+#[test]
+#[cfg_attr(miri, ignore = "builds a RocksDB fixture (FFI)")]
+fn test_build_rejects_damaged_middle_index_partition() {
+    run_on_tokio(async {
+        let dir = tempdir().unwrap();
+        let path = dir.path().join("partitioned.sst");
+        let mut opts = Options::default();
+        let mut block_opts = rocksdb::BlockBasedOptions::default();
+        block_opts.set_index_type(rocksdb::BlockBasedIndexType::TwoLevelIndexSearch);
+        // Small blocks, for several partitions.
+        block_opts.set_block_size(1);
+        block_opts.set_metadata_block_size(64);
+        block_opts.set_checksum_type(rocksdb::ChecksumType::NoChecksum);
+        opts.set_block_based_table_factory(&block_opts);
+        opts.set_compression_type(rocksdb::DBCompressionType::None);
+        let mut builder = SstBuilder::new(&path, &opts).unwrap();
+        for i in 0..100 {
+            builder.put(format!("k{i:03}").as_bytes(), b"v").unwrap();
+        }
+        builder.finish().unwrap();
+
+        let mut readers = [open_sst(&path).await];
+        let index_handle = readers[0].footer().index_handle;
+        assert_eq!(
+            SharedIndex::build(&mut readers).unwrap().num_blocks(),
+            100,
+            "the undamaged file must build"
+        );
+
+        let mut file = std::fs::read(&path).unwrap();
+        let start = index_handle.offset as usize;
+        let top_index = Bytes::copy_from_slice(&file[start..start + index_handle.size as usize]);
+        let partitions = brr_sstfile::Block::new_index(top_index, true)
+            .unwrap()
+            .all_block_handles()
+            .unwrap();
+        assert!(partitions.len() > 2);
+        // The first key of a block cannot share bytes with a previous one.
+        let shared_len = &mut file[partitions[1].offset as usize];
+        assert_eq!(*shared_len, 0);
+        *shared_len = 32;
+        std::fs::write(&path, file).unwrap();
+
+        let err = SharedIndex::build(&mut [open_sst(&path).await])
+            .err()
+            .unwrap();
+        assert!(
+            err.to_string().contains("shared prefix"),
+            "unexpected error: {err}"
+        );
+    });
+}
+
+/// The index stores a reader number in 16 bits. The readers are copies of one
+/// file, so a count that is allowed fails on the overlap instead.
+#[test]
+#[cfg_attr(miri, ignore = "builds a RocksDB fixture (FFI)")]
+fn test_build_limits_the_number_of_files() {
+    run_on_tokio(async {
+        let dir = tempdir().unwrap();
+        let path = dir.path().join("copy.sst");
+        write_sst(&path, &[(b"a", b"1")]);
+        let file = Bytes::from(std::fs::read(&path).unwrap());
+
+        let mut readers = Vec::new();
+        for _ in 0..u16::MAX {
+            readers.push(SstReader::open(MemoryReader(file.clone())).await.unwrap());
+        }
+        let err = SharedIndex::build(&mut readers).err().unwrap();
+        assert!(
+            err.to_string().contains("overlapping SST files"),
+            "unexpected error: {err}"
+        );
+
+        readers.push(SstReader::open(MemoryReader(file)).await.unwrap());
+        let err = SharedIndex::build(&mut readers).err().unwrap();
+        assert!(
+            err.to_string()
+                .contains("too many SST files in one snapshot: 65536 (max 65535)"),
+            "unexpected error: {err}"
+        );
+    });
+}
+
+/// Entries hold 32-bit key offsets and 16-bit key lengths. A value that does
+/// not fit must fail, because a truncated one would point at another key.
+#[test]
+fn test_flat_index_entry_field_limits() {
+    let max_offset = u32::MAX as usize;
+    let max_len = usize::from(u16::MAX);
+
+    let entry = FlatIndexEntry::new(max_offset, max_len, 7, bh(100)).unwrap();
+    assert_eq!(entry.key_offset, u32::MAX);
+    assert_eq!(entry.key_len, u16::MAX);
+    assert_eq!(entry.reader_idx, 7);
+    assert_eq!(entry.handle, bh(100));
+
+    for (offset, len, message) in [
+        (
+            max_offset + 1,
+            0,
+            "flat index key_data exceeds 4GB (4294967296 bytes)",
+        ),
+        (
+            0,
+            max_len + 1,
+            "separator key too long: 65536 bytes (max 65535)",
+        ),
+    ] {
+        match FlatIndexEntry::new(offset, len, 0, bh(0)).err() {
+            Some(Error::Format(actual)) => assert_eq!(actual, message),
+            other => panic!("expected a format error, got {other:?}"),
+        }
+    }
+}
+
+#[test]
+fn test_resolve_at_returns_each_block_and_none_past_the_end() {
+    let idx = four_block_index();
+    assert_eq!(idx.num_blocks(), 4);
+    let blocks: Vec<ResolvedBlock> = (0..4).map(|i| idx.resolve_at(i).unwrap()).collect();
+    assert_eq!(locations(&blocks), [(0, 0), (0, 100), (1, 0), (1, 100)]);
+    assert!(idx.resolve_at(4).is_none());
+    assert!(idx.resolve_at(u32::MAX).is_none());
 }
 
 #[test]
@@ -300,30 +491,6 @@ fn test_build_sorts_real_ssts_by_max_key_before_flattening() {
         let late = index.resolve(b"x").unwrap();
         assert_eq!(early.reader_idx, 0);
         assert_eq!(late.reader_idx, 1);
-    });
-}
-
-#[test]
-#[cfg_attr(miri, ignore = "builds a RocksDB fixture (FFI)")]
-fn test_build_rejects_real_ssts_with_multiple_arc_owners() {
-    run_on_tokio(async {
-        let dir = tempdir().unwrap();
-        let path = dir.path().join("owned-twice.sst");
-        write_sst(&path, &[(b"a", b"1"), (b"b", b"2")]);
-
-        let reader = open_sst(&path).await;
-        let _extra_owner = Arc::clone(&reader);
-        let mut readers = vec![reader];
-
-        let err = match SharedIndex::build(&mut readers) {
-            Ok(_) => panic!("index build should reject multi-owned readers"),
-            Err(err) => err,
-        };
-        assert!(
-            err.to_string()
-                .contains("reader Arc has multiple owners during index build"),
-            "unexpected error: {err}"
-        );
     });
 }
 

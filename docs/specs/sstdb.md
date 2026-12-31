@@ -76,7 +76,7 @@ At open time, all separator keys from all SST files are extracted and materializ
 
 The bloom filter and the `SharedIndex` serve different purposes in the lookup path:
 
-- **SharedIndex** resolves a key to the correct **data block**. It always finds a candidate block (via `partition_point`), even if the key doesn't exist in the file — because separator keys define block boundaries, not key membership. It compares the separators from `take_data_block_entries()` bytewise against bare user keys; that is sound because `SstReader::open` rejects files whose index keys are internal keys (`rocksdb.index.key.is.user.key` 0 or absent, i.e. multi-version files), whose trailer-carrying separators would otherwise resolve lookups to the wrong block.
+- **SharedIndex** resolves a key to the correct **data block**. It always finds a candidate block (via `partition_point`), even if the key doesn't exist in the file — because separator keys define block boundaries, not key membership. It compares the separators from `take_data_block_entries()` bytewise against bare user keys; that is sound because `SstReader::open` rejects files whose index keys are internal keys (`rocksdb.index.key.is.user.key` 0 or absent, which RocksDB writes when versions of one key span a data-block boundary; versions inside one block keep user-key separators and are read), whose trailer-carrying separators would otherwise resolve lookups to the wrong block.
 - **Bloom filter** determines whether the key is **actually present in the file**. It can rule out the file entirely, saving a data block read.
 
 RocksDB uses the same two-stage approach: the index finds the block, the bloom filter avoids reading it. The bloom check runs *after* index resolution because the bloom filter is per-file (or per-partition), not per-block.
@@ -195,6 +195,8 @@ token, not an exact item identifier.
   block.
 - As a result, resumed scans may return duplicates.
 - Resumed scans must not skip unread keys for a stable snapshot.
+- A cursor from another snapshot that passes the version check resumes at an
+  arbitrary place, so that scan can repeat or skip keys, or end early.
 - If stopping exactly at the requested `limit` would return the same coarse
   resume token, the engine continues scanning within the current bucket and may
   return more than `limit` keys so the next cursor advances.

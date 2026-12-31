@@ -1,7 +1,6 @@
 //! Flat index over the snapshot's SST files.
 
 use std::collections::HashMap;
-use std::sync::Arc;
 
 use brr_sstfile::{BlockHandle, BlockReader, Error, SstReader};
 
@@ -15,6 +14,35 @@ pub(crate) struct FlatIndexEntry {
     reader_idx: u16,
     /// Handle to the data block in the SST file.
     handle: BlockHandle,
+}
+
+impl FlatIndexEntry {
+    /// Describe a separator of `key_len` bytes stored at `key_offset`, or fail
+    /// when either number does not fit its field.
+    fn new(
+        key_offset: usize,
+        key_len: usize,
+        reader_idx: u16,
+        handle: BlockHandle,
+    ) -> brr_sstfile::Result<Self> {
+        let key_offset = u32::try_from(key_offset).map_err(|_| {
+            Error::Format(format!(
+                "flat index key_data exceeds 4GB ({key_offset} bytes)"
+            ))
+        })?;
+        let key_len = u16::try_from(key_len).map_err(|_| {
+            Error::Format(format!(
+                "separator key too long: {key_len} bytes (max {})",
+                u16::MAX
+            ))
+        })?;
+        Ok(Self {
+            key_offset,
+            key_len,
+            reader_idx,
+            handle,
+        })
+    }
 }
 
 /// Result of resolving a single key against the index.
@@ -212,7 +240,15 @@ impl SharedIndex {
     /// Sorts readers by max_user_key (non-overlapping within a compacted snapshot),
     /// then extracts all data block entries into a single sorted array.
     /// After extraction, drops the raw partition index blocks from each reader.
-    pub fn build<R: BlockReader>(readers: &mut [Arc<SstReader<R>>]) -> brr_sstfile::Result<Self> {
+    pub fn build<R: BlockReader>(readers: &mut [SstReader<R>]) -> brr_sstfile::Result<Self> {
+        if readers.len() > u16::MAX as usize {
+            return Err(Error::Format(format!(
+                "too many SST files in one snapshot: {} (max {})",
+                readers.len(),
+                u16::MAX
+            )));
+        }
+
         readers.sort_by(|a, b| {
             let (_, max_a) = a.key_range();
             let (_, max_b) = b.key_range();
@@ -237,18 +273,7 @@ impl SharedIndex {
         let mut flat_entries = Vec::new();
         let mut key_data = Vec::new();
 
-        if readers.len() > u16::MAX as usize {
-            return Err(Error::Format(format!(
-                "too many SST files in one snapshot: {} (max {})",
-                readers.len(),
-                u16::MAX
-            )));
-        }
-
-        for (reader_idx, arc) in readers.iter_mut().enumerate() {
-            let reader = Arc::get_mut(arc).ok_or_else(|| {
-                Error::Format("reader Arc has multiple owners during index build".into())
-            })?;
+        for (reader_idx, reader) in readers.iter_mut().enumerate() {
             let entries = reader.take_data_block_entries()?;
             // Pre-size to exactly this reader's contribution. `Vec`'s
             // power-of-two growth would otherwise retain up to ~2x slack for
@@ -260,25 +285,12 @@ impl SharedIndex {
             flat_entries.reserve_exact(entries.len());
             key_data.reserve_exact(key_bytes);
             for (key, handle) in entries {
-                let key_offset = u32::try_from(key_data.len()).map_err(|_| {
-                    Error::Format(format!(
-                        "flat index key_data exceeds 4GB ({} bytes)",
-                        key_data.len()
-                    ))
-                })?;
-                let key_len = u16::try_from(key.len()).map_err(|_| {
-                    Error::Format(format!(
-                        "separator key too long: {} bytes (max {})",
-                        key.len(),
-                        u16::MAX
-                    ))
-                })?;
-                flat_entries.push(FlatIndexEntry {
-                    key_offset,
-                    key_len,
-                    reader_idx: reader_idx as u16,
+                flat_entries.push(FlatIndexEntry::new(
+                    key_data.len(),
+                    key.len(),
+                    reader_idx as u16,
                     handle,
-                });
+                )?);
                 key_data.extend_from_slice(&key);
             }
         }
@@ -505,10 +517,7 @@ impl SharedIndex {
 
         let last = end_idx.min(self.flat_entries.len() - 1);
 
-        if start_idx > last {
-            return Vec::new();
-        }
-
+        // Empty when the range starts past the last block, or is inverted.
         (start_idx..=last)
             .map(|i| {
                 let entry = &self.flat_entries[i];
