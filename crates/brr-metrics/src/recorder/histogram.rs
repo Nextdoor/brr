@@ -210,3 +210,6 @@ impl SharedHistogram {
         self.buckets.iter().map(|b| b.load(Ordering::Relaxed)).sum()
     }
 }
+
+#[cfg(test)]
+mod tests;

@@ -57,3 +57,6 @@ pub fn describe() {
         "Data-plane stalls the stall watch caught while they were open, by what the thread did with the time (cause label)"
     );
 }
+
+#[cfg(test)]
+mod tests;

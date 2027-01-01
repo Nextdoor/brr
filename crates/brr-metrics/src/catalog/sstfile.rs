@@ -152,3 +152,6 @@ pub(crate) fn describe() {
         "Distribution of bytes fetched per SST block read.",
     );
 }
+
+#[cfg(test)]
+mod tests;

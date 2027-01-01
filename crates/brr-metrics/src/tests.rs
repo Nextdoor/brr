@@ -1,202 +1,228 @@
+use std::collections::BTreeSet;
+
+use metrics_util::layers::Layer;
+use metrics_util::MetricKind;
+
 use super::*;
+use crate::testutil::{capture, counter, gauge, histogram, series, TestRecorder, Value};
 
-// ---- metric_enum! generated types ------------------------------------
+// ---- Metrics handles -------------------------------------------------
 
-#[test]
-fn cmd_kind_count_matches_variants() {
-    assert_eq!(CmdKind::COUNT, 9);
-}
-
-#[test]
-fn cmd_kind_labels_match_variants() {
-    assert_eq!(CmdKind::Get.as_str(), "get");
-    assert_eq!(CmdKind::MGet.as_str(), "mget");
-    assert_eq!(CmdKind::Exists.as_str(), "exists");
-    assert_eq!(CmdKind::Scan.as_str(), "scan");
-    assert_eq!(CmdKind::Ping.as_str(), "ping");
-    assert_eq!(CmdKind::Echo.as_str(), "echo");
-    assert_eq!(CmdKind::Cluster.as_str(), "cluster");
-    assert_eq!(CmdKind::Info.as_str(), "info");
-    assert_eq!(CmdKind::Other.as_str(), "other");
-}
-
-#[test]
-fn connection_error_kind_count_matches_variants() {
-    assert_eq!(ConnectionErrorKind::COUNT, 4);
-}
-
-#[test]
-fn connection_error_kind_labels() {
-    assert_eq!(ConnectionErrorKind::Timeout.as_str(), "timeout");
-    assert_eq!(
-        ConnectionErrorKind::BufferOverflow.as_str(),
-        "buffer_overflow"
-    );
-    assert_eq!(ConnectionErrorKind::Io.as_str(), "io");
-    assert_eq!(ConnectionErrorKind::Panic.as_str(), "panic");
-}
-
-#[test]
-fn server_phase_kind_labels() {
-    assert_eq!(ServerPhaseKind::Starting.as_str(), "starting");
-    assert_eq!(ServerPhaseKind::Serving.as_str(), "serving");
-    assert_eq!(ServerPhaseKind::Propagating.as_str(), "propagating");
-    assert_eq!(ServerPhaseKind::Draining.as_str(), "draining");
-    assert_eq!(ServerPhaseKind::ForceClose.as_str(), "force_close");
-    assert_eq!(ServerPhaseKind::Done.as_str(), "done");
-}
-
-#[test]
-fn cmd_kind_repr_u8_is_sequential() {
-    // Ensures enum-to-array-index mapping is correct
-    assert_eq!(CmdKind::Get as usize, 0);
-    assert_eq!(CmdKind::Other as usize, CmdKind::COUNT - 1);
-}
-
-// ---- Metrics (no-op handles without recorder) ------------------------
-
+/// Before `init` the handles exist and recording into them does nothing.
 #[test]
 fn get_returns_noop_handles_without_recorder() {
-    // No recorder installed → all handles are no-ops.
-    // This must not panic.
     let m = get();
     m.connections_total.increment(1);
-    let active = connection_active_gauge(0);
-    active.increment(1.0);
-    active.decrement(1.0);
-    m.connections_rejected.increment(1);
-    m.connection_handoffs.increment(1);
-    m.connection_zerocopy_flushes.increment(1);
-    m.connection_zerocopy_flush_bytes.increment(16384);
     m.connection_error(ConnectionErrorKind::Io).increment(1);
     m.set_server_phase(ServerPhaseKind::Serving);
+    assert!(std::ptr::eq(m, get()), "the handles are resolved once");
+}
+
+const PHASES: [(ServerPhaseKind, &str); 6] = [
+    (ServerPhaseKind::Starting, "starting"),
+    (ServerPhaseKind::Serving, "serving"),
+    (ServerPhaseKind::Propagating, "propagating"),
+    (ServerPhaseKind::Draining, "draining"),
+    (ServerPhaseKind::ForceClose, "force_close"),
+    (ServerPhaseKind::Done, "done"),
+];
+
+#[test]
+fn each_handle_records_its_own_series() {
+    let recorded = capture(|| {
+        let m = Metrics::resolve();
+        m.connections_total.increment(1);
+        m.connections_rejected.increment(2);
+        m.connection_handoffs.increment(3);
+        m.connection_zerocopy_flushes.increment(4);
+        m.connection_zerocopy_flush_bytes.increment(5);
+        m.connection_flushes.increment(6);
+        m.connection_read_cycles.increment(7);
+        m.connection_error(ConnectionErrorKind::Timeout)
+            .increment(8);
+        m.connection_error(ConnectionErrorKind::BufferOverflow)
+            .increment(9);
+        m.connection_error(ConnectionErrorKind::Io).increment(10);
+        m.connection_error(ConnectionErrorKind::Panic).increment(11);
+    });
+    let mut expected = series([
+        ("connection.accepted{}", counter(1)),
+        ("connection.rejected{}", counter(2)),
+        ("connection.handoff{}", counter(3)),
+        ("connection.zerocopy_flushes{}", counter(4)),
+        ("connection.zerocopy_flush_bytes{}", counter(5)),
+        ("connection.flushes{}", counter(6)),
+        ("connection.read_cycles{}", counter(7)),
+        ("connection.error{kind=timeout}", counter(8)),
+        ("connection.error{kind=buffer_overflow}", counter(9)),
+        ("connection.error{kind=io}", counter(10)),
+        ("connection.error{kind=panic}", counter(11)),
+    ]);
+    for (_, label) in PHASES {
+        expected.insert(format!("server.phase{{phase={label}}}"), gauge(0.0));
+    }
+    assert_eq!(recorded, expected);
+}
+
+/// Exactly the current phase reads 1, whichever phase came before it.
+#[test]
+fn server_phase_is_one_hot() {
+    assert_eq!(PHASES.len(), ServerPhaseKind::COUNT);
+    for (before, _) in PHASES {
+        for (current, current_label) in PHASES {
+            let mut recorded = capture(|| {
+                let m = Metrics::resolve();
+                m.set_server_phase(before);
+                m.set_server_phase(current);
+            });
+            recorded.retain(|name, _| name.starts_with("server.phase"));
+            let expected = PHASES.map(|(_, label)| {
+                let value = f64::from(u8::from(label == current_label));
+                (format!("server.phase{{phase={label}}}"), gauge(value))
+            });
+            assert_eq!(recorded, series(expected));
+        }
+    }
 }
 
 // ---- GaugeGuard ------------------------------------------------------
 
+/// A guard holds its own thread's gauge at +1 and takes it back on drop.
 #[test]
-fn gauge_guard_increments_and_decrements() {
-    // With no recorder, gauge operations are no-ops but must not panic.
-    let active = connection_active_gauge(0);
-    {
-        let _guard = GaugeGuard::new(active);
-        // gauge incremented by 1.0 here (no-op without recorder)
-    }
-    // gauge decremented by 1.0 on drop (no-op without recorder)
-}
-
-#[test]
-fn connection_active_gauge_is_labeled_by_thread() {
-    use metrics_util::debugging::{DebugValue, DebuggingRecorder};
-
-    let recorder = DebuggingRecorder::new();
-    let snapshotter = recorder.snapshotter();
-    metrics::with_local_recorder(&recorder, || {
-        let t0 = connection_active_gauge(0);
-        let t3 = connection_active_gauge(3);
-        let _a = GaugeGuard::new(t0);
-        let _b = GaugeGuard::new(t3.clone());
-        let _c = GaugeGuard::new(t3);
-        // guards still alive: t0 = 1, t3 = 2
-        let mut seen = Vec::new();
-        for (key, _unit, _desc, value) in snapshotter.snapshot().into_vec() {
-            let key = key.key();
-            assert_eq!(key.name(), "connection.active");
-            let thread = key
-                .labels()
-                .find(|l| l.key() == "thread")
-                .map(|l| l.value().to_string())
-                .expect("connection.active must carry a `thread` label");
-            let DebugValue::Gauge(v) = value else {
-                panic!("connection.active must be a gauge");
-            };
-            seen.push((thread, v.into_inner()));
-        }
-        seen.sort_by(|a, b| a.0.cmp(&b.0));
-        assert_eq!(seen, vec![("0".to_string(), 1.0), ("3".to_string(), 2.0)]);
-    });
-}
-
-// ---- CmdTimer --------------------------------------------------------
-
-#[test]
-fn cmd_timer_records_on_drop() {
-    // CmdTimer records into the per-worker command accumulator on drop, so the
-    // thread must be installed as a worker. With no recorder, publish is a no-op.
-    // A mock clock keeps the test deterministic, and under Miri avoids quanta's
-    // TSC calibration, which uses inline assembly Miri cannot execute.
-    crate::data_plane::install();
-    let (clock, mock) = quanta::Clock::mock();
-    quanta::with_clock(&clock, || {
-        let _timer = CmdTimer::new(CmdKind::Ping);
-        mock.increment(std::time::Duration::from_micros(5));
-    });
-    // Timer recorded into the aggregator on drop without panicking.
-}
-
-// ---- UnderscorePrefix dot conversion ------------------------------------
-
-#[test]
-fn underscore_prefix_converts_dots_to_underscores() {
-    let layer = UnderscorePrefixLayer::new("brr");
-    // Simulate what the layer does by directly testing prefix_key_name
-    let prefix = UnderscorePrefix {
-        prefix: "brr".into(),
-        inner: (),
+fn gauge_guard_counts_while_held() {
+    let recorder = TestRecorder::default();
+    let active = |idle: f64, busy: f64| {
+        series([
+            ("connection.active{thread=0}", gauge(idle)),
+            ("connection.active{thread=3}", gauge(busy)),
+        ])
     };
-
-    let key_name = KeyName::from("command.duration_seconds");
-    let prefixed = prefix.prefix_key_name(&key_name);
-    assert_eq!(prefixed.as_str(), "brr_command_duration_seconds");
-
-    let key_name = KeyName::from("rocksdb.block_cache.hit");
-    let prefixed = prefix.prefix_key_name(&key_name);
-    assert_eq!(prefixed.as_str(), "brr_rocksdb_block_cache_hit");
-
-    // No dots — unchanged behavior
-    let key_name = KeyName::from("connections_active");
-    let prefixed = prefix.prefix_key_name(&key_name);
-    assert_eq!(prefixed.as_str(), "brr_connections_active");
-
-    // Suppress unused-variable warning for layer
-    let _ = layer;
+    metrics::with_local_recorder(&recorder, || {
+        let idle = GaugeGuard::new(connection_active_gauge(0));
+        let busy = connection_active_gauge(3);
+        let first = GaugeGuard::new(busy.clone());
+        let second = GaugeGuard::new(busy);
+        assert_eq!(recorder.series(), active(1.0, 2.0));
+        drop(first);
+        assert_eq!(recorder.series(), active(1.0, 1.0));
+        drop(idle);
+        assert_eq!(recorder.series(), active(0.0, 1.0));
+        drop(second);
+        assert_eq!(recorder.series(), active(0.0, 0.0));
+    });
 }
 
-// ---- PROTOTYPE: prefix-layer behavior for content_store.* names ------
-//
-// Empirical proof for edge case H: the Prometheus recorder wraps everything in
-// `UnderscorePrefix("brr")`. A base name that *already* embeds `brr_` (the old
-// hardcoded `DownloadMetrics` names) double-prefixes; the fixed `content_store.*`
-// base name surfaces correctly as `brr_content_store_*`.
+// ---- Prometheus prefix layer -----------------------------------------
+
+/// The layer renames a metric and passes everything else through: its type,
+/// labels (dots included), value, unit and description.
 #[test]
-fn underscore_prefix_double_prefixes_a_brr_base_name() {
-    use metrics_util::debugging::DebuggingRecorder;
-    use metrics_util::layers::Layer;
-
-    let recorder = DebuggingRecorder::new();
-    let snapshotter = recorder.snapshotter();
-    let prefixed = UnderscorePrefixLayer::new("brr").layer(recorder);
-
+fn underscore_prefix_changes_only_the_name() {
+    let prefixed = UnderscorePrefixLayer::new("brr").layer(TestRecorder::default());
     metrics::with_local_recorder(&prefixed, || {
-        // Fixed base name (what the prototype catalog emits):
-        metrics::counter!("content_store.fetch_bytes_total").increment(1);
-        // Old hardcoded base name (what brr-storage emits today):
-        metrics::counter!("brr_content_store.fetch_bytes_total").increment(1);
+        metrics::describe_counter!("a.b_c.total", Unit::Bytes, "a counter");
+        metrics::describe_gauge!("plain", "a gauge");
+        metrics::describe_histogram!("x.y.z", Unit::Seconds, "a histogram");
+        metrics::counter!("a.b_c.total", "l.k" => "v.w").increment(3);
+        metrics::gauge!("plain", "l" => "g").set(1.5);
+        metrics::histogram!("x.y.z", "l" => "h").record(2.5);
     });
 
-    let names: Vec<String> = snapshotter
-        .snapshot()
-        .into_vec()
+    assert_eq!(
+        prefixed.inner.series(),
+        series([
+            ("brr_a_b_c_total{l.k=v.w}", counter(3)),
+            ("brr_plain{l=g}", gauge(1.5)),
+            ("brr_x_y_z{l=h}", histogram(&[2.5])),
+        ])
+    );
+    let described = [
+        (
+            MetricKind::Counter,
+            "brr_a_b_c_total",
+            Some(Unit::Bytes),
+            "a counter",
+        ),
+        (MetricKind::Gauge, "brr_plain", None, "a gauge"),
+        (
+            MetricKind::Histogram,
+            "brr_x_y_z",
+            Some(Unit::Seconds),
+            "a histogram",
+        ),
+    ]
+    .map(|(kind, name, unit, text)| ((kind, name.to_string()), (unit, text.to_string())));
+    assert_eq!(prefixed.inner.descriptions(), described.into());
+}
+
+// ---- Descriptions ----------------------------------------------------
+
+/// Every metric the catalog registers is described once, under the same name
+/// and type, and the reverse. A metric with a new constructor fails here until
+/// the constructor is added below.
+#[test]
+fn registered_and_described_metrics_are_the_same() {
+    let recorder = TestRecorder::default();
+    metrics::with_local_recorder(&recorder, || {
+        describe_all();
+        Metrics::resolve();
+        drop(connection_active_gauge(0));
+        catalog::DataPlaneAggregatorShared::default();
+        KeyspaceAccessMetrics::new("described");
+        StallMetrics::new();
+        download::DownloadMetrics::new();
+        storage::KeyspaceUpdateMetrics::new("ks");
+        storage::KeyspaceWarmMetrics::new("ks");
+        storage::CoordinatorMetrics::new();
+        drop(storage::keyspace_cleanup_retries("ks"));
+        drop(storage::keyspace_held_back_seconds(
+            "ks",
+            storage::HeldBackReason::Invalid,
+        ));
+        drop(storage::keyspace_manifest_age_seconds("ks"));
+        drop(storage::keyspace_manifest_overdue_seconds("ks"));
+        drop(storage::coordinator_keyspace_count());
+        drop(storage::coordinator_up_to_date_age_seconds());
+        drop(storage::coordinator_progress_age_seconds());
+    });
+    let registered: BTreeSet<_> = recorder
+        .series()
         .into_iter()
-        .map(|(k, _, _, _)| k.key().name().to_string())
+        .map(|(series, value)| {
+            let kind = match value {
+                Value::Counter(_) => MetricKind::Counter,
+                Value::Gauge(_) => MetricKind::Gauge,
+                Value::Histogram(_) => MetricKind::Histogram,
+            };
+            let (name, _) = series.split_once('{').expect("name{labels}");
+            (kind, name.to_string())
+        })
         .collect();
 
-    assert!(
-        names.contains(&"brr_content_store_fetch_bytes_total".to_string()),
-        "fixed `content_store.*` base name should single-prefix; got {names:?}"
-    );
-    assert!(
-        names.contains(&"brr_brr_content_store_fetch_bytes_total".to_string()),
-        "old hardcoded `brr_content_store.*` base name double-prefixes; got {names:?}"
-    );
+    let descriptions = recorder.descriptions();
+    for (metric, (_, text)) in &descriptions {
+        assert!(!text.is_empty(), "{metric:?}");
+    }
+    let mut described: BTreeSet<_> = descriptions.into_keys().collect();
+    // Reserved: described, but nothing emits it yet.
+    assert!(described.remove(&(MetricKind::Gauge, "cache.capacity_bytes".into())));
+    assert_eq!(registered, described);
+
+    // The exporters add the prefix, so a name that has it would get two.
+    for (_, name) in &registered {
+        assert!(!name.starts_with("brr"), "{name}");
+    }
+}
+
+// ---- DogStatsD configuration -----------------------------------------
+
+#[test]
+#[should_panic(expected = "valid DogStatsD address")]
+fn an_invalid_dogstatsd_address_panics() {
+    let config = DogstatsdInit {
+        address: "no-port".to_string(),
+        prefix: None,
+        entity_id: None,
+    };
+    drop(build_dogstatsd(&config, &[]));
 }

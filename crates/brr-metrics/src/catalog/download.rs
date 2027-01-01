@@ -159,3 +159,6 @@ pub fn describe() {
         "Per-file download+verify wall-clock duration"
     );
 }
+
+#[cfg(test)]
+mod tests;

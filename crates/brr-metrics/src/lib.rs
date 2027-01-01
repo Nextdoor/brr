@@ -548,4 +548,7 @@ impl Drop for GaugeGuard {
 }
 
 #[cfg(test)]
+mod testutil;
+
+#[cfg(test)]
 mod tests;

@@ -541,3 +541,6 @@ pub fn describe() {
          steady state; grows without bound while updates stop landing."
     );
 }
+
+#[cfg(test)]
+mod tests;
