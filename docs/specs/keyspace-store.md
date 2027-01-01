@@ -149,6 +149,9 @@ so files can be deleted immediately.
 - **Corrupt file cannot be deleted** → startup aborts. A corrupt file that
   survives verification would pass the size-only `contains()` check and be
   served, defeating the purpose of verification.
+- **Check does not finish** (the hashing task panics) → the file stays in the
+  store and is reported as unverified. Only debug builds can get here; release
+  builds abort on a panic.
 
 ## Failure Classification
 

@@ -8,6 +8,7 @@ pub(crate) mod broken_dir;
 pub(crate) mod content_store;
 mod e2e;
 mod manifest_pipeline;
+pub(crate) mod metric_capture;
 mod refresh_under_load;
 mod s3_e2e;
 mod slot_validation_e2e;

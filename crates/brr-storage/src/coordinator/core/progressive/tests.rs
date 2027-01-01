@@ -3,6 +3,7 @@ use crate::access::{EngineKeyspaceAccessCell, KeyspaceAccess, KeyspaceScanner};
 use crate::coordinator::types::ReconciliationPlan;
 use crate::keyspace_store::DownloadMode;
 use crate::manifest::{FileInfo, Sha256Digest, VersionedFileSet, VersionedSlotGroup};
+use crate::tests::metric_capture::counters_after;
 use brr_protocol::compute_slot;
 use futures::poll;
 use sha2::Digest;
@@ -370,6 +371,52 @@ async fn progressive_worker_failure_halts_without_collecting_files() {
         .chain(v2.all_files().iter())
         .all(|file| fixture.path("ks", file).exists()));
     worker.await.unwrap();
+}
+
+/// Preparing, each group's refresh and the final release all halt reconciliation
+/// when a worker fails them, so each is counted.
+#[test]
+fn progressive_counts_a_worker_failure_at_any_step() {
+    // Two groups: prepare, refresh, refresh, release.
+    for failing_step in 0..4 {
+        let counters = counters_after(async {
+            let fixture = Fixture::new(true, 1);
+            let v1 = fixture.version("ks", "v1", 2);
+            let v2 = fixture.version("ks", "v2", 2);
+            fixture.load("ks", &v1).await;
+            let coordinator = &fixture.coordinator;
+            coordinator.set_expected_access_workers(1);
+            let mut reg = coordinator.register_access_worker(0);
+            reg.ready_tx.send(Ok(())).unwrap();
+            coordinator.await_access_workers_ready().await.unwrap();
+            let worker = async {
+                for step in 0..=failing_step {
+                    let done = match (step, reg.cmd_rx.recv().await.unwrap()) {
+                        (0, KeyspaceAccessCommand::PrepareActivation { done, .. })
+                        | (1 | 2, KeyspaceAccessCommand::Refresh { done, .. })
+                        | (3, KeyspaceAccessCommand::ReleasePrepared { done, .. }) => done,
+                        _ => panic!("unexpected command at step {step}"),
+                    };
+                    let result = if step == failing_step {
+                        Err(EngineError::Engine("injected failure".into()))
+                    } else {
+                        Ok(())
+                    };
+                    done.send(result).unwrap();
+                }
+            };
+            let plan = update("ks", v2);
+            let (result, ()) =
+                tokio::join!(coordinator.execute_plan(&plan, Phase::SteadyState), worker);
+            assert!(result.fan_out_failed, "step {failing_step}");
+        });
+        let failures: Vec<_> = counters
+            .into_iter()
+            .filter(|(name, _)| name.starts_with("coordinator."))
+            .collect();
+        let failed = "coordinator.worker_refresh_failures_total{reason=failed}";
+        assert_eq!(failures, [(failed.to_string(), 1)], "step {failing_step}");
+    }
 }
 
 #[tokio::test]

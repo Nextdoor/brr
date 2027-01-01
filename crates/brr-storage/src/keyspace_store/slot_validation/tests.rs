@@ -496,28 +496,6 @@ fn display_truncates_at_first_five_but_keeps_all_in_report() {
     assert!(s.contains("first_5=["), "missing label: {s}");
 }
 
-/// Counter subscriber used by the per-mismatch logging tests; counts
-/// every WARN-level event delivered to the active subscriber.
-struct WarnCounter(std::sync::atomic::AtomicUsize);
-
-impl tracing::Subscriber for WarnCounter {
-    fn enabled(&self, _: &tracing::Metadata<'_>) -> bool {
-        true
-    }
-    fn new_span(&self, _: &tracing::span::Attributes<'_>) -> tracing::span::Id {
-        tracing::span::Id::from_u64(1)
-    }
-    fn record(&self, _: &tracing::span::Id, _: &tracing::span::Record<'_>) {}
-    fn record_follows_from(&self, _: &tracing::span::Id, _: &tracing::span::Id) {}
-    fn event(&self, e: &tracing::Event<'_>) {
-        if *e.metadata().level() == tracing::Level::WARN {
-            self.0.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        }
-    }
-    fn enter(&self, _: &tracing::span::Id) {}
-    fn exit(&self, _: &tracing::span::Id) {}
-}
-
 fn fixed_mismatch(file_id: u64) -> SlotMismatch {
     SlotMismatch::new(
         0,
@@ -529,48 +507,21 @@ fn fixed_mismatch(file_id: u64) -> SlotMismatch {
     .expect("9000 is outside [0, 4095]")
 }
 
-/// `log_mismatches` emits one `tracing::warn!` per mismatch when the
-/// total is at or below `MISMATCH_LOG_CAP`. Pins the per-mismatch
-/// contract for sub-cap counts.
+/// Every mismatch is logged up to the cap; the ones past it are only counted.
 #[test]
-fn log_mismatches_emits_one_warn_per_entry_under_cap() {
-    use std::sync::atomic::{AtomicUsize, Ordering};
-    use std::sync::Arc;
-
-    let counter = Arc::new(WarnCounter(AtomicUsize::new(0)));
-    let mismatches: Vec<SlotMismatch> = (0u64..7).map(fixed_mismatch).collect();
-    let report = SlotValidationReport::from_mismatches("ks", "v1", mismatches, 0)
-        .expect("non-empty mismatches yield a report");
-
-    tracing::subscriber::with_default(Arc::clone(&counter), || {
-        log_mismatches(&report);
-    });
-    assert_eq!(counter.0.load(Ordering::Relaxed), 7);
-}
-
-/// When mismatches exceed `MISMATCH_LOG_CAP`, individual warns are
-/// capped at `MISMATCH_LOG_CAP` plus exactly one summary warn —
-/// `MISMATCH_LOG_CAP + 1` events total, regardless of how many
-/// mismatches the report carries.
-#[test]
-fn log_mismatches_caps_individual_warns_and_emits_summary() {
-    use std::sync::atomic::{AtomicUsize, Ordering};
-    use std::sync::Arc;
-
-    let counter = Arc::new(WarnCounter(AtomicUsize::new(0)));
-    let total = MISMATCH_LOG_CAP + 5;
-    let mismatches: Vec<SlotMismatch> = (0u64..total as u64).map(fixed_mismatch).collect();
-    let report = SlotValidationReport::from_mismatches("ks", "v1", mismatches, 0)
-        .expect("non-empty mismatches yield a report");
-
-    tracing::subscriber::with_default(Arc::clone(&counter), || {
-        log_mismatches(&report);
-    });
-    assert_eq!(
-        counter.0.load(Ordering::Relaxed),
-        MISMATCH_LOG_CAP + 1,
-        "expected {MISMATCH_LOG_CAP} per-mismatch warns plus exactly 1 summary",
-    );
+fn mismatches_past_the_log_cap_are_counted_not_logged() {
+    for (total, logged, suppressed) in [
+        (0, 0, 0),
+        (7, 7, 0),
+        (MISMATCH_LOG_CAP, MISMATCH_LOG_CAP, 0),
+        (MISMATCH_LOG_CAP + 5, MISMATCH_LOG_CAP, 5),
+    ] {
+        let mismatches: Vec<SlotMismatch> = (0..total as u64).map(fixed_mismatch).collect();
+        assert_eq!(
+            split_at_log_cap(&mismatches),
+            (&mismatches[..logged], suppressed)
+        );
+    }
 }
 
 fn file_bounds<'a>(file_id: u64, min: &'a [u8], max: &'a [u8]) -> FileBounds<'a> {

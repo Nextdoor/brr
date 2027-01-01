@@ -203,6 +203,9 @@ component's own spec. See:
 - **Connection and command metrics** — [RespProtocolServer](./resp-protocol-server.md#metrics)
 - **Per-keyspace command and query counters** — [KeyspaceStore](./keyspace-store.md#metrics)
 - **Storage snapshot gauges** (keyspace count, reconciliation age, cache capacity) — [Coordinator](./coordinator.md#metrics)
+- **Coordinator failure counters** — `coordinator.manifest_fetch_failures_total{reason}`,
+  `coordinator.worker_refresh_failures_total{reason}` and
+  `keyspace.cleanup_retries_total{keyspace}` — [Coordinator](./coordinator.md#metrics)
 - **Post-GC page-cache warm metrics** — `keyspace.warm.advised_bytes_total`
   (counter), `keyspace.warm.budget_bytes` (gauge),
   `keyspace.warm.duration_seconds` (histogram), and

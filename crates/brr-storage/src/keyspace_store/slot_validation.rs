@@ -504,6 +504,12 @@ impl fmt::Display for HexBytes<'_> {
     }
 }
 
+/// The mismatches to log one by one, and how many are left over.
+fn split_at_log_cap(mismatches: &[SlotMismatch]) -> (&[SlotMismatch], usize) {
+    let logged = mismatches.len().min(MISMATCH_LOG_CAP);
+    (&mismatches[..logged], mismatches.len() - logged)
+}
+
 /// Emit one `tracing::warn!` per mismatch up to `MISMATCH_LOG_CAP`, then
 /// one summary warn for any remainder. The level guard short-circuits the
 /// loop entirely when WARN is not enabled.
@@ -511,10 +517,8 @@ fn log_mismatches(report: &SlotValidationReport) {
     if !tracing::enabled!(tracing::Level::WARN) {
         return;
     }
-    let mismatches = report.mismatches();
-    let total = mismatches.len();
-    let logged = total.min(MISMATCH_LOG_CAP);
-    for m in mismatches.iter().take(logged) {
+    let (logged, suppressed) = split_at_log_cap(report.mismatches());
+    for m in logged {
         tracing::warn!(
             keyspace = %report.keyspace(),
             version = %report.version(),
@@ -527,11 +531,11 @@ fn log_mismatches(report: &SlotValidationReport) {
             "slot-routing mismatch",
         );
     }
-    if total > logged {
+    if suppressed > 0 {
         tracing::warn!(
             keyspace = %report.keyspace(),
             version = %report.version(),
-            suppressed = total - logged,
+            suppressed,
             "additional slot-routing mismatches not individually logged",
         );
     }

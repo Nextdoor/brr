@@ -960,3 +960,97 @@ async fn test_a_listing_that_breaks_off_fails_the_fetch() {
     let is_read_error = matches!(err, ManifestSourceError::DirectoryReadError { .. });
     assert!(is_read_error, "{err:?}");
 }
+
+#[test]
+fn a_failed_fetch_is_counted_under_its_cause() {
+    use ManifestFetchFailureReason as Reason;
+    let store = "test";
+    let denied = object_store::Error::PermissionDenied {
+        path: "p".into(),
+        source: "s".into(),
+    };
+    let unauthenticated = object_store::Error::Unauthenticated {
+        path: "p".into(),
+        source: "s".into(),
+    };
+    let generic = |source: &'static str| object_store::Error::Generic {
+        store,
+        source: source.into(),
+    };
+    let io = || std::io::Error::other("s");
+    let path = || "p".to_string();
+    let cases = [
+        (object_store_error("u", &denied), Reason::AccessDenied),
+        (
+            object_store_error("u", &unauthenticated),
+            Reason::CredentialsUnavailable,
+        ),
+        (
+            object_store_error("u", &generic("ExpiredToken")),
+            Reason::ExpiredToken,
+        ),
+        (
+            object_store_error("u", &generic("connection reset")),
+            Reason::ObjectStore,
+        ),
+        (
+            ManifestSourceError::DirectoryReadError {
+                path: path(),
+                source: io(),
+            },
+            Reason::Filesystem,
+        ),
+        (
+            ManifestSourceError::FileError {
+                path: path(),
+                source: io(),
+            },
+            Reason::Filesystem,
+        ),
+        (
+            ManifestSourceError::InvalidUrl(path()),
+            Reason::InvalidLocation,
+        ),
+        (
+            ManifestSourceError::UnsupportedScheme(path()),
+            Reason::InvalidLocation,
+        ),
+        (
+            ManifestSourceError::ParseError {
+                keyspace: path(),
+                reason: path(),
+            },
+            Reason::Other,
+        ),
+        (
+            ManifestSourceError::KeyspaceMismatch {
+                filename: path(),
+                keyspace: path(),
+            },
+            Reason::Other,
+        ),
+        (
+            String::from_utf8(vec![0xff]).unwrap_err().into(),
+            Reason::Other,
+        ),
+    ];
+    for (error, reason) in cases {
+        assert_eq!(error.metric_reason(), reason, "{error}");
+    }
+}
+
+#[tokio::test]
+async fn an_s3_path_that_names_no_bucket_is_an_invalid_location() {
+    for url in ["s3://", "s3:///manifests", "s3://bad host/manifests"] {
+        let err = ManifestSource::new(url.to_string())
+            .fetch_all()
+            .await
+            .unwrap_err();
+        let reason = err.metric_reason();
+        assert_eq!(
+            reason,
+            ManifestFetchFailureReason::InvalidLocation,
+            "{url}: {err}"
+        );
+    }
+}
