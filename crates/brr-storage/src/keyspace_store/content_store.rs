@@ -22,6 +22,7 @@ use std::io;
 use std::path::{Path, PathBuf};
 
 use crate::manifest::{FileInfo, Sha256Digest};
+use crate::util::list_dir;
 
 /// What a garbage-collection pass removed.
 ///
@@ -187,8 +188,8 @@ impl ContentStore {
     /// is not in `live_checksums`. Files with unexpected names are skipped.
     ///
     /// Returns a [`GcOutcome`] when the scan completes without any filesystem
-    /// errors. If the store directory is unreadable or any orphaned file fails to
-    /// delete, returns the first error so the coordinator can retry.
+    /// errors. If the store directory cannot be listed completely or any orphaned
+    /// file fails to delete, returns the first error so the coordinator can retry.
     ///
     /// Each orphan's page-cache residency is measured immediately before it is
     /// unlinked, and summed into [`GcOutcome::removed_resident_bytes`]. That
@@ -210,7 +211,7 @@ impl ContentStore {
         &self,
         live_checksums: &HashSet<Sha256Digest>,
     ) -> io::Result<GcOutcome> {
-        let entries = match std::fs::read_dir(&self.store_dir) {
+        let entries = match list_dir(&self.store_dir) {
             Ok(entries) => entries,
             Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(GcOutcome::default()),
             Err(e) => {
@@ -226,7 +227,7 @@ impl ContentStore {
         let mut outcome = GcOutcome::default();
         let mut first_err: Option<io::Error> = None;
 
-        for entry in entries.filter_map(Result::ok) {
+        for entry in entries {
             let path = entry.path();
 
             // Only consider .sst files.

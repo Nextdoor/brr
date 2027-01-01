@@ -194,5 +194,18 @@ pub(crate) fn format_error_chain(error: &(dyn std::error::Error + 'static)) -> S
     out
 }
 
+/// The complete listing of `dir`.
+///
+/// `ReadDir` ends after a read error, so skipping the error would pass off the
+/// entries before it as the whole directory. Any error fails the listing.
+pub(crate) fn list_dir(dir: &std::path::Path) -> std::io::Result<Vec<std::fs::DirEntry>> {
+    all_or_error(std::fs::read_dir(dir)?)
+}
+
+/// Every item, or the first error in place of the items around it.
+fn all_or_error<T>(items: impl Iterator<Item = std::io::Result<T>>) -> std::io::Result<Vec<T>> {
+    items.collect()
+}
+
 #[cfg(test)]
 mod tests;

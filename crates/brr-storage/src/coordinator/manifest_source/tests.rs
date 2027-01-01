@@ -947,3 +947,16 @@ async fn test_s3_unreadable_manifest_fails_the_whole_fetch() {
         assert!(set.invalid.is_empty(), "{fault:?}");
     }
 }
+
+/// A partial listing would make the keyspaces after the error look unlisted.
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn test_a_listing_that_breaks_off_fails_the_fetch() {
+    let broken = crate::tests::broken_dir::BrokenDir::new();
+    let err = FilesystemManifestSource::new(broken.path())
+        .fetch_all()
+        .await
+        .unwrap_err();
+    let is_read_error = matches!(err, ManifestSourceError::DirectoryReadError { .. });
+    assert!(is_read_error, "{err:?}");
+}

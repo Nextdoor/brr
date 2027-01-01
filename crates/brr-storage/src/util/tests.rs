@@ -292,3 +292,21 @@ fn format_error_chain_walks_multiple_levels() {
 
     assert_eq!(format_error_chain(&top), "top: mid: leaf");
 }
+
+#[cfg(target_os = "linux")]
+#[test]
+#[cfg_attr(miri, ignore = "spawns a process")]
+fn a_listing_that_cannot_be_read_to_the_end_is_an_error() {
+    let broken = crate::tests::broken_dir::BrokenDir::new();
+    let listed = list_dir(broken.path());
+    assert!(listed.is_err(), "{listed:?}");
+}
+
+#[test]
+fn an_error_after_some_entries_fails_the_whole_listing() {
+    let broken_off = [Ok(1), Ok(2), Err(std::io::Error::other("broken off"))];
+    let err = all_or_error(broken_off.into_iter()).unwrap_err();
+    assert_eq!(err.to_string(), "broken off");
+
+    assert_eq!(all_or_error([Ok(1), Ok(2)].into_iter()).unwrap(), [1, 2]);
+}

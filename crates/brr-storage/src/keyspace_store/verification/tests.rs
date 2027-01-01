@@ -422,3 +422,12 @@ fn test_verify_file_integrity_unreadable_file() {
     // Restore permissions for cleanup.
     std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o644)).unwrap();
 }
+
+#[cfg(target_os = "linux")]
+#[test]
+fn test_scan_fails_when_the_listing_breaks_off() {
+    let tmp = TempDir::new().unwrap();
+    let broken = crate::tests::broken_dir::BrokenDir::new();
+    let result = scan_store_dir(broken.path(), &tmp.path().join("staging"), &HashMap::new());
+    assert!(result.is_err());
+}

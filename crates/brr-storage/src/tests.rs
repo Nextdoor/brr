@@ -3,6 +3,8 @@
 //! These tests exercise internal APIs and require `pub(crate)` access.
 //! For test utilities (mocks, fixtures), see the `testutil` module.
 
+#[cfg(target_os = "linux")]
+pub(crate) mod broken_dir;
 pub(crate) mod content_store;
 mod e2e;
 mod manifest_pipeline;

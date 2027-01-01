@@ -3773,3 +3773,46 @@ fn test_warm_budget_is_at_least_the_released_hole() {
     );
     assert!(budget <= version, "budget {budget} exceeded version size");
 }
+
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn test_startup_fails_when_the_store_root_listing_breaks_off() {
+    let tmp = TempDir::new().unwrap();
+    let broken = crate::tests::broken_dir::BrokenDir::new();
+    std::os::unix::fs::symlink(broken.path(), tmp.path().join("store")).unwrap();
+    let err = verify_stores_on_startup(tmp.path(), &[], None, None)
+        .await
+        .unwrap_err();
+    assert!(
+        err.to_string().contains("Cannot read store directory"),
+        "{err}"
+    );
+}
+
+/// A symlink to itself cannot be examined; one to nowhere is not a directory.
+#[tokio::test]
+async fn test_startup_fails_when_a_listed_keyspace_directory_cannot_be_examined() {
+    let tmp = TempDir::new().unwrap();
+    let root = tmp.path().join("store");
+    std::fs::create_dir(&root).unwrap();
+    std::fs::write(root.join("file"), b"").unwrap();
+    std::os::unix::fs::symlink(root.join("missing"), root.join("dangling")).unwrap();
+    verify_stores_on_startup(tmp.path(), &[], None, None)
+        .await
+        .unwrap();
+
+    let looped = root.join("ks");
+    std::os::unix::fs::symlink(&looped, &looped).unwrap();
+    // A keyspace that is not in the manifest is not about to be served.
+    let other = [make_manifest("other", "v1", vec![])];
+    verify_stores_on_startup(tmp.path(), &other, None, None)
+        .await
+        .unwrap();
+
+    let listed = [make_manifest("ks", "v1", vec![])];
+    let err = verify_stores_on_startup(tmp.path(), &listed, None, None)
+        .await
+        .unwrap_err();
+    let expected = format!("Cannot examine {}", looped.display());
+    assert!(err.to_string().contains(&expected), "{err}");
+}

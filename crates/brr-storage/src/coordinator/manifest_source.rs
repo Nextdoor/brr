@@ -24,7 +24,7 @@ use tracing::{debug, warn};
 use url::Url;
 
 use crate::manifest::{KeyspaceManifest, ManifestError};
-use crate::util::{format_error_chain, parse_s3_url};
+use crate::util::{format_error_chain, list_dir, parse_s3_url};
 
 /// Errors that can occur when fetching manifests.
 #[derive(Debug, Error)]
@@ -244,25 +244,16 @@ impl FilesystemManifestSource {
     }
 
     fn fetch_all_blocking(dir: &std::path::Path) -> Result<ManifestSet, ManifestSourceError> {
-        let entries =
-            std::fs::read_dir(dir).map_err(|e| ManifestSourceError::DirectoryReadError {
-                path: dir.display().to_string(),
-                source: e,
-            })?;
+        let entries = list_dir(dir).map_err(|e| ManifestSourceError::DirectoryReadError {
+            path: dir.display().to_string(),
+            source: e,
+        })?;
 
         let mut manifests = Vec::new();
         let mut invalid = Vec::new();
         let mut modified = HashMap::new();
 
         for entry in entries {
-            let entry = match entry {
-                Ok(e) => e,
-                Err(e) => {
-                    warn!("Failed to read directory entry: {}", e);
-                    continue;
-                }
-            };
-
             let file_name = entry.file_name();
             let file_name_str = file_name.to_string_lossy();
 
