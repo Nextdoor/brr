@@ -493,5 +493,14 @@ fn test_measured_residency_is_the_files_own() {
     let expected = if measurable { size } else { 0 };
     assert_eq!(measure_resident_bytes(&path, size), expected);
     assert_eq!(measure_resident_bytes(&path, 0), 0);
+
+    // Only the first page of this one was ever written.
+    let sparse = temp.path().join("sparse.sst");
+    let page = brr_sstfile::pagecache::page_size() as u64;
+    fs::write(&sparse, vec![1; page as usize]).unwrap();
+    let file = fs::OpenOptions::new().write(true).open(&sparse).unwrap();
+    file.set_len(size).unwrap();
+    let expected = if measurable { page } else { 0 };
+    assert_eq!(measure_resident_bytes(&sparse, size), expected);
     assert_eq!(measure_resident_bytes(&temp.path().join("gone"), size), 0);
 }

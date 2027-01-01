@@ -1110,18 +1110,39 @@ async fn test_s3_bad_urls_are_errors() {
 /// it has a writer.
 #[tokio::test]
 async fn test_a_stalled_manifest_read_does_not_hold_up_the_runtime() {
+    use std::io::Write;
+    use std::os::unix::fs::OpenOptionsExt;
+
     let dir = TempDir::new().unwrap();
     let pipe = dir.path().join("users.json");
     let made = std::process::Command::new("mkfifo").arg(&pipe).status();
     assert!(made.unwrap().success());
 
     // Another thread writes the manifest, in the end also when the runtime is
-    // stuck, so that the test fails instead of hanging.
+    // stuck, and gives up when nothing reads it, so that the test fails instead
+    // of hanging.
     let (running_tx, running_rx) = std::sync::mpsc::channel();
     let writer = std::thread::spawn(move || {
-        let runtime_went_on = running_rx.recv_timeout(std::time::Duration::from_secs(10));
-        std::fs::write(&pipe, make_manifest_json("users")).unwrap();
-        runtime_went_on.is_ok()
+        let patience = std::time::Duration::from_secs(10);
+        let runtime_went_on = running_rx.recv_timeout(patience).is_ok();
+        // Without `O_NONBLOCK`, this open would wait for a reader forever.
+        let mut options = fs::OpenOptions::new();
+        options.write(true).custom_flags(libc::O_NONBLOCK);
+        let deadline = std::time::Instant::now() + patience;
+        let mut writer = loop {
+            match options.open(&pipe) {
+                Ok(writer) => break writer,
+                Err(e) if e.raw_os_error() == Some(libc::ENXIO) => {
+                    assert!(std::time::Instant::now() < deadline, "nothing reads it");
+                    std::thread::sleep(std::time::Duration::from_millis(1));
+                }
+                Err(e) => panic!("{e}"),
+            }
+        };
+        writer
+            .write_all(make_manifest_json("users").as_bytes())
+            .unwrap();
+        runtime_went_on
     });
     let mut source = FilesystemManifestSource::new(dir.path());
     let (fetched, ()) = tokio::join!(biased; source.fetch_all(), async {
