@@ -68,17 +68,22 @@ struct S3Environment {
 
 impl S3Environment {
     fn from_process() -> Self {
+        Self::from_vars(|name| std::env::var_os(name))
+    }
+
+    fn from_vars(var: impl Fn(&str) -> Option<std::ffi::OsString>) -> Self {
         Self {
-            allow_http: env_flag_true("AWS_ALLOW_HTTP"),
+            allow_http: var("AWS_ALLOW_HTTP")
+                .is_some_and(|value| value.to_str().is_some_and(is_true_flag)),
             // `object_store` 0.13's `AmazonS3Builder::from_env()` recognises all
             // three of these as the endpoint override — `AWS_ENDPOINT` and
             // `AWS_ENDPOINT_URL` both map to the `Endpoint` key, and
             // `AWS_ENDPOINT_URL_S3` is the S3-scoped override that takes
             // precedence over both. Detecting any one of them is enough to
             // conclude that path-style is the safe choice.
-            custom_endpoint: std::env::var_os("AWS_ENDPOINT").is_some()
-                || std::env::var_os("AWS_ENDPOINT_URL").is_some()
-                || std::env::var_os("AWS_ENDPOINT_URL_S3").is_some(),
+            custom_endpoint: ["AWS_ENDPOINT", "AWS_ENDPOINT_URL", "AWS_ENDPOINT_URL_S3"]
+                .iter()
+                .any(|name| var(name).is_some()),
         }
     }
 }
@@ -113,11 +118,11 @@ fn apply_s3_options(
         .with_retry(retry)
 }
 
-fn env_flag_true(name: &str) -> bool {
-    match std::env::var(name) {
-        Ok(v) => matches!(v.trim().to_ascii_lowercase().as_str(), "true" | "1" | "yes"),
-        Err(_) => false,
-    }
+fn is_true_flag(value: &str) -> bool {
+    matches!(
+        value.trim().to_ascii_lowercase().as_str(),
+        "true" | "1" | "yes"
+    )
 }
 
 /// Build an S3 `ObjectStore` from a URL, reading credentials from environment variables.

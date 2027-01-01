@@ -224,6 +224,14 @@ fn parse_cpuset_rejects_invalid() {
     assert_eq!(parse_cpuset("0-9999"), None); // oversized range
 }
 
+#[test]
+fn parse_cpuset_range_limits() {
+    assert_eq!(parse_cpuset("5-5"), Some(vec![5]));
+    let widest: Vec<usize> = (3000..=3000 + 4096).collect();
+    assert_eq!(parse_cpuset("3000-7096"), Some(widest));
+    assert_eq!(parse_cpuset("3000-7097"), None);
+}
+
 // -- available_cpus_from --------------------------------------------------
 
 #[test]
@@ -285,4 +293,167 @@ fn cpus_from_empty_when_nothing_available() {
 
     let result = available_cpus_from(vec![], &v2, &v1);
     assert!(result.is_empty());
+}
+
+#[test]
+fn a_zero_quota_or_period_is_no_limit() {
+    let dir = tempfile::tempdir().unwrap();
+    let missing = dir.path().join("missing");
+    for content in ["0 100000", "200000 0", "", "200000", "x 100000", "200000 x"] {
+        let v2 = write_temp_file(&dir, "cpu.max", content);
+        assert!(
+            detect_cpu_limit_from_paths(&v2, &missing, &missing).is_none(),
+            "{content:?}"
+        );
+    }
+    for (quota, period) in [("200000", "0"), ("0", "100000")] {
+        let quota = write_temp_file(&dir, "cpu.cfs_quota_us", quota);
+        let period = write_temp_file(&dir, "cpu.cfs_period_us", period);
+        assert!(detect_cpu_limit_from_paths(&missing, &quota, &period).is_none());
+    }
+}
+
+#[test]
+fn cores_come_from_the_quota_then_the_cpuset_then_parallelism() {
+    let quota = Some(CpuLimit {
+        cores: 3,
+        source: CpuSource::CgroupV2,
+    });
+    assert_eq!(first_known_cores(quota, || Some(5), || 7), 3);
+    assert_eq!(first_known_cores(None, || Some(5), || 7), 5);
+    assert_eq!(first_known_cores(None, || None, || 7), 7);
+}
+
+#[test]
+fn an_unparseable_or_empty_cpuset_is_unknown() {
+    let dir = tempfile::tempdir().unwrap();
+    for content in ["\n", "0-x\n"] {
+        let file = write_temp_file(&dir, "cpuset", content);
+        assert_eq!(read_cpuset(&file), None, "{content:?}");
+    }
+}
+
+/// Runs `test` on its own thread, whose affinity it may change.
+#[cfg(target_os = "linux")]
+fn on_own_thread<T: Send>(test: impl FnOnce() -> T + Send) -> T {
+    std::thread::scope(|scope| scope.spawn(test).join().unwrap())
+}
+
+/// The calling thread's allowed CPUs, as the kernel prints them.
+#[cfg(target_os = "linux")]
+fn allowed_cpus_in_proc() -> Vec<usize> {
+    let status = std::fs::read_to_string("/proc/thread-self/status").unwrap();
+    let list = status
+        .lines()
+        .find_map(|line| line.strip_prefix("Cpus_allowed_list:"))
+        .unwrap();
+    parse_cpuset(list.trim()).unwrap()
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+#[cfg_attr(miri, ignore = "sched_setaffinity on a real thread")]
+fn affinity_matches_what_the_kernel_reports() {
+    on_own_thread(|| {
+        let all = allowed_cpus_in_proc();
+        assert_eq!(affinity_cpus(), all);
+        // Pinning narrows the affinity, but the cpuset is the whole pod's.
+        let cpuset = cpuset_cores();
+        let last = *all.last().unwrap();
+        assert!(pin_to_cpu(last));
+        assert_eq!(allowed_cpus_in_proc(), [last]);
+        assert_eq!(available_cpus(), [last]);
+        assert_eq!(cpuset_cores(), cpuset);
+    });
+}
+
+/// The public entry points read this host's own files.
+#[cfg(target_os = "linux")]
+#[test]
+#[cfg_attr(miri, ignore = "reads the host's /proc and /sys")]
+fn core_counts_come_from_this_host() {
+    let host_cpuset = ["cpuset.cpus.effective", "cpuset/cpuset.cpus"]
+        .iter()
+        .find_map(|file| read_cpuset(&Path::new("/sys/fs/cgroup").join(file)))
+        .map(|cpus| cpus.len());
+    assert_eq!(cpuset_cores(), host_cpuset);
+    let parallelism = std::thread::available_parallelism().unwrap().get();
+    assert_eq!(default_parallelism_cores(), parallelism);
+    let expected = detect_cpu_limit()
+        .map(|limit| limit.cores)
+        .or(host_cpuset)
+        .unwrap_or(parallelism);
+    assert_eq!(effective_cpu_cores(), expected);
+}
+
+/// The calling thread's CPUs. With a single one, a pin that does nothing would
+/// look like one that works.
+#[cfg(target_os = "linux")]
+fn several_cpus() -> Vec<usize> {
+    let cpus = affinity_cpus();
+    assert!(cpus.len() > 1, "this test needs two CPUs, not {cpus:?}");
+    cpus
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+#[cfg_attr(miri, ignore = "sched_setaffinity on a real thread")]
+fn pinning_leaves_the_thread_one_cpu() {
+    on_own_thread(|| {
+        let cpu = *several_cpus().last().unwrap();
+        assert!(pin_to_cpu(cpu));
+        assert_eq!(affinity_cpus(), [cpu]);
+        assert_eq!(default_parallelism_cores(), 1);
+    });
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+#[cfg_attr(miri, ignore = "sched_setaffinity on a real thread")]
+fn pinning_by_tid_moves_only_that_thread() {
+    on_own_thread(|| {
+        let before = several_cpus();
+        let cpu = *before.last().unwrap();
+        let (tid_tx, tid_rx) = std::sync::mpsc::channel();
+        let (pinned_tx, pinned_rx) = std::sync::mpsc::channel::<()>();
+        let other = std::thread::spawn(move || {
+            let tid = rustix::thread::gettid().as_raw_nonzero().get();
+            tid_tx.send((tid, affinity_cpus())).unwrap();
+            pinned_rx.recv().unwrap();
+            affinity_cpus()
+        });
+        let (tid, others_before) = tid_rx.recv().unwrap();
+        assert_eq!(others_before, before);
+        // The kernel may leave a live thread out of a listing while others
+        // exit, as other tests' threads do under `cargo test`.
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        while !current_process_tids().contains(&tid) {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "{tid} is never listed"
+            );
+        }
+        assert!(pin_tid_to_cpu(tid, cpu));
+        pinned_tx.send(()).unwrap();
+        assert_eq!(other.join().unwrap(), [cpu]);
+        assert_eq!(affinity_cpus(), before, "the caller keeps its own affinity");
+    });
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+#[cfg_attr(miri, ignore = "sched_setaffinity on a real thread")]
+fn pinning_reports_failure() {
+    on_own_thread(|| {
+        let before = affinity_cpus();
+        let online = read_cpuset(Path::new("/sys/devices/system/cpu/online")).unwrap();
+        // None is missing where the machine fills the whole affinity mask.
+        if let Some(missing) = (0..1024).find(|cpu| !online.contains(cpu)) {
+            assert!(!pin_to_cpu(missing));
+        }
+        // Tid 0 would mean "the caller".
+        assert!(!pin_tid_to_cpu(0, before[0]));
+        assert!(!pin_tid_to_cpu(i32::MAX, before[0]));
+        assert_eq!(affinity_cpus(), before);
+    });
 }

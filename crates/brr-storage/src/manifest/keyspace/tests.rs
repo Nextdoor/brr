@@ -438,3 +438,80 @@ fn test_parse_rejects_one_fault_at_a_time() {
         );
     }
 }
+
+#[test]
+fn a_manifest_that_is_not_an_object_says_what_was_expected() {
+    let error = KeyspaceManifest::from_json("5").unwrap_err().to_string();
+    assert!(
+        error.contains("expected a keyspace manifest object"),
+        "{error}"
+    );
+}
+
+#[test]
+fn unknown_fields_are_skipped_whatever_their_type() {
+    let manifest = KeyspaceManifest::from_json(
+        r#"{"future": {"nested": [1, {"keyspace": "no"}]}, "keyspace": "ks", "remove": true, "note": null}"#,
+    )
+    .unwrap();
+    assert_eq!(manifest.keyspace, "ks");
+    assert!(manifest.is_removal());
+}
+
+#[test]
+#[cfg_attr(miri, ignore = "parses 16,384 slot groups")]
+fn a_slot_group_may_hold_a_single_slot() {
+    let groups: Vec<_> = (0..16384)
+        .map(|slot| format!(r#"{{"start_slot": {slot}, "end_slot": {slot}, "base": []}}"#))
+        .collect();
+    let json = format!(
+        r#"{{"keyspace": "ks", "version": "v1", "num_slot_groups": 16384, "slot_groups": [{}]}}"#,
+        groups.join(",")
+    );
+    let manifest = KeyspaceManifest::from_json(&json).unwrap();
+    assert_eq!(manifest.slot_groups.len(), 16384);
+}
+
+#[test]
+fn a_reversed_slot_range_is_reported_as_reversed() {
+    let error = KeyspaceManifest::from_json(
+        r#"{"keyspace": "ks", "version": "v1", "num_slot_groups": 1,
+            "slot_groups": [{"start_slot": 16383, "end_slot": 0, "base": []}]}"#,
+    )
+    .unwrap_err()
+    .to_string();
+    assert!(
+        error.contains(
+            "slot group 0 in keyspace 'ks' has invalid slot range: start (16383) > end (0)"
+        ),
+        "{error}"
+    );
+}
+
+#[test]
+fn slot_group_ranges_cover_every_slot_once_and_agree_with_routing() {
+    assert_eq!(get_slot_group_ranges(1), [(0, 16383)]);
+    let quarters = [(0, 4095), (4096, 8191), (8192, 12287), (12288, 16383)];
+    assert_eq!(get_slot_group_ranges(4), quarters);
+    for num_groups in (0..=14).map(|power| 1 << power) {
+        let ranges = get_slot_group_ranges(num_groups);
+        assert_eq!(ranges.len(), num_groups as usize);
+        let mut next = 0;
+        for (group, (start, end)) in ranges.into_iter().enumerate() {
+            assert_eq!(u32::from(start), next, "{num_groups} groups");
+            next = u32::from(end) + 1;
+            for slot in [start, end] {
+                assert_eq!(slot_to_group(u32::from(slot), num_groups), group);
+            }
+        }
+        assert_eq!(next, HASH_SLOT_COUNT);
+    }
+}
+
+#[test]
+fn malformed_json_is_a_parse_error() {
+    for json in ["not valid json", "", r#"{"keyspace": "ks""#] {
+        let error = KeyspaceManifest::from_json(json).unwrap_err();
+        assert!(matches!(error, ManifestError::ParseError(_)), "{error:?}");
+    }
+}

@@ -271,3 +271,35 @@ fn test_file_info_scheme_case_insensitive() {
         FileInfo::new("S3://bucket/path/to/file.sst", make_valid_checksum(), 100).unwrap();
     assert_eq!(s3_file.scheme(), "s3");
 }
+
+#[test]
+fn digest_debug_shows_the_hex_without_the_prefix() {
+    let digest = Sha256Digest::parse(make_valid_checksum()).unwrap();
+    let hex = "abcdef1234567890abcdef1234567890abcdef1234567890abcdef1234567890";
+    assert_eq!(format!("{digest:?}"), format!("Sha256Digest({hex})"));
+    assert_eq!(digest.to_string(), make_valid_checksum());
+}
+
+#[test]
+fn file_set_counts_the_files_of_every_group() {
+    let group = |start, end, files: usize| {
+        VersionedSlotGroup::new(start, end, vec![make_valid_file_info(); files])
+    };
+    let empty = VersionedFileSet::with_slot_groups(
+        "v1".into(),
+        2,
+        vec![group(0, 8191, 0), group(8192, 16383, 0)],
+    );
+    assert!(empty.is_empty());
+    assert_eq!(empty.file_count(), 0);
+
+    // Only the last group has files: looking at the first alone is not enough.
+    let filled = VersionedFileSet::with_slot_groups(
+        "v1".into(),
+        3,
+        vec![group(0, 1, 0), group(2, 3, 1), group(4, 5, 2)],
+    );
+    assert!(!filled.is_empty());
+    assert_eq!(filled.file_count(), 3);
+    assert_eq!(filled.total_size(), 300);
+}

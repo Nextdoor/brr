@@ -106,7 +106,7 @@ suite_brr-sstdb() {
 # implements) or for being too slow to interpret (each successful AmazonS3
 # client build takes ~10 minutes).
 suite_brr-storage() {
-    run_miri brr-storage 244 "-Zmiri-disable-isolation" -p brr-storage --lib -- \
+    run_miri brr-storage 267 "-Zmiri-disable-isolation" -p brr-storage --lib -- \
         access::tests \
         cgroup::tests \
         config::tests \

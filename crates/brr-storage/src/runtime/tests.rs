@@ -45,3 +45,24 @@ fn test_deprioritize_sets_idle_io_class() {
     .join()
     .unwrap();
 }
+
+/// A thread already nicer than 10 may not raise its priority back without
+/// privileges. The call then changes nothing and must not panic.
+#[cfg(target_os = "linux")]
+#[test]
+#[cfg_attr(miri, ignore = "calls setpriority, which Miri does not support")]
+fn test_a_refused_nice_value_leaves_the_thread_running() {
+    std::thread::spawn(|| {
+        rustix::process::setpriority_process(None, 19).unwrap();
+        // Whether this thread may raise its priority depends on the host.
+        let allowed = rustix::process::setpriority_process(None, 18).is_ok();
+        rustix::process::setpriority_process(None, 19).unwrap();
+        deprioritize_current_thread();
+        assert_eq!(
+            rustix::process::getpriority_process(None).unwrap(),
+            if allowed { 10 } else { 19 },
+        );
+    })
+    .join()
+    .unwrap();
+}
