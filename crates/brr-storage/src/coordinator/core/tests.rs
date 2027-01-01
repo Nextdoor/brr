@@ -1,3 +1,4 @@
+use super::super::error::ManifestRejection;
 use super::super::types::ReconciliationPlan;
 use super::*;
 use crate::manifest::FileInfo;
@@ -101,6 +102,13 @@ fn test_new_coordinator() {
 
     assert_eq!(coord.keyspace_count(), 0);
     assert!(coord.list_keyspaces().is_empty());
+
+    for name in ["b", "a"] {
+        coord.create_store(name.to_string()).unwrap();
+    }
+    let mut names = coord.list_keyspaces();
+    names.sort();
+    assert_eq!(names, ["a", "b"]);
 }
 
 #[test]
@@ -1023,7 +1031,8 @@ fn defer_at(failures: &mut LoadFailures, plan: &mut ReconciliationPlan, now: tok
         .actions
         .iter()
         .filter_map(|action| {
-            target_version(action)
+            action
+                .target_version()
                 .map(|version| (action.keyspace().to_string(), version.to_string()))
         })
         .collect();
@@ -1034,7 +1043,7 @@ fn defer_at(failures: &mut LoadFailures, plan: &mut ReconciliationPlan, now: tok
     let not_due = failures.not_yet_due(now);
     for action in std::mem::take(&mut plan.actions) {
         match not_due.get(action.keyspace()) {
-            Some(deferred) if target_version(&action) == Some(deferred.version.as_str()) => {
+            Some(deferred) if action.target_version() == Some(deferred.version.as_str()) => {
                 plan.held.push(HeldKeyspace {
                     keyspace: action.keyspace().to_string(),
                     reason: deferred.hold.clone(),
@@ -1639,7 +1648,8 @@ async fn test_held_back_keyspace_does_not_stop_the_rest_or_reset_up_to_date() {
         "the shard is not up to date while a keyspace is held back"
     );
     assert!(
-        coord.time_since_progress() < coord.time_since_up_to_date(),
+        coord.time_since_progress() > Duration::ZERO
+            && coord.time_since_progress() < coord.time_since_up_to_date(),
         "a held-back keyspace does not stop the shard counting as progressing"
     );
 
@@ -2722,7 +2732,41 @@ fn test_plan_start_order_preserves_plan_order_at_concurrency_one() {
     // With concurrency 1, start order can't affect makespan, so don't
     // reshuffle — the plan's natural order is preserved.
     let actions = vec![make_sized_add("small", 10), make_sized_add("huge", 1000)];
-    assert_eq!(plan_start_order(&actions, 1, 42), vec![0, 1]);
+    for seed in 0..8 {
+        assert_eq!(plan_start_order(&actions, 1, seed), vec![0, 1]);
+    }
+}
+
+/// A biased shuffle would keep some keyspaces at the back of every startup.
+#[test]
+fn test_plan_start_order_reaches_every_order_equally() {
+    let actions = ["a", "b", "c"].map(|name| make_sized_add(name, 1));
+    let mut seen = HashMap::new();
+    for seed in 0..6000 {
+        *seen.entry(plan_start_order(&actions, 2, seed)).or_insert(0) += 1;
+    }
+    assert_eq!(seen.len(), 6);
+    assert!(seen.values().all(|n| (850..1150).contains(n)), "{seen:?}");
+}
+
+/// The reference sequence for seed 0.
+#[test]
+fn test_splitmix64_matches_the_reference() {
+    let mut state = 0;
+    let drawn = [(); 3].map(|()| splitmix64(&mut state));
+    assert_eq!(
+        drawn,
+        [
+            0xE220_A839_7B1D_CDAF,
+            0x6E78_9E6A_A1B9_65F4,
+            0x06C4_5D18_8009_454F
+        ]
+    );
+}
+
+#[test]
+fn test_plan_order_seed_differs_per_call() {
+    assert_ne!(plan_order_seed(), plan_order_seed());
 }
 
 // ========================================================================
@@ -3518,9 +3562,22 @@ fn test_summary_snapshot_is_sampled_from_live_state() {
 
     // A sampling tick (driven by the stats loop in production) recomputes the
     // snapshot from the live store set.
+    for (name, sizes) in [("ready1", &[1, 20][..]), ("updating1", &[300])] {
+        let files: Vec<_> = sizes
+            .iter()
+            .map(|&size| {
+                let digest = make_digest(&[size as u8]);
+                FileInfo::with_digest("file:///f.sst", digest, size).unwrap()
+            })
+            .collect();
+        let files: Vec<_> = files.iter().collect();
+        coord.get_store(name).unwrap().set_current_files(&files);
+    }
     coord.record_stats();
     let snap = coord.summary_snapshot();
     assert_eq!(snap.totals.keyspace_count, 2);
+    assert_eq!(snap.totals.total_files, 3);
+    assert_eq!(snap.totals.total_size_bytes, 321);
     assert_eq!(snap.state_counts.ready, 1);
     assert_eq!(snap.state_counts.updating, 1);
 
@@ -3603,11 +3660,12 @@ fn gc_with_hole(resident: u64) -> GcOutcome {
 #[test]
 fn test_plan_warm_accepts_a_hot_keyspace_with_a_measured_hole() {
     let temp_dir = TempDir::new().unwrap();
-    let coord = Coordinator::new(create_test_config(&temp_dir));
+    let mut coord = Coordinator::new(create_test_config(&temp_dir));
     let store = coord.create_store("ns1".to_string()).unwrap();
     store.mark_queried();
     store.flush_query_flag();
 
+    coord.cgroup_root = temp_dir.path().join("no-cgroup");
     let request = coord
         .plan_warm("ns1", &warm_test_fileset(), &gc_with_hole(1024 * 1024))
         .expect("a hot keyspace with a freed hole must warm");
@@ -3636,6 +3694,29 @@ fn test_plan_warm_budget_is_capped_to_the_new_version_size() {
         .expect("should still warm");
 
     assert_eq!(request.budget_bytes, 4 * 1024 * 1024);
+}
+
+#[test]
+fn test_plan_warm_spends_half_the_free_cgroup_memory() {
+    let temp_dir = TempDir::new().unwrap();
+    let mut coord = Coordinator::new(create_test_config(&temp_dir));
+    coord.cgroup_root = temp_dir.path().join("cgroup");
+    std::fs::create_dir(&coord.cgroup_root).unwrap();
+    std::fs::write(coord.cgroup_root.join("memory.max"), "5000000").unwrap();
+    std::fs::write(coord.cgroup_root.join("memory.current"), "1000000").unwrap();
+    let store = coord.create_store("ns1".to_string()).unwrap();
+    store.mark_queried();
+    store.flush_query_flag();
+    let request = coord
+        .plan_warm("ns1", &warm_test_fileset(), &gc_with_hole(1024))
+        .unwrap();
+    assert_eq!(request.budget_bytes, 2_000_000);
+
+    let production = Coordinator::new(StorageConfig::default());
+    assert_eq!(
+        production.cgroup_root,
+        std::path::Path::new("/sys/fs/cgroup")
+    );
 }
 
 #[test]
@@ -3687,12 +3768,15 @@ fn test_plan_warm_skips_a_keyspace_queried_outside_the_window() {
     let temp_dir = TempDir::new().unwrap();
     let coord = Coordinator::new(create_test_config(&temp_dir));
     let store = coord.create_store("ns1".to_string()).unwrap();
-    // Queried well outside DEFAULT_QUERY_ACTIVITY_WINDOW (5 minutes).
-    store.set_last_queried_offset(-600);
-
-    assert!(coord
-        .plan_warm("ns1", &warm_test_fileset(), &gc_with_hole(1024 * 1024))
-        .is_none());
+    let warms = |offset| {
+        store.set_last_queried_offset(offset);
+        coord
+            .plan_warm("ns1", &warm_test_fileset(), &gc_with_hole(1024 * 1024))
+            .is_some()
+    };
+    // DEFAULT_QUERY_ACTIVITY_WINDOW is 5 minutes; leave room for a slow test.
+    assert!(warms(-280));
+    assert!(!warms(-301));
 }
 
 #[test]
@@ -3854,28 +3938,98 @@ async fn test_execute_plan_spawns_a_warm_pass_after_gc() {
 }
 
 #[test]
-fn test_warm_budget_never_exceeds_the_version_size() {
-    // Whatever the hole or the headroom says, there is nothing to warm beyond
-    // the version's own bytes.
-    assert_eq!(Coordinator::warm_budget(1 << 40, 4096), 4096);
-    assert_eq!(Coordinator::warm_budget(0, 0), 0);
+fn test_warm_budget_is_the_hole_or_half_the_headroom_within_the_version() {
+    let budget = Coordinator::warm_budget;
+    // At the memory limit, or without one, refill exactly what GC released.
+    assert_eq!(budget(600, Some(0), 1000), 600);
+    assert_eq!(budget(600, None, 1000), 600);
+    // Headroom can only raise the budget, and only by half of it.
+    assert_eq!(budget(600, Some(1000), 1000), 600);
+    assert_eq!(budget(600, Some(1400), 1000), 700);
+    // There is nothing to warm beyond the version's own bytes.
+    assert_eq!(budget(600, Some(9000), 1000), 1000);
+    assert_eq!(budget(5000, None, 1000), 1000);
 }
 
+/// Replacing a pass counts as superseding it only if it was still running.
 #[test]
-fn test_warm_budget_is_at_least_the_released_hole() {
-    // The floor is the hole GC opened: refilling it keeps occupancy flat, which
-    // is the safe budget at or near the memory limit. Headroom can only raise
-    // this, never lower it, so the tight-memory guarantee holds regardless of
-    // what the cgroup reports on the machine running the test.
-    let released = 6 * 1024 * 1024 * 1024u64;
-    let version = 12 * 1024 * 1024 * 1024u64;
-    let budget = Coordinator::warm_budget(released, version);
+fn test_only_an_unfinished_warm_pass_is_superseded() {
+    for (running, superseded) in [(false, 0), (true, 1)] {
+        let counters = counters_after(async {
+            let temp_dir = TempDir::new().unwrap();
+            let coord = Coordinator::new(create_test_config(&temp_dir));
+            let store = coord.create_store("ns1".to_string()).unwrap();
+            store.mark_queried();
+            store.flush_query_flag();
+            let request = || {
+                coord
+                    .plan_warm("ns1", &warm_test_fileset(), &gc_with_hole(1024))
+                    .unwrap()
+            };
+            // The file does not exist, so a pass that gets the gate ends by
+            // itself; one that does not keeps waiting.
+            let gate = running.then(|| hold_warm_gate(&coord));
+            coord.spawn_warm(request());
+            let first = warm_abort_handle(&coord, "ns1");
+            if !running {
+                assert_finishes(&first).await;
+            }
+            coord.spawn_warm(request());
+            assert_finishes(&first).await;
+            drop(gate);
+            assert_finishes(&warm_abort_handle(&coord, "ns1")).await;
+        });
+        let name = "keyspace.warm.skipped_total{keyspace=ns1,reason=superseded}";
+        let counted = counters.iter().find(|(counter, _)| counter == name);
+        assert_eq!(counted.map_or(0, |(_, count)| *count), superseded);
+    }
+}
 
-    assert!(
-        budget >= released,
-        "budget {budget} fell below the released hole {released}"
+/// Every reason not to warm is counted under its own label.
+#[test]
+fn test_plan_warm_counts_why_it_skipped() {
+    let skipped = |config: fn(&mut StorageConfig), queried: bool, files: &VersionedFileSet, gc| {
+        counters_after(async move {
+            let temp_dir = TempDir::new().unwrap();
+            let mut storage = create_test_config(&temp_dir);
+            config(&mut storage);
+            let coord = Coordinator::new(storage);
+            let store = coord.create_store("ns1".to_string()).unwrap();
+            if queried {
+                store.mark_queried();
+                store.flush_query_flag();
+            }
+            assert!(coord.plan_warm("ns1", files, &gc).is_none());
+        })
+    };
+    let once = |reason: &str| {
+        let name = format!("keyspace.warm.skipped_total{{keyspace=ns1,reason={reason}}}");
+        [(name, 1)]
+    };
+    let files = warm_test_fileset();
+    let hole = gc_with_hole(1024);
+    let off = |config: &mut StorageConfig| config.warm_after_gc = false;
+    let direct = |config: &mut StorageConfig| config.direct_io = true;
+    assert_eq!(skipped(off, true, &files, hole.clone()), once("disabled"));
+    assert_eq!(
+        skipped(direct, true, &files, hole.clone()),
+        once("direct_io")
     );
-    assert!(budget <= version, "budget {budget} exceeded version size");
+    assert_eq!(
+        skipped(|_| (), false, &files, hole.clone()),
+        once("not_queried")
+    );
+    // A version without files leaves nothing to spend the budget on.
+    let empty = VersionedFileSet::new("v2".to_string());
+    assert_eq!(skipped(|_| (), true, &empty, hole), once("no_budget"));
+
+    let measurable = brr_sstfile::pagecache::cachestat_available();
+    assert_eq!(
+        skipped(|_| (), true, &files, gc_with_hole(0)),
+        once(no_hole_reason(measurable).as_str())
+    );
+    assert_eq!(no_hole_reason(true).as_str(), "no_budget");
+    assert_eq!(no_hole_reason(false).as_str(), "cachestat_unavailable");
 }
 
 #[cfg(target_os = "linux")]
@@ -4092,4 +4246,1243 @@ fn test_every_cleanup_retry_is_counted() {
     });
     let retries = "keyspace.cleanup_retries_total{keyspace=stuck}";
     assert_eq!(counters, [(retries.to_string(), 3)]);
+}
+
+// ========================================================================
+// Construction
+// ========================================================================
+
+#[test]
+fn test_shared_s3_client_is_created_only_from_a_usable_s3_path() {
+    let coordinator = |manifest_path: &str| {
+        Coordinator::new(StorageConfig {
+            manifest_path: manifest_path.to_string(),
+            ..StorageConfig::default()
+        })
+    };
+    assert!(coordinator("s3://bucket/manifests").object_store.is_some());
+    assert!(coordinator("/manifests").object_store.is_none());
+
+    assert!(coordinator("s3://[").object_store.is_none());
+}
+
+#[test]
+fn test_shared_budgets_follow_the_config() {
+    let budgets = |ranges: usize, verifies: usize| {
+        let coord = Coordinator::new(StorageConfig {
+            download_global_range_concurrency: ranges,
+            download_verify_concurrency: verifies,
+            ..StorageConfig::default()
+        });
+        (
+            coord.download_range_budget.available_permits(),
+            coord.download_verify_budget.available_permits(),
+        )
+    };
+    let cores = crate::cpu::effective_cpu_cores().max(1);
+    // One more than the core count, so it cannot be the automatic value.
+    assert_eq!(budgets(7, cores + 1), (7, cores + 1));
+    // Zero would block every download forever.
+    assert_eq!(budgets(0, 0), (1, cores));
+}
+
+#[test]
+fn test_config_returns_the_given_config() {
+    let temp_dir = TempDir::new().unwrap();
+    let config = create_test_config(&temp_dir);
+    let coord = Coordinator::new(config);
+    assert_eq!(coord.config().data_dir, temp_dir.path());
+}
+
+// ========================================================================
+// Listings
+// ========================================================================
+
+fn listing_of(names: &[&str]) -> ManifestSet {
+    ManifestSet {
+        manifests: names
+            .iter()
+            .map(|name| make_manifest(name, "v1", vec![]))
+            .collect(),
+        ..ManifestSet::default()
+    }
+}
+
+/// A listing as the poller publishes it: `names` parse, `invalid` do not.
+fn accepted(coord: &Coordinator, names: &[&str], invalid: &[&str]) -> ManifestSnapshot {
+    let mut set = listing_of(names);
+    for keyspace in invalid {
+        set.invalid.push(InvalidManifest {
+            keyspace: keyspace.to_string(),
+            reason: "bad json".to_string(),
+        });
+    }
+    let generation = coord.allocate_fetch_generation();
+    let now = std::time::Instant::now();
+    coord.accept_listing(&HashMap::new(), set, generation, now)
+}
+
+/// The longer of the two graces, twice.
+#[test]
+fn test_listing_history_outlives_both_removal_graces() {
+    let window = |single: u64, bulk: u64| {
+        let config = ReconcilerConfig {
+            removal_grace: Duration::from_secs(single),
+            removal_bulk_grace: Duration::from_secs(bulk),
+            ..ReconcilerConfig::default()
+        };
+        Coordinator::with_reconciler_config(StorageConfig::default(), config)
+            .listing_history_window()
+            .as_secs()
+    };
+    assert_eq!(window(10, 7), 20);
+    assert_eq!(window(7, 10), 20);
+}
+
+#[test]
+fn test_accepting_a_listing_records_it_and_remembers_stored_keyspaces() {
+    let temp_dir = TempDir::new().unwrap();
+    let coord = Coordinator::new(create_test_config(&temp_dir));
+    coord.create_store("stored".to_string()).unwrap();
+    let long_ago = std::time::Instant::now();
+    let listed_at = long_ago + coord.listing_history_window() + Duration::from_secs(1);
+    let previous = HashMap::from([
+        ("stored".to_string(), long_ago),
+        ("gone".to_string(), long_ago),
+    ]);
+
+    let generation = coord.allocate_fetch_generation();
+    assert!(!coord.fetch_is_current(generation));
+    let mut set = listing_of(&["new"]);
+    set.invalid.push(InvalidManifest {
+        keyspace: "bad".to_string(),
+        reason: "bad json".to_string(),
+    });
+    let snapshot = coord.accept_listing(&previous, set, generation, listed_at);
+
+    assert!(coord.fetch_is_current(generation));
+    assert_eq!(snapshot.fetch_generation, generation);
+    assert_eq!(snapshot.listed_at, Some(listed_at));
+    assert_eq!(snapshot.manifests[0].keyspace, "new");
+    assert_eq!(snapshot.invalid[0].keyspace, "bad");
+    assert_eq!(
+        *snapshot.last_listed,
+        HashMap::from([
+            ("stored".to_string(), long_ago),
+            ("new".to_string(), listed_at),
+            ("bad".to_string(), listed_at),
+        ])
+    );
+    assert_eq!(coord.listed_manifests.lock().unwrap().len(), 2);
+}
+
+// ========================================================================
+// Start and stop
+// ========================================================================
+
+/// A stop that arrives while start is still fetching manifests wins.
+#[tokio::test]
+async fn test_stop_during_start_leaves_nothing_running() {
+    let temp_dir = TempDir::new().unwrap();
+    // This store is never ready at once, so the first poll ends in the fetch.
+    let mut coord = Coordinator::new(create_test_config(&temp_dir))
+        .with_object_store(Arc::new(ListOnlyStore::default()));
+    coord.config.manifest_path = "s3://bucket/manifests/".to_string();
+    let coord = Arc::new(coord);
+    {
+        let mut start = std::pin::pin!(coord.start());
+        assert!(futures::poll!(&mut start).is_pending());
+        coord.stop();
+        start.await.unwrap();
+    }
+
+    // Each background task holds a reference to the coordinator.
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while Arc::strong_count(&coord) > 1 {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .expect("every background task must end");
+    let err = coord.start().await.unwrap_err();
+    assert!(err.to_string().contains("cannot be restarted"), "{err}");
+}
+
+/// Put `tasks` in place of the background tasks of a started coordinator.
+fn run_tasks(
+    coord: &Coordinator,
+    tasks: Vec<tokio::task::JoinHandle<()>>,
+) -> watch::Receiver<bool> {
+    let (shutdown_tx, shutdown_rx) = watch::channel(false);
+    *coord.lifecycle.lock().unwrap() = CoordinatorLifecycle::Running { shutdown_tx, tasks };
+    shutdown_rx
+}
+
+#[tokio::test(start_paused = true)]
+async fn test_stop_async_aborts_only_tasks_that_do_not_stop() {
+    let temp_dir = TempDir::new().unwrap();
+    let coord = Coordinator::new(create_test_config(&temp_dir));
+    let hung = tokio::spawn(std::future::pending());
+    let hung_state = hung.abort_handle();
+    let panicked = tokio::spawn(async { panic!("boom") });
+    let cancelled = tokio::spawn(std::future::pending());
+    cancelled.abort();
+    let shutdown_rx = run_tasks(&coord, vec![panicked, cancelled, hung]);
+
+    let started = tokio::time::Instant::now();
+    coord.stop_async().await;
+    assert!(*shutdown_rx.borrow(), "tasks must be told to stop first");
+    assert!(hung_state.is_finished());
+    assert_eq!(started.elapsed(), Duration::from_secs(5));
+
+    // Nothing is left to stop.
+    coord.stop_async().await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn test_stop_async_gives_warm_passes_two_seconds() {
+    let temp_dir = TempDir::new().unwrap();
+    let coord = Coordinator::new(create_test_config(&temp_dir));
+    let store = coord.create_store("ns1".to_string()).unwrap();
+    store.mark_queried();
+    store.flush_query_flag();
+    // The pass waits for the gate, where it does not see the shutdown.
+    let _gate = hold_warm_gate(&coord);
+    let request = coord
+        .plan_warm("ns1", &warm_test_fileset(), &gc_with_hole(1024))
+        .unwrap();
+    coord.spawn_warm(request);
+    let pass = warm_abort_handle(&coord, "ns1");
+    run_tasks(&coord, vec![]);
+
+    let started = tokio::time::Instant::now();
+    coord.stop_async().await;
+    assert_eq!(started.elapsed(), Duration::from_secs(2));
+    assert_finishes(&pass).await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn test_stop_async_does_not_wait_out_the_grace_of_a_finished_pass() {
+    let temp_dir = TempDir::new().unwrap();
+    let coord = Coordinator::new(create_test_config(&temp_dir));
+    let pass = tokio::spawn(async { warm::WarmSummary::default() });
+    coord
+        .warm_tasks
+        .lock()
+        .unwrap()
+        .insert("ns1".to_string(), pass);
+    run_tasks(&coord, vec![]);
+    let started = tokio::time::Instant::now();
+    coord.stop_async().await;
+    assert_eq!(started.elapsed(), Duration::ZERO);
+}
+
+// ========================================================================
+// Access workers
+// ========================================================================
+
+#[tokio::test(start_paused = true)]
+async fn test_worker_readiness_waits_for_every_registration() {
+    let temp_dir = TempDir::new().unwrap();
+    let coord = Coordinator::new(create_test_config(&temp_dir));
+    // Nothing expected, nothing to wait for.
+    coord.await_access_workers_ready().await.unwrap();
+
+    coord.set_expected_access_workers(2);
+    let mut ready = std::pin::pin!(coord.await_access_workers_ready());
+    assert!(futures::poll!(&mut ready).is_pending());
+    let first = coord.register_access_worker(10);
+    first.ready_tx.send(Ok(())).unwrap();
+    assert!(futures::poll!(&mut ready).is_pending());
+    assert!(coord.access_workers.read().unwrap().is_empty());
+    let second = coord.register_access_worker(11);
+    second.ready_tx.send(Ok(())).unwrap();
+    ready.await.unwrap();
+
+    let workers = coord.access_workers.read().unwrap();
+    let ids: Vec<_> = workers.iter().map(|w| w.worker_id).collect();
+    assert_eq!(ids, [10, 11]);
+}
+
+/// Registering and opening the first handles share one 60-second limit.
+#[tokio::test(start_paused = true)]
+async fn test_worker_readiness_failures() {
+    let expect = |expected: usize| {
+        let temp_dir = TempDir::new().unwrap();
+        let coord = Coordinator::new(create_test_config(&temp_dir));
+        coord.set_expected_access_workers(expected);
+        coord
+    };
+    let limit = Duration::from_secs(60);
+
+    let coord = expect(2);
+    let _only = coord.register_access_worker(0);
+    let started = tokio::time::Instant::now();
+    let err = coord.await_access_workers_ready().await.unwrap_err();
+    assert_eq!(started.elapsed(), limit);
+    let expected = "expected 2 data-plane access workers but only 1 registered within 60s";
+    assert!(err.to_string().contains(expected), "{err}");
+
+    let coord = expect(1);
+    let _silent = coord.register_access_worker(7);
+    let started = tokio::time::Instant::now();
+    let err = coord.await_access_workers_ready().await.unwrap_err();
+    assert_eq!(started.elapsed(), limit);
+    let expected = "data-plane worker 7 timed out during initial handle opening";
+    assert!(err.to_string().contains(expected), "{err}");
+
+    let coord = expect(1);
+    let started = tokio::time::Instant::now();
+    // The join keeps the late registration alive, so the worker is silent,
+    // not gone.
+    let (ready, _silent) = tokio::join!(coord.await_access_workers_ready(), async {
+        tokio::time::sleep(Duration::from_secs(40)).await;
+        coord.register_access_worker(7)
+    });
+    assert_eq!(started.elapsed(), limit);
+    let err = ready.unwrap_err();
+    assert!(err.to_string().contains(expected), "{err}");
+
+    let coord = expect(1);
+    drop(coord.register_access_worker(7));
+    let started = tokio::time::Instant::now();
+    let err = coord.await_access_workers_ready().await.unwrap_err();
+    assert_eq!(started.elapsed(), Duration::ZERO);
+    let expected = "data-plane worker 7 died during registration";
+    assert!(err.to_string().contains(expected), "{err}");
+}
+
+/// A worker that never takes its command fails the refresh after the timeout,
+/// and the next one at once because its channel is still full.
+#[tokio::test(start_paused = true)]
+async fn test_stuck_worker_times_out_and_then_has_a_full_channel() {
+    let temp_dir = TempDir::new().unwrap();
+    let coord = Coordinator::new(create_test_config(&temp_dir));
+    coord.set_expected_access_workers(1);
+    let reg = coord.register_access_worker(4);
+    reg.ready_tx.send(Ok(())).unwrap();
+    coord.await_access_workers_ready().await.unwrap();
+
+    let started = tokio::time::Instant::now();
+    let err = coord.fan_out_refresh().await.unwrap_err();
+    assert_eq!(started.elapsed(), ACCESS_REFRESH_TIMEOUT);
+    let expected = "data-plane worker 4 timed out during refresh after 120s";
+    assert!(err.to_string().contains(expected), "{err}");
+
+    let started = tokio::time::Instant::now();
+    let err = coord.fan_out_refresh().await.unwrap_err();
+    assert_eq!(started.elapsed(), Duration::ZERO);
+    let expected = "data-plane worker 4 unresponsive (SPSC channel full)";
+    assert!(err.to_string().contains(expected), "{err}");
+}
+
+// ========================================================================
+// Actions and cleanup
+// ========================================================================
+
+#[tokio::test]
+async fn test_an_update_of_a_missing_store_adds_it() {
+    let temp_dir = TempDir::new().unwrap();
+    let coord = Coordinator::new(create_test_config(&temp_dir));
+    let update = KeyspaceAction::Update {
+        keyspace: "ns1".to_string(),
+        files: VersionedFileSet::new("v1".to_string()),
+    };
+    let outcome = coord
+        .execute_plan(&plan_of(vec![update]), Phase::Startup)
+        .await;
+    assert!(!outcome.had_failed_action);
+    let store = coord.get_store("ns1").unwrap();
+    assert_eq!(store.current_version().as_deref(), Some("v1"));
+}
+
+#[tokio::test]
+async fn test_an_add_without_a_free_identifier_fails() {
+    let temp_dir = TempDir::new().unwrap();
+    let coord = Coordinator::new(create_test_config(&temp_dir));
+    coord.next_keyspace_identifier.store(
+        u32::from(u16::MAX) + 1,
+        std::sync::atomic::Ordering::Relaxed,
+    );
+    let result = coord
+        .execute_single_action(&add_action("ns1", "v1"), 1)
+        .await;
+    let exhausted = CoordinatorError::KeyspaceIdentifierExhausted {
+        max_identifiers: u16::MAX,
+    };
+    assert_eq!(result.error, Some(exhausted.to_string()));
+    assert!(!coord.contains_keyspace("ns1"));
+
+    // The last identifier is usable.
+    coord
+        .next_keyspace_identifier
+        .store(u32::from(u16::MAX), std::sync::atomic::Ordering::Relaxed);
+    coord.create_store("last".to_string()).unwrap();
+    assert!(coord.create_store("one too many".to_string()).is_err());
+}
+
+/// The store can be gone by the time its update is cleaned up.
+#[tokio::test]
+async fn test_cleanup_without_a_store_has_nothing_to_collect() {
+    let temp_dir = TempDir::new().unwrap();
+    let coord = Coordinator::new(create_test_config(&temp_dir));
+    let files = VersionedFileSet::new("v1".to_string());
+    let update = |keyspace: &str| KeyspaceAction::Update {
+        keyspace: keyspace.to_string(),
+        files: files.clone(),
+    };
+    assert_eq!(coord.cleanup_after_action(&update("gone")).await, None);
+    coord.create_store("present".to_string()).unwrap();
+    assert_eq!(
+        coord.cleanup_after_action(&update("present")).await,
+        Some(GcOutcome::default())
+    );
+
+    let store_dir = temp_dir.path().join("store/present");
+    std::fs::create_dir_all(&store_dir).unwrap();
+    let orphan = format!("{}.sst", make_digest(b"orphan").hex());
+    std::fs::write(store_dir.join(orphan), b"orphan").unwrap();
+    let outcome = coord.cleanup_after_action(&update("present")).await;
+    let outcome = outcome.unwrap();
+    assert_eq!((outcome.removed_files, outcome.removed_bytes), (1, 6));
+}
+
+#[test]
+fn test_keyspace_cleanup_tries_both_directories_and_reports_failure() {
+    let temp_dir = TempDir::new().unwrap();
+    let coord = Coordinator::new(create_test_config(&temp_dir));
+    let store_dir = temp_dir.path().join("store/ks");
+    let staging_dir = temp_dir.path().join("ks");
+    let fill = |dir: &std::path::Path| {
+        std::fs::create_dir_all(dir).unwrap();
+        std::fs::write(dir.join("f"), b"data").unwrap();
+    };
+    // A file in place of a directory cannot be removed as one.
+    let block = |dir: &std::path::Path| {
+        std::fs::create_dir_all(dir.parent().unwrap()).unwrap();
+        std::fs::write(dir, b"file").unwrap();
+    };
+
+    coord.cleanup_keyspace_dir("ks").unwrap();
+
+    block(&store_dir);
+    fill(&staging_dir);
+    assert!(coord.cleanup_keyspace_dir("ks").is_err());
+    assert!(store_dir.exists() && !staging_dir.exists());
+
+    std::fs::remove_file(&store_dir).unwrap();
+    fill(&store_dir);
+    block(&staging_dir);
+    assert!(coord.cleanup_keyspace_dir("ks").is_err());
+    assert!(!store_dir.exists() && staging_dir.exists());
+}
+
+// ========================================================================
+// Status
+// ========================================================================
+
+#[tokio::test]
+async fn test_stores_loaded_without_reconciliation_open_the_startup_gate() {
+    let temp_dir = TempDir::new().unwrap();
+    let coord = Coordinator::new(create_test_config(&temp_dir));
+    assert!(!coord.initial_reconcile_complete());
+    let mut waiting = std::pin::pin!(coord.wait_for_initial_reconcile());
+    assert!(futures::poll!(&mut waiting).is_pending());
+    coord.mark_initial_reconcile_complete_for_loaded_stores();
+    assert!(coord.initial_reconcile_complete());
+    assert!(futures::poll!(&mut waiting).is_ready());
+}
+
+#[test]
+fn test_overall_status_reports_the_worst_state() {
+    let status = |initializing, ready, updating, degraded, error| {
+        OverallStatus::from_counts(&StateCountSummary {
+            initializing,
+            ready,
+            updating,
+            degraded,
+            error,
+        })
+        .to_string()
+    };
+    let counts = StateCountSummary {
+        degraded: 3,
+        error: 2,
+        ..StateCountSummary::default()
+    };
+    assert_eq!(counts.unhealthy(), 5);
+    assert_eq!(status(0, 0, 0, 0, 0), "empty");
+    assert_eq!(status(1, 1, 1, 1, 1), "error");
+    assert_eq!(status(1, 1, 1, 1, 0), "degraded");
+    assert_eq!(status(1, 1, 1, 0, 0), "updating");
+    assert_eq!(status(1, 0, 1, 0, 0), "updating");
+    assert_eq!(status(1, 1, 0, 0, 0), "ready");
+    assert_eq!(status(0, 1, 0, 0, 0), "ready");
+    assert_eq!(status(1, 0, 0, 0, 0), "initializing");
+}
+
+#[test]
+fn test_format_timestamp() {
+    assert_eq!(format_timestamp(0), "1970-01-01T00:00:00Z");
+    assert_eq!(format_timestamp(1_700_000_000), "2023-11-14T22:13:20Z");
+}
+
+/// The JSON served by `/status` and `BRR STATUS`. Fields that do not apply are
+/// left out.
+#[test]
+fn test_status_json() {
+    let temp_dir = TempDir::new().unwrap();
+    let coord = Coordinator::new(create_test_config(&temp_dir));
+    let create = |name: &str| coord.create_store(name.to_string()).unwrap();
+    create("initializing");
+    let ready = create("ready");
+    ready.mark_ready();
+    ready.begin_update();
+    ready.complete_update();
+    let updating = create("updating");
+    updating.mark_ready();
+    updating.begin_update();
+    updating.advance_phase(UpdatePhase::Ingesting);
+    let degraded = create("degraded");
+    degraded.mark_ready();
+    degraded.begin_update();
+    degraded.fail_update(1, "no space", Some("v2"));
+    create("error").set_error(Some("broken"));
+
+    // The clock may tick between the updates, so ask each store.
+    let updated = |name: &str| {
+        let state = coord.get_store(name).unwrap().update_state();
+        format_timestamp(state.last_update_success.unwrap())
+    };
+    let failed = |name: &str| {
+        let state = coord.get_store(name).unwrap().update_state();
+        format_timestamp(state.last_error_ts.unwrap())
+    };
+    let mut status = serde_json::to_value(coord.status()).unwrap();
+    // The stores are in a hash map.
+    status["keyspaces"]
+        .as_array_mut()
+        .unwrap()
+        .sort_by_key(|entry| entry["name"].as_str().unwrap().to_string());
+    assert_eq!(
+        status,
+        serde_json::json!({
+            "status": "error",
+            "keyspace_count": 5,
+            "counts": {
+                "initializing": 1, "ready": 1, "updating": 1, "degraded": 1, "error": 1,
+            },
+            "keyspaces": [
+                {
+                    "name": "degraded", "status": "degraded", "consecutive_failures": 1,
+                    "last_update_success": updated("degraded"), "last_error": "no space",
+                    "last_error_ts": failed("degraded"), "last_error_version": "v2",
+                },
+                {
+                    "name": "error", "status": "error",
+                    "last_error": "broken", "last_error_ts": failed("error"),
+                },
+                { "name": "initializing", "status": "initializing" },
+                {
+                    "name": "ready", "status": "ready",
+                    "last_update_success": updated("ready"),
+                },
+                {
+                    "name": "updating", "status": "updating", "phase": "ingesting",
+                    "last_update_success": updated("updating"),
+                },
+            ],
+        })
+    );
+}
+
+// ========================================================================
+// Startup verification failures
+// ========================================================================
+
+#[tokio::test]
+async fn test_startup_verification_fails_when_a_store_cannot_be_listed() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let tmp = TempDir::new().unwrap();
+    let manifests = [make_manifest("ns1", "v1", vec![])];
+    let store_root = tmp.path().join("store");
+    std::fs::write(&store_root, b"not a directory").unwrap();
+    let err = verify_stores_on_startup(tmp.path(), &manifests, None, None)
+        .await
+        .unwrap_err();
+    let expected = format!("Cannot read store directory {}: ", store_root.display());
+    assert!(err.to_string().contains(&expected), "{err}");
+
+    std::fs::remove_file(&store_root).unwrap();
+    let keyspace_dir = store_root.join("ns1");
+    std::fs::create_dir_all(&keyspace_dir).unwrap();
+    let mode = |bits| std::fs::Permissions::from_mode(bits);
+    std::fs::set_permissions(&keyspace_dir, mode(0o000)).unwrap();
+    let result = verify_stores_on_startup(tmp.path(), &manifests, None, None).await;
+    std::fs::set_permissions(&keyspace_dir, mode(0o755)).unwrap();
+    let err = result.unwrap_err();
+    let expected = "Cannot read store directory for keyspace 'ns1': ";
+    assert!(err.to_string().contains(expected), "{err}");
+}
+
+/// Only directories named after an unlisted keyspace are orphans, and one that
+/// cannot be deleted does not stop startup.
+#[tokio::test]
+async fn test_startup_verification_of_unlisted_entries() {
+    use std::os::unix::ffi::OsStrExt;
+    use std::os::unix::fs::PermissionsExt;
+
+    let tmp = TempDir::new().unwrap();
+    let store_root = tmp.path().join("store");
+    let not_utf8 = store_root.join(std::ffi::OsStr::from_bytes(b"bad\xff"));
+    let stuck = store_root.join("stuck");
+    // Listed keyspaces: one with only a staging directory, one with only a
+    // store directory.
+    let staging_only = tmp.path().join("listed/staging");
+    let stored = store_root.join("stored");
+    let orphan_staging = tmp.path().join("orphan/staging");
+    for dir in [
+        &stuck,
+        &stored,
+        &store_root.join("orphan"),
+        &staging_only,
+        &orphan_staging,
+    ] {
+        std::fs::create_dir_all(dir).unwrap();
+    }
+    // macOS refuses to create such a name.
+    if cfg!(target_os = "linux") {
+        std::fs::create_dir(&not_utf8).unwrap();
+    }
+    std::fs::write(store_root.join("file"), b"").unwrap();
+    std::fs::write(stuck.join("f"), b"").unwrap();
+    let mode = |bits| std::fs::Permissions::from_mode(bits);
+    std::fs::set_permissions(&stuck, mode(0o555)).unwrap();
+
+    let manifests = ["listed", "stored"].map(|name| make_manifest(name, "v1", vec![]));
+    let result = verify_stores_on_startup(tmp.path(), &manifests, None, None).await;
+    std::fs::set_permissions(&stuck, mode(0o755)).unwrap();
+    // `orphan` is gone; `stuck` and the entries that are not ours remain.
+    let expected = StartupVerification {
+        keyspaces_removed: 1,
+        ..Default::default()
+    };
+    assert_eq!(result.unwrap(), expected);
+
+    assert_eq!(not_utf8.exists(), cfg!(target_os = "linux"));
+    assert!(store_root.join("file").exists());
+    assert!(!store_root.join("orphan").exists());
+    assert!(!tmp.path().join("orphan").exists());
+    assert!(!staging_only.exists());
+    assert!(stuck.exists() && stored.exists());
+}
+
+/// Neither a corrupt file that cannot be deleted nor a check that panics stops
+/// the other files from being checked, but the undeletable one fails startup.
+#[tokio::test]
+async fn test_file_verification_continues_past_failures() {
+    let tmp = TempDir::new().unwrap();
+    let corrupt = tmp.path().join("corrupt");
+    std::fs::write(&corrupt, b"x").unwrap();
+    // A directory cannot be unlinked.
+    let stuck = tmp.path().join("stuck");
+    std::fs::create_dir(&stuck).unwrap();
+    let files = [tmp.path().join("panics"), stuck, corrupt.clone()].map(|path| FileToVerify {
+        path,
+        checksum: make_digest(b""),
+        expected_size: 1,
+    });
+    // Hashing must not hold up the runtime, which has only this thread.
+    thread_local!(static RUNTIME: std::cell::Cell<bool> = const { std::cell::Cell::new(false) });
+    RUNTIME.set(true);
+    let verify = |file: FileToVerify| {
+        assert!(!file.path.ends_with("panics"), "boom");
+        FileVerificationOutcome::Corrupt {
+            // Reported as a failure to delete, below.
+            path: if RUNTIME.get() {
+                "hashed on the runtime thread".into()
+            } else {
+                file.path
+            },
+            reason: "test".to_string(),
+            size: 1,
+        }
+    };
+
+    let mut found = StartupVerification::default();
+    let err = verify_file_contents(files.into(), verify, &mut found)
+        .await
+        .unwrap_err();
+    let expected = "Cannot remove corrupt store files";
+    assert!(err.to_string().contains(expected), "{err}");
+    assert!(!corrupt.exists());
+    let expected = StartupVerification {
+        corrupt_removed: 1,
+        corrupt_bytes_removed: 1,
+        files_unverified: 1,
+        ..Default::default()
+    };
+    assert_eq!(found, expected);
+}
+
+// ========================================================================
+// Failed loads and the execution loop
+// ========================================================================
+
+#[test]
+fn test_a_failure_of_another_version_starts_over() {
+    let wait = Duration::from_secs(120);
+    let mut failures = LoadFailures::new(wait);
+    let t0 = tokio::time::Instant::now();
+    for _ in 0..3 {
+        failures.record(&[add_action("ks", "v1")], &failed("ks"), t0);
+    }
+
+    let later = t0 + wait;
+    failures.record(&[add_action("ks", "v2")], &failed("ks"), later);
+    let deferred = &failures.not_yet_due(later)["ks"];
+    assert_eq!(deferred.version, "v2");
+    assert!(matches!(
+        deferred.hold,
+        HoldReason::FailedToLoad { attempts: 1, .. }
+    ));
+    assert_eq!(
+        failures.next_retry(later),
+        Some(later + FAILURE_BACKOFF_BASE)
+    );
+    assert!(failures.waiting_on_failed_loads(), "the wait starts over");
+}
+
+/// The execution loop on its own, fed by hand.
+struct ExecutionLoop {
+    manifests: watch::Sender<ManifestSnapshot>,
+    shutdown: watch::Sender<bool>,
+    task: tokio::task::JoinHandle<()>,
+}
+
+impl ExecutionLoop {
+    fn start(
+        coord: &Arc<Coordinator>,
+        first: ManifestSnapshot,
+        initial_fetch_failed: bool,
+    ) -> Self {
+        let (manifests, manifest_rx) = watch::channel(first);
+        let (shutdown, shutdown_rx) = watch::channel(false);
+        let task = tokio::spawn(run_execution_loop(
+            Arc::clone(coord),
+            manifest_rx,
+            shutdown_rx,
+            initial_fetch_failed,
+        ));
+        Self {
+            manifests,
+            shutdown,
+            task,
+        }
+    }
+
+    /// Let the loop handle everything sent so far. It has nothing to wait for
+    /// but its inputs, so on this single thread a few turns are enough.
+    async fn settle(&self) {
+        for _ in 0..10 {
+            tokio::task::yield_now().await;
+        }
+    }
+
+    /// Send `listing` and wait until the loop has nothing left to do for it.
+    async fn apply(&self, coord: &Coordinator, listing: ManifestSnapshot) {
+        let applied = progress(coord);
+        self.manifests.send(listing).unwrap();
+        wait_until("the listing must be handled", || progress(coord) > applied).await;
+    }
+
+    async fn join(self) {
+        join_loop(self.task).await;
+    }
+}
+
+async fn join_loop(task: tokio::task::JoinHandle<()>) {
+    tokio::time::timeout(Duration::from_secs(10), task)
+        .await
+        .expect("the loop must exit")
+        .unwrap();
+}
+
+/// When the loop last ran out of actions for a current listing.
+fn progress(coord: &Coordinator) -> u64 {
+    coord
+        .last_progressed_at_ns
+        .load(std::sync::atomic::Ordering::Acquire)
+}
+
+/// Wait up to 10 seconds of real time for `condition`.
+async fn wait_until(what: &str, condition: impl Fn() -> bool) {
+    tokio::time::timeout(Duration::from_secs(10), async {
+        while !condition() {
+            tokio::time::sleep(Duration::from_millis(1)).await;
+        }
+    })
+    .await
+    .expect(what);
+}
+
+/// An empty listing is more likely a wrong path or missing permissions than a
+/// wish to serve nothing.
+#[tokio::test]
+async fn test_execution_loop_changes_nothing_on_empty_listings() {
+    let temp_dir = TempDir::new().unwrap();
+    let coord = Arc::new(Coordinator::with_reconciler_config(
+        create_test_config(&temp_dir),
+        ReconcilerConfig {
+            alert_after_rejections: 3,
+            removal_grace: Duration::ZERO,
+            removal_bulk_grace: Duration::ZERO,
+            ..ReconcilerConfig::default()
+        },
+    ));
+    // The loop keeps the history of the listing it handled last, so a third
+    // owner, next to this test and the channel, shows that it got that far.
+    // It handles an empty listing without waiting for anything, so on this
+    // single thread it is then also done with it.
+    let handled = async |history: &Arc<HashMap<String, std::time::Instant>>| {
+        wait_until("the empty listing must be handled", || {
+            Arc::strong_count(history) == 3
+        })
+        .await;
+    };
+    // The first empty listing stands for a failed fetch, the rest for
+    // successful ones. The last two also reach the alert, which is only logged
+    // and not checked here.
+    let first = ManifestSnapshot::default();
+    let history = Arc::clone(&first.last_listed);
+    let run = ExecutionLoop::start(&coord, first, true);
+    handled(&history).await;
+    for listings in 2..=4 {
+        if listings == 3 {
+            coord.create_ready_store("ks".to_string());
+        }
+        let empty = accepted(&coord, &[], &[]);
+        let history = Arc::clone(&empty.last_listed);
+        run.manifests.send(empty).unwrap();
+        handled(&history).await;
+        assert!(!run.manifests.is_closed(), "the loop must go on");
+        assert_eq!(coord.contains_keyspace("ks"), listings >= 3);
+        assert!(!coord.initial_reconcile_complete());
+        assert_eq!(progress(&coord), 0);
+    }
+
+    // The next usable listing is applied as usual.
+    run.apply(&coord, accepted(&coord, &["new"], &[])).await;
+    assert_eq!(coord.list_keyspaces(), ["new"]);
+    run.shutdown.send(true).unwrap();
+    run.join().await;
+}
+
+#[tokio::test]
+async fn test_execution_loop_ends_with_its_inputs() {
+    let temp_dir = TempDir::new().unwrap();
+    let coord = Arc::new(Coordinator::new(create_test_config(&temp_dir)));
+
+    let run = ExecutionLoop::start(&coord, ManifestSnapshot::default(), false);
+    run.settle().await;
+    let ExecutionLoop {
+        manifests,
+        shutdown: _shutdown,
+        task,
+    } = run;
+    assert!(!task.is_finished());
+    drop(manifests);
+    join_loop(task).await;
+
+    // Told to stop while it waits.
+    let run = ExecutionLoop::start(&coord, ManifestSnapshot::default(), false);
+    run.settle().await;
+    run.shutdown.send(true).unwrap();
+    run.join().await;
+
+    // Told to stop before it began: the listing is not applied.
+    let run = ExecutionLoop::start(&coord, accepted(&coord, &["ks"], &[]), false);
+    run.shutdown.send(true).unwrap();
+    run.join().await;
+    assert!(!coord.contains_keyspace("ks"));
+
+    // Workers may hold any mix of versions, so nothing more may be changed.
+    coord
+        .access_halted
+        .store(true, std::sync::atomic::Ordering::Relaxed);
+    let run = ExecutionLoop::start(&coord, accepted(&coord, &["ks"], &[]), false);
+    run.join().await;
+    assert!(!coord.contains_keyspace("ks"));
+}
+
+#[tokio::test]
+async fn test_execution_loop_does_not_serve_unverifiable_stores() {
+    let temp_dir = TempDir::new().unwrap();
+    let coord = Arc::new(Coordinator::new(create_test_config(&temp_dir)));
+    std::fs::write(temp_dir.path().join("store"), b"not a directory").unwrap();
+    let listing = ManifestSnapshot {
+        manifests: listing_of(&["ks"]).manifests,
+        ..ManifestSnapshot::default()
+    };
+    ExecutionLoop::start(&coord, listing, false).join().await;
+    assert!(!coord.contains_keyspace("ks"));
+    assert!(!coord.initial_reconcile_complete());
+}
+
+/// Startup may leave out as many keyspaces as the allowance permits, but no
+/// more, and what is listed later is still loaded.
+#[tokio::test]
+async fn test_execution_loop_opens_startup_within_the_allowance() {
+    let temp_dir = TempDir::new().unwrap();
+    let coord = Arc::new(Coordinator::with_reconciler_config(
+        create_test_config(&temp_dir),
+        ReconcilerConfig {
+            startup_max_missing_percent: 50,
+            ..ReconcilerConfig::default()
+        },
+    ));
+    let run = ExecutionLoop::start(&coord, ManifestSnapshot::default(), false);
+    // Of the keyspaces listed, rounded up to whole ones, half may be missing.
+    for missing in [&["bad1", "bad2"][..], &["bad1", "bad2", "bad3"]] {
+        run.apply(&coord, accepted(&coord, &["ks"], missing)).await;
+        run.settle().await;
+        assert_eq!(coord.list_keyspaces(), ["ks"]);
+        assert_eq!(coord.held_back_keyspaces(), missing);
+        assert!(!coord.initial_reconcile_complete(), "{missing:?}");
+    }
+    run.apply(&coord, accepted(&coord, &["ks"], &["bad1"]))
+        .await;
+    run.settle().await;
+    assert!(coord.initial_reconcile_complete());
+
+    let later = accepted(&coord, &["ks", "later"], &["bad1"]);
+    run.apply(&coord, later).await;
+    assert!(coord.contains_keyspace("later"));
+    run.shutdown.send(true).unwrap();
+    run.join().await;
+}
+
+/// A load that just failed is retried before its keyspace counts as missing,
+/// and without waiting for another listing.
+#[tokio::test]
+async fn test_execution_loop_retries_a_failed_load_by_itself() {
+    let temp_dir = TempDir::new().unwrap();
+    // Losing every keyspace would not block startup, so only the wait does.
+    let coord = Arc::new(Coordinator::with_reconciler_config(
+        create_test_config(&temp_dir),
+        ReconcilerConfig {
+            startup_max_missing_percent: 100,
+            ..ReconcilerConfig::default()
+        },
+    ));
+    let source = TempDir::new().unwrap();
+    let (file, _) = crate::tests::update_flow::generate_sst_file(source.path(), 1, 5, "late");
+    let path = file.url().to_file_path().unwrap();
+    let away = path.with_extension("away");
+    std::fs::rename(&path, &away).unwrap();
+    let mut listing = accepted(&coord, &["ok"], &[]);
+    let late = make_manifest("ks", "v1", vec![(0, vec![file])]);
+    listing.manifests.push(late);
+    let run = ExecutionLoop::start(&coord, listing, false);
+    wait_until("the failed load must be held back", || {
+        held_back_reasons(&coord) == [("ks".to_string(), HeldBackReason::FailedToLoad)]
+    })
+    .await;
+    assert!(coord.contains_keyspace("ok"));
+    assert!(!coord.initial_reconcile_complete());
+
+    std::fs::rename(&away, &path).unwrap();
+    wait_until("the load must be retried", || {
+        coord.initial_reconcile_complete()
+    })
+    .await;
+    let loaded = coord.get_store("ks").unwrap().current_version();
+    assert_eq!(loaded.as_deref(), Some("v1"));
+    assert!(coord.held_back_keyspaces().is_empty());
+    run.shutdown.send(true).unwrap();
+    run.join().await;
+}
+
+// ========================================================================
+// Background loops
+// ========================================================================
+
+#[tokio::test(start_paused = true)]
+async fn test_stats_loop_samples_every_interval() {
+    let temp_dir = TempDir::new().unwrap();
+    let coord = Arc::new(Coordinator::new(create_test_config(&temp_dir)));
+    let (shutdown, shutdown_rx) = watch::channel(false);
+    let run = tokio::spawn(run_stats_loop(Arc::clone(&coord), shutdown_rx));
+    for stores in 1..=2 {
+        coord.create_store(format!("ks{stores}")).unwrap();
+        let sampled = || coord.summary_snapshot().totals.keyspace_count;
+        assert_eq!(sampled(), stores - 1);
+        // Each round starts at most 100 ms after a sample.
+        tokio::time::sleep(STATS_SAMPLE_INTERVAL - Duration::from_millis(200)).await;
+        assert_eq!(sampled(), stores - 1);
+        tokio::time::sleep(Duration::from_millis(250)).await;
+        assert_eq!(sampled(), stores);
+    }
+    shutdown.send(true).unwrap();
+    run.await.unwrap();
+}
+
+/// The poller on its own, publishing to the returned channel.
+fn poller(
+    coord: &Arc<Coordinator>,
+    first: ManifestSnapshot,
+) -> (
+    impl std::future::Future<Output = ()>,
+    watch::Receiver<ManifestSnapshot>,
+    watch::Sender<bool>,
+) {
+    let (manifests, manifest_rx) = watch::channel(first);
+    let (shutdown, shutdown_rx) = watch::channel(false);
+    let run = run_manifest_poller(
+        Arc::clone(coord),
+        coord.config.manifest_path.clone(),
+        60,
+        manifests,
+        shutdown_rx,
+        coord.object_store.clone(),
+    );
+    (run, manifest_rx, shutdown)
+}
+
+#[tokio::test(start_paused = true)]
+async fn test_poller_starts_no_fetch_after_shutdown() {
+    let temp_dir = TempDir::new().unwrap();
+    let coord = Arc::new(Coordinator::new(create_test_config(&temp_dir)));
+    // Repeated because an unbiased `select!` picks at random.
+    for _ in 0..20 {
+        let (run, _manifests, shutdown) = poller(&coord, ManifestSnapshot::default());
+        let mut run = std::pin::pin!(run);
+        assert!(futures::poll!(&mut run).is_pending());
+        // Both are ready by the time the poller runs again.
+        tokio::time::advance(Duration::from_secs(61)).await;
+        shutdown.send(true).unwrap();
+        run.await;
+    }
+    let fetches = coord
+        .latest_fetch_generation
+        .load(std::sync::atomic::Ordering::Acquire);
+    assert_eq!(fetches, 0);
+}
+
+/// Without the history, a keyspace that was listed again while the execution
+/// loop was busy would not get its removal grace back.
+#[tokio::test(start_paused = true)]
+async fn test_poller_carries_the_listing_history_forward() {
+    let temp_dir = TempDir::new().unwrap();
+    let coord = Arc::new(Coordinator::new(create_test_config(&temp_dir)));
+    let first = accepted(&coord, &["earlier"], &[]);
+    let earlier = first.last_listed["earlier"];
+    let (run, mut manifests, shutdown) = poller(&coord, first);
+    let started = tokio::time::Instant::now();
+    let run = tokio::spawn(run);
+    manifests.changed().await.unwrap();
+    assert_eq!(started.elapsed().as_secs(), 60);
+    let snapshot = manifests.borrow().clone();
+    assert!(snapshot.manifests.is_empty());
+    assert_eq!(snapshot.last_listed.get("earlier"), Some(&earlier));
+    shutdown.send(true).unwrap();
+    run.await.unwrap();
+}
+
+/// An object store that can only be listed: it is empty, or refuses.
+/// The answer always takes more than one poll.
+#[derive(Debug, Default)]
+struct ListOnlyStore {
+    denied: bool,
+    listed_at: std::sync::Mutex<Vec<std::time::Instant>>,
+}
+
+impl std::fmt::Display for ListOnlyStore {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("ListOnlyStore")
+    }
+}
+
+#[async_trait::async_trait]
+impl ObjectStore for ListOnlyStore {
+    async fn list_with_delimiter(
+        &self,
+        _prefix: Option<&object_store::path::Path>,
+    ) -> object_store::Result<object_store::ListResult> {
+        tokio::task::yield_now().await;
+        self.listed_at
+            .lock()
+            .unwrap()
+            .push(std::time::Instant::now());
+        if !self.denied {
+            return Ok(object_store::ListResult {
+                common_prefixes: Vec::new(),
+                objects: Vec::new(),
+            });
+        }
+        Err(object_store::Error::PermissionDenied {
+            path: "manifests".to_string(),
+            source: "refused".into(),
+        })
+    }
+
+    async fn put_opts(
+        &self,
+        _location: &object_store::path::Path,
+        _payload: object_store::PutPayload,
+        _opts: object_store::PutOptions,
+    ) -> object_store::Result<object_store::PutResult> {
+        unreachable!("only listed")
+    }
+
+    async fn put_multipart_opts(
+        &self,
+        _location: &object_store::path::Path,
+        _opts: object_store::PutMultipartOptions,
+    ) -> object_store::Result<Box<dyn object_store::MultipartUpload>> {
+        unreachable!("only listed")
+    }
+
+    async fn get_opts(
+        &self,
+        _location: &object_store::path::Path,
+        _options: object_store::GetOptions,
+    ) -> object_store::Result<object_store::GetResult> {
+        unreachable!("only listed")
+    }
+
+    fn delete_stream(
+        &self,
+        _locations: futures::stream::BoxStream<
+            'static,
+            object_store::Result<object_store::path::Path>,
+        >,
+    ) -> futures::stream::BoxStream<'static, object_store::Result<object_store::path::Path>> {
+        unreachable!("only listed")
+    }
+
+    fn list(
+        &self,
+        _prefix: Option<&object_store::path::Path>,
+    ) -> futures::stream::BoxStream<'static, object_store::Result<object_store::ObjectMeta>> {
+        unreachable!("only listed")
+    }
+
+    async fn copy_opts(
+        &self,
+        _from: &object_store::path::Path,
+        _to: &object_store::path::Path,
+        _options: object_store::CopyOptions,
+    ) -> object_store::Result<()> {
+        unreachable!("only listed")
+    }
+}
+
+/// A listing is only known to be true from when it was asked for, so grace
+/// periods start then and not when the answer arrives.
+#[tokio::test(start_paused = true)]
+async fn test_a_listing_is_dated_before_its_fetch() {
+    let temp_dir = TempDir::new().unwrap();
+    let store = Arc::new(ListOnlyStore::default());
+    let mut coord =
+        Coordinator::new(create_test_config(&temp_dir)).with_object_store(store.clone());
+    coord.config.manifest_path = "s3://bucket/manifests/".to_string();
+    let coord = Arc::new(coord);
+    let (run, mut manifests, shutdown) = poller(&coord, ManifestSnapshot::default());
+    let run = tokio::spawn(run);
+    tokio::time::timeout(Duration::from_secs(600), manifests.changed())
+        .await
+        .expect("the poller must publish")
+        .unwrap();
+    let dated = manifests.borrow().listed_at.unwrap();
+    assert!(dated <= store.listed_at.lock().unwrap()[0]);
+    shutdown.send(true).unwrap();
+    run.await.unwrap();
+}
+
+/// While a fetch is in flight, older snapshots must not count as current.
+#[tokio::test]
+async fn test_a_fetch_is_numbered_before_it_ends() {
+    let temp_dir = TempDir::new().unwrap();
+    let coord = Coordinator::new(create_test_config(&temp_dir));
+    let older = coord.allocate_fetch_generation();
+    coord.record_fetch_success(older);
+    let mut source = ManifestSource::new("s3://bucket/manifests/".to_string())
+        .with_object_store(Arc::new(ListOnlyStore::default()));
+    let before = std::time::Instant::now();
+    let mut fetch = std::pin::pin!(coord.fetch_listing(&mut source));
+    assert!(coord.fetch_is_current(older));
+    assert!(futures::poll!(&mut fetch).is_pending());
+    assert!(!coord.fetch_is_current(older));
+    let (generation, listed_at, fetched) = fetch.await;
+    assert!(before <= listed_at);
+    fetched.unwrap();
+    coord.record_fetch_success(generation);
+    assert!(coord.fetch_is_current(generation));
+}
+
+/// Failures at startup and in the poller are counted under their cause.
+#[test]
+fn test_refused_listings_are_counted_as_access_denied() {
+    let counters = counters_after(async {
+        let temp_dir = TempDir::new().unwrap();
+        let mut config = create_test_config(&temp_dir);
+        config.poll_interval_secs = 60;
+        let store = ListOnlyStore {
+            denied: true,
+            ..ListOnlyStore::default()
+        };
+        let mut coord = Coordinator::new(config).with_object_store(Arc::new(store));
+        coord.config.manifest_path = "s3://bucket/manifests/".to_string();
+        let coord = Arc::new(coord);
+        coord.start().await.unwrap();
+        tokio::time::sleep(Duration::from_secs(150)).await;
+        coord.stop_async().await;
+    });
+    let failures = "coordinator.manifest_fetch_failures_total{reason=access_denied}";
+    assert_eq!(counters, [(failures.to_string(), 3)]);
+}
+
+/// No loop may outlive, or spin on, a shutdown channel without a sender.
+#[tokio::test]
+async fn test_background_loops_end_when_the_shutdown_sender_is_gone() {
+    let temp_dir = TempDir::new().unwrap();
+    let mut config = create_test_config(&temp_dir);
+    config.poll_interval_secs = 3600;
+    let coord = Arc::new(Coordinator::new(config));
+    let (shutdown, shutdown_rx) = watch::channel(false);
+    let (manifests, manifest_rx) = watch::channel(ManifestSnapshot::default());
+    // The execution loop keeps its own live sender, so that only the shutdown
+    // channel can end it.
+    let (poller_manifests, _poller_rx) = watch::channel(ManifestSnapshot::default());
+    let loops = [
+        tokio::spawn(run_execution_loop(
+            Arc::clone(&coord),
+            manifest_rx,
+            shutdown_rx.clone(),
+            false,
+        )),
+        tokio::spawn(run_manifest_poller(
+            Arc::clone(&coord),
+            coord.config.manifest_path.clone(),
+            3600,
+            poller_manifests,
+            shutdown_rx.clone(),
+            None,
+        )),
+        tokio::spawn(run_stats_loop(Arc::clone(&coord), shutdown_rx)),
+    ];
+    for _ in 0..10 {
+        tokio::task::yield_now().await;
+    }
+    assert!(loops.iter().all(|task| !task.is_finished()));
+    drop(shutdown);
+    for task in loops {
+        tokio::time::timeout(Duration::from_secs(4), task)
+            .await
+            .expect("the loop must end")
+            .unwrap();
+    }
+    drop(manifests);
 }

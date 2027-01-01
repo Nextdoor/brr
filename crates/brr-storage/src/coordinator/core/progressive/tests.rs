@@ -1020,3 +1020,89 @@ async fn progressive_warm_pass_runs_until_the_next_activation_deadline() {
         "the pass must be allowed to run until the deadline"
     );
 }
+
+#[tokio::test]
+async fn progressive_halt_skips_the_remaining_actions() {
+    let fixture = Fixture::new(true, 1);
+    let mut plan = ReconciliationPlan::new();
+    for name in ["a", "b"] {
+        fixture.load(name, &fixture.version(name, "v1", 1)).await;
+        plan.push_action(KeyspaceAction::Update {
+            keyspace: name.into(),
+            files: fixture.version(name, "v2", 1),
+        });
+    }
+    // The worker is gone, so the first keyspace cannot be prepared on it.
+    fixture.coordinator.set_expected_access_workers(1);
+    let reg = fixture.coordinator.register_access_worker(0);
+    reg.ready_tx.send(Ok(())).unwrap();
+    let ready = fixture.coordinator.await_access_workers_ready().await;
+    ready.unwrap();
+    drop(reg.cmd_rx);
+
+    let outcome = fixture
+        .coordinator
+        .execute_plan(&plan, Phase::SteadyState)
+        .await;
+    assert!(outcome.fan_out_failed);
+    let skipped = "activation halted; action not started";
+    let errors: Vec<_> = outcome
+        .results
+        .iter()
+        .map(|r| (r.keyspace.as_str(), r.error.as_deref()))
+        .collect();
+    let skipped_count = errors.iter().filter(|(_, e)| *e == Some(skipped)).count();
+    assert_eq!(skipped_count, 1, "{errors:?}");
+    assert!(errors.iter().all(|(_, e)| e.is_some()), "{errors:?}");
+    for name in ["a", "b"] {
+        let store = fixture.coordinator.get_store(name).unwrap();
+        assert_eq!(store.current_version().as_deref(), Some("v1"));
+    }
+}
+
+#[tokio::test]
+async fn progressive_activation_needs_a_positive_interval() {
+    for interval in [None, Some(0)] {
+        let fixture = Fixture::with_config(StorageConfig {
+            progressive_activation_steady_state: true,
+            activation_interval_steady_state_ms: interval,
+            warm_after_gc: false,
+            ..StorageConfig::default()
+        });
+        let store = fixture.load("ks", &fixture.version("ks", "v1", 1)).await;
+        let outcome = fixture
+            .coordinator
+            .execute_plan(
+                &update("ks", fixture.version("ks", "v2", 1)),
+                Phase::SteadyState,
+            )
+            .await;
+        assert!(outcome.fan_out_failed);
+        assert_eq!(
+            outcome.results[0].error.as_deref(),
+            Some("engine error: progressive activation requires a positive activation interval")
+        );
+        assert_eq!(store.current_version().as_deref(), Some("v1"));
+    }
+}
+
+/// With nothing being served there is no old version to replace step by step.
+#[tokio::test]
+async fn progressive_update_of_an_empty_store_is_atomic() {
+    let fixture = Fixture::new(true, 1);
+    let store = fixture.coordinator.create_store("ks".into()).unwrap();
+    let v1 = fixture.version("ks", "v1", 2);
+    let outcome = fixture
+        .coordinator
+        .execute_plan(&update("ks", v1.clone()), Phase::SteadyState)
+        .await;
+    assert!(!outcome.had_failed_action);
+    assert_eq!(store.current_version().as_deref(), Some("v1"));
+    let snapshot = store.published_snapshot().unwrap().engine_snapshot;
+    assert_eq!(
+        values(&snapshot, "ks", &v1).await,
+        vec![Some(b"v1".to_vec()); 2]
+    );
+    let paced = *fixture.coordinator.next_activation.lock().unwrap();
+    assert!(paced.is_none());
+}

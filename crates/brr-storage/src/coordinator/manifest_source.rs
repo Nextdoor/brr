@@ -24,8 +24,8 @@ use thiserror::Error;
 use tracing::{debug, warn};
 use url::Url;
 
-use crate::manifest::{KeyspaceManifest, ManifestError};
-use crate::util::{format_error_chain, list_dir, parse_s3_url};
+use crate::manifest::KeyspaceManifest;
+use crate::util::{blocking_result, format_error_chain, list_dir, parse_s3_url};
 
 /// Errors that can occur when fetching manifests.
 #[derive(Debug, Error)]
@@ -227,15 +227,6 @@ fn decode_manifest(
     Ok(manifest)
 }
 
-impl From<ManifestError> for ManifestSourceError {
-    fn from(e: ManifestError) -> Self {
-        ManifestSourceError::ParseError {
-            keyspace: "unknown".to_string(),
-            reason: e.to_string(),
-        }
-    }
-}
-
 // ============================================================================
 // Filesystem Implementation
 // ============================================================================
@@ -260,13 +251,21 @@ impl FilesystemManifestSource {
     /// slow filesystem (NFS, fuse, etc.) cannot stall the control-plane async
     /// worker, which also serves liveness probes.
     pub async fn fetch_all(&mut self) -> Result<ManifestSet, ManifestSourceError> {
+        self.fetch_with(Self::fetch_all_blocking).await
+    }
+
+    /// [`fetch_all`](Self::fetch_all) with the blocking part passed in, so a
+    /// test can make it panic.
+    async fn fetch_with(
+        &self,
+        read: fn(&std::path::Path) -> Result<ManifestSet, ManifestSourceError>,
+    ) -> Result<ManifestSet, ManifestSourceError> {
         let dir = self.dir.clone();
-        tokio::task::spawn_blocking(move || Self::fetch_all_blocking(&dir))
-            .await
-            .map_err(|e| ManifestSourceError::FileError {
-                path: self.dir.display().to_string(),
-                source: std::io::Error::other(format!("manifest fetch task panicked: {e}")),
-            })?
+        let fetch = tokio::task::spawn_blocking(move || read(&dir));
+        blocking_result("manifest fetch", fetch.await).map_err(|source| {
+            let path = self.dir.display().to_string();
+            ManifestSourceError::FileError { path, source }
+        })?
     }
 
     fn fetch_all_blocking(dir: &std::path::Path) -> Result<ManifestSet, ManifestSourceError> {
@@ -516,14 +515,8 @@ impl S3ManifestSource {
         })
     }
 
-    /// Clear the cache.
-    #[allow(dead_code)]
-    pub fn clear_cache(&mut self) {
-        self.cache.clear();
-    }
-
     /// Get the number of cached entries.
-    #[allow(dead_code)]
+    #[cfg(test)]
     pub fn cache_size(&self) -> usize {
         self.cache.len()
     }
@@ -567,23 +560,6 @@ impl ManifestSource {
         match self {
             ManifestSource::Filesystem(fs) => fs.fetch_all().await,
             ManifestSource::S3(s3) => s3.fetch_all().await,
-        }
-    }
-
-    /// Clear the cache (only applicable to S3).
-    #[allow(dead_code)]
-    pub fn clear_cache(&mut self) {
-        if let ManifestSource::S3(s3) = self {
-            s3.clear_cache();
-        }
-    }
-
-    /// Get the cache size (only applicable to S3, returns 0 for filesystem).
-    #[allow(dead_code)]
-    pub fn cache_size(&self) -> usize {
-        match self {
-            ManifestSource::Filesystem(_) => 0,
-            ManifestSource::S3(s3) => s3.cache_size(),
         }
     }
 }

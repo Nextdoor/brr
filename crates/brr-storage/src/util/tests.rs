@@ -293,6 +293,19 @@ fn format_error_chain_walks_multiple_levels() {
     assert_eq!(format_error_chain(&top), "top: mid: leaf");
 }
 
+#[tokio::test]
+async fn blocking_result_names_the_task_that_panicked() {
+    let ok = tokio::task::spawn_blocking(|| 7).await;
+    assert_eq!(blocking_result("fetch", ok).unwrap(), 7);
+
+    let panicked = tokio::task::spawn_blocking(|| panic!("boom")).await;
+    let error = blocking_result::<()>("fetch", panicked)
+        .unwrap_err()
+        .to_string();
+    assert!(error.starts_with("blocking fetch task failed: "), "{error}");
+    assert!(error.contains("boom"), "{error}");
+}
+
 #[cfg(target_os = "linux")]
 #[test]
 #[cfg_attr(miri, ignore = "spawns a process")]

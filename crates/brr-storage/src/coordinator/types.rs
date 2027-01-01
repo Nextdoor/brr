@@ -90,6 +90,19 @@ impl KeyspaceAction {
         }
     }
 
+    /// The files this action loads; `None` for a removal.
+    pub fn files(&self) -> Option<&VersionedFileSet> {
+        match self {
+            Self::Add { files, .. } | Self::Update { files, .. } => Some(files),
+            Self::Remove { .. } => None,
+        }
+    }
+
+    /// The version this action loads; `None` for a removal.
+    pub fn target_version(&self) -> Option<&str> {
+        self.files().map(|files| files.version.as_str())
+    }
+
     /// Get the action type as a string (for metrics).
     pub fn action_type(&self) -> &'static str {
         match self {
