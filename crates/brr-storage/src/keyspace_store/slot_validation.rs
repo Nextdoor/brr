@@ -238,34 +238,34 @@ impl fmt::Display for SlotValidationReport {
                 mismatches,
                 shape_skipped_groups,
             } => {
+                let skipped = match shape_skipped_groups {
+                    0 => String::new(),
+                    groups => format!(" shape_skipped_groups={groups}"),
+                };
+                let first: Vec<String> = mismatches
+                    .iter()
+                    .take(5)
+                    .map(|m| {
+                        format!(
+                            "group={} range={}..={} file_id={} key=0x{} slot={}",
+                            m.group_idx,
+                            m.range.start(),
+                            m.range.end(),
+                            m.file_id,
+                            hex::encode(&m.sample_key),
+                            m.computed_slot,
+                        )
+                    })
+                    .collect();
                 write!(
                     f,
-                    "slot-routing validation failed: keyspace={} version={} total_mismatches={}",
+                    "slot-routing validation failed: keyspace={} version={} \
+                     total_mismatches={}{skipped} first_5=[{}]",
                     self.keyspace,
                     self.version,
-                    mismatches.len()
-                )?;
-                if *shape_skipped_groups > 0 {
-                    write!(f, " shape_skipped_groups={shape_skipped_groups}")?;
-                }
-                for (i, m) in mismatches.iter().take(5).enumerate() {
-                    if i == 0 {
-                        write!(f, " first_5=[")?;
-                    } else {
-                        write!(f, ", ")?;
-                    }
-                    write!(
-                        f,
-                        "group={} range={}..={} file_id={} key=0x{} slot={}",
-                        m.group_idx,
-                        m.range.start(),
-                        m.range.end(),
-                        m.file_id,
-                        hex::encode(&m.sample_key),
-                        m.computed_slot,
-                    )?;
-                }
-                write!(f, "]")
+                    mismatches.len(),
+                    first.join(", ")
+                )
             }
         }
     }

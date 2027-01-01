@@ -179,3 +179,29 @@ fn test_open_file_sets_o_direct_when_asked() {
         assert_eq!(flags & libc::O_DIRECT != 0, direct);
     }
 }
+
+/// Hashing a large file must not hold up the runtime, which has only this
+/// thread here.
+#[tokio::test]
+#[cfg_attr(miri, ignore = "async runtime and blocking pool")]
+async fn test_staging_files_are_hashed_off_the_runtime_thread() {
+    struct Threads(std::sync::Mutex<Vec<std::thread::ThreadId>>);
+    impl metrics::CounterFn for Threads {
+        fn increment(&self, _: u64) {
+            self.0.lock().unwrap().push(std::thread::current().id());
+        }
+        fn absolute(&self, _: u64) {}
+    }
+
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("staging.sst");
+    std::fs::write(&path, b"data").unwrap();
+    let threads = std::sync::Arc::new(Threads(std::sync::Mutex::default()));
+    let counter = metrics::Counter::from_arc(threads.clone());
+    compute_staging_digest(&path, &counter, false)
+        .await
+        .unwrap();
+    let threads = threads.0.lock().unwrap();
+    assert!(!threads.is_empty());
+    assert!(!threads.contains(&std::thread::current().id()));
+}

@@ -625,11 +625,6 @@ impl KeyspaceStore {
         self.state.write().unwrap().set_error(reason);
     }
 
-    /// Recover from Degraded state (called after successful update).
-    pub fn recover(&self) {
-        self.state.write().unwrap().recover();
-    }
-
     /// Check if the keyspace is ready to serve requests.
     pub fn is_ready(&self) -> bool {
         matches!(

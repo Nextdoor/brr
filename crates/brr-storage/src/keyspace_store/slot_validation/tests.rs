@@ -748,3 +748,30 @@ fn cross_language_parity_corpus() {
         );
     }
 }
+
+#[test]
+fn report_display_is_exact() {
+    let two = SlotValidationReport::from_mismatches(
+        "ks",
+        "v1",
+        vec![fixed_mismatch(1), fixed_mismatch(2)],
+        3,
+    )
+    .unwrap();
+    assert_eq!(
+        two.to_string(),
+        "slot-routing validation failed: keyspace=ks version=v1 total_mismatches=2 \
+         shape_skipped_groups=3 first_5=[\
+         group=0 range=0..=4095 file_id=1 key=0xabcd slot=9000, \
+         group=0 range=0..=4095 file_id=2 key=0xabcd slot=9000]"
+    );
+
+    assert_eq!((two.keyspace(), two.version()), ("ks", "v1"));
+
+    let shape = SlotValidationReport::shape_error("ks", "v1", "bad range".to_string());
+    assert_eq!(
+        shape.to_string(),
+        "slot-routing validation failed (shape error): keyspace=ks version=v1 reason=bad range"
+    );
+    assert_eq!(shape.shape_skipped_groups(), 0);
+}

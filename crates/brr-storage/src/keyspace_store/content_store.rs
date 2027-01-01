@@ -163,23 +163,25 @@ impl ContentStore {
                 Ok(true)
             }
             Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {
-                // Raced with another process. Check the winner's file.
-                match std::fs::metadata(&dest) {
-                    Ok(meta) if meta.len() == file.size_bytes => {
-                        std::fs::remove_file(source)?;
-                        Ok(false)
-                    }
-                    _ => {
-                        // Winner's file is bad — remove and retry link.
-                        std::fs::remove_file(&dest).ok();
-                        std::fs::hard_link(source, &dest)?;
-                        std::fs::remove_file(source)?;
-                        Ok(true)
-                    }
-                }
+                self.insert_after_lost_race(source, file)
             }
             Err(e) => Err(e),
         }
+    }
+
+    /// Finish an [`insert`](Self::insert) whose destination appeared after the
+    /// size check: keep the winner's file if its size is right, else replace it.
+    fn insert_after_lost_race(&self, source: &Path, file: &FileInfo) -> io::Result<bool> {
+        if self.contains(file) {
+            std::fs::remove_file(source)?;
+            return Ok(false);
+        }
+        // Winner's file is bad — remove and retry link.
+        let dest = self.file_path(file);
+        std::fs::remove_file(&dest).ok();
+        std::fs::hard_link(source, &dest)?;
+        std::fs::remove_file(source)?;
+        Ok(true)
     }
 
     /// Remove store files not referenced by the live set.
@@ -236,19 +238,15 @@ impl ContentStore {
             }
 
             // Parse the checksum from the filename (strip .sst suffix).
-            let stem = match path.file_stem().and_then(|s| s.to_str()) {
-                Some(s) => s,
-                None => continue,
-            };
-            let checksum = match Sha256Digest::from_hex(stem) {
-                Ok(c) => c,
-                Err(_) => {
-                    tracing::warn!(
-                        path = %path.display(),
-                        "Store GC: skipping file with unparseable name"
-                    );
-                    continue;
-                }
+            let Some(checksum) = path
+                .file_stem()
+                .and_then(|stem| Sha256Digest::from_hex(stem.to_str()?).ok())
+            else {
+                tracing::warn!(
+                    path = %path.display(),
+                    "Store GC: skipping file with unparseable name"
+                );
+                continue;
             };
 
             if live_checksums.contains(&checksum) {

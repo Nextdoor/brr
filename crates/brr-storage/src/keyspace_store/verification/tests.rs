@@ -451,3 +451,49 @@ fn an_orphan_that_cannot_be_deleted_is_not_counted_as_removed() {
     assert_eq!(scan(0o755), (1, 6));
     assert!(!orphan.exists());
 }
+
+#[test]
+fn test_scan_fails_when_the_store_cannot_be_listed() {
+    let tmp = TempDir::new().unwrap();
+    let store_dir = tmp.path().join("store");
+    std::fs::write(&store_dir, b"not a directory").unwrap();
+    let result = scan_store_dir(&store_dir, &tmp.path().join("staging"), &HashMap::new());
+    assert_eq!(
+        result.err().map(|e| e.kind()),
+        Some(io::ErrorKind::NotADirectory)
+    );
+}
+
+/// Nothing that cannot be cleaned up stops the scan.
+#[test]
+fn test_scan_continues_past_what_it_cannot_clean_up() {
+    let tmp = TempDir::new().unwrap();
+    let store_dir = tmp.path().join("store");
+    let staging_dir = tmp.path().join("staging");
+    // Files are removed as files and directories as directories, so each of
+    // these is the wrong kind.
+    let orphan = store_dir.join(format!("{}.sst", make_digest(b"orphan").hex()));
+    std::fs::create_dir_all(&orphan).unwrap();
+    std::fs::write(&staging_dir, b"file").unwrap();
+    let mut unparseable = vec![std::ffi::OsStr::new("not-a-checksum.sst")];
+    if cfg!(target_os = "linux") {
+        // macOS refuses to create such a name.
+        unparseable.push(std::os::unix::ffi::OsStrExt::from_bytes(b"bad\xff.sst"));
+    }
+    for name in &unparseable {
+        std::fs::write(store_dir.join(name), b"").unwrap();
+    }
+    let expected_digest = make_digest(b"expected");
+    write_sst_file(&store_dir, &expected_digest, b"expected");
+
+    let expected = HashMap::from([(expected_digest.clone(), 8)]);
+    let scan = scan_store_dir(&store_dir, &staging_dir, &expected).unwrap();
+    assert_eq!(scan.files_to_verify.len(), 1);
+    assert_eq!(scan.files_to_verify[0].checksum, expected_digest);
+    assert!(!scan.staging_cleaned);
+    assert!(orphan.exists() && staging_dir.exists());
+    assert_eq!(scan.orphans_removed, 0);
+    for name in unparseable {
+        assert!(store_dir.join(name).exists());
+    }
+}

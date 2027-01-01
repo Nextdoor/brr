@@ -14,6 +14,7 @@ use std::path::Path;
 use std::sync::Arc;
 
 use crate::manifest::Sha256Digest;
+use crate::util::blocking_result;
 
 /// O_DIRECT alignment for staging transfers. Linux requires the file offset,
 /// the transfer length, and the buffer address to each be a multiple of the
@@ -156,9 +157,9 @@ pub(super) async fn compute_staging_digest(
 ) -> io::Result<Sha256Digest> {
     let path = path.to_path_buf();
     let verify_bytes = verify_bytes.clone();
-    tokio::task::spawn_blocking(move || compute_sha256(&path, &verify_bytes, want_direct))
-        .await
-        .map_err(|e| io::Error::other(format!("blocking verify task panicked: {e}")))?
+    let hash =
+        tokio::task::spawn_blocking(move || compute_sha256(&path, &verify_bytes, want_direct));
+    blocking_result("verify", hash.await)?
 }
 
 fn compute_sha256(
@@ -275,12 +276,11 @@ impl StagingWriter {
                 // pwrite at the range's offset on the blocking pool: write_all_at
                 // can issue several syscalls for a large chunk, which would
                 // otherwise block the runtime worker.
-                tokio::task::spawn_blocking(move || -> io::Result<()> {
+                let write = tokio::task::spawn_blocking(move || -> io::Result<()> {
                     use std::os::unix::fs::FileExt;
                     file.write_all_at(chunk.as_ref(), offset)
-                })
-                .await
-                .map_err(|e| io::Error::other(format!("blocking range-write task panicked: {e}")))?
+                });
+                blocking_result("range-write", write.await)?
             }
             StagingWriterInner::Direct(w) => {
                 // The direct path writes at its internally tracked position; that
@@ -371,12 +371,11 @@ impl DirectStagingWriter {
         self.pending.drain(..take);
         let file = self.file.clone();
         let offset = self.offset;
-        tokio::task::spawn_blocking(move || -> io::Result<()> {
+        let write = tokio::task::spawn_blocking(move || -> io::Result<()> {
             use std::os::unix::fs::FileExt;
             file.write_all_at(buf.as_slice(write_len), offset)
-        })
-        .await
-        .map_err(|e| io::Error::other(format!("blocking direct-write task panicked: {e}")))??;
+        });
+        blocking_result("direct-write", write.await)??;
         self.offset += take as u64;
         Ok(())
     }
@@ -406,15 +405,14 @@ pub(super) fn hash_direct(
     let mut offset = 0u64;
     while offset < size {
         let n = file.read_at(buf.as_mut_slice(), offset)?;
-        if n == 0 {
-            break; // unexpected early EOF; the digest mismatch will surface it
-        }
         let valid = (n as u64).min(size - offset) as usize;
         hasher.update(buf.as_slice(valid));
         verify_bytes.increment(valid as u64);
         offset += valid as u64;
         if n < DIO_BLOCK {
-            break; // tail block — stop before issuing an unaligned read
+            // Tail block: stop before issuing an unaligned read. An unexpected
+            // early EOF (n == 0) also ends here; the digest mismatch surfaces it.
+            break;
         }
     }
     Ok(Sha256Digest::from_hash(hasher.finalize()))

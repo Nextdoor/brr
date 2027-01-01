@@ -1106,3 +1106,43 @@ async fn progressive_update_of_an_empty_store_is_atomic() {
     let paced = *fixture.coordinator.next_activation.lock().unwrap();
     assert!(paced.is_none());
 }
+
+#[tokio::test]
+async fn progressive_activation_requires_a_served_version() {
+    let fixture = Fixture::new(true, 1);
+    let v1 = fixture.version("ks", "v1", 1);
+    let v2 = fixture.version("ks", "v2", 1);
+    let empty = fixture.coordinator.create_store("empty".into()).unwrap();
+    let Err(error) = empty.prepare_activation(&v2).await else {
+        panic!("there is nothing to replace");
+    };
+    let expected = "progressive activation requires an existing version";
+    assert!(error.to_string().contains(expected), "{error}");
+    assert_eq!(empty.consecutive_failures(), 1);
+
+    let store = fixture.load("ks", &v1).await;
+    // As many local groups as before, but another start or end; then no local
+    // group; then another total.
+    let mut moved = v2.clone();
+    moved.slot_groups[0].start_slot += 1;
+    let mut shortened = v2.clone();
+    shortened.slot_groups[0].end_slot -= 1;
+    let mut emptied = v2.clone();
+    emptied.slot_groups.clear();
+    let mut regrouped = v2.clone();
+    regrouped.num_slot_groups *= 2;
+    for target in [moved, shortened, emptied, regrouped] {
+        let Err(error) = store.prepare_activation(&target).await else {
+            panic!("groups cannot be swapped one by one");
+        };
+        let expected = "requires unchanged slot-group count and local assignment";
+        assert!(error.to_string().contains(expected), "{error}");
+    }
+
+    let mut activation = store.prepare_activation(&v2).await.unwrap();
+    let error = empty.activate_next_group(&mut activation).unwrap_err();
+    let expected = "engine error: prepared source is no longer published";
+    assert_eq!(error.to_string(), expected);
+    assert!(!activation.is_complete(), "the group must stay pending");
+    assert!(empty.published_snapshot().is_none());
+}
