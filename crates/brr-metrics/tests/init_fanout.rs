@@ -7,8 +7,8 @@ mod agent;
 use agent::Agent;
 use brr_metrics::{DogstatsdInit, MetricsInit};
 
-/// One record reaches both exporters, each under its own naming. Without a
-/// configured prefix or pod, DogStatsD adds neither.
+/// One record reaches both exporters, each under its own naming. The pod
+/// tag goes only to DogStatsD, which adds no prefix when none is configured.
 #[test]
 fn both_exporters_receive_each_metric() {
     let agent = Agent::start();
@@ -17,7 +17,7 @@ fn both_exporters_receive_each_metric() {
         dogstatsd: Some(DogstatsdInit {
             address: agent.address(),
             prefix: None,
-            entity_id: None,
+            entity_id: Some("pod-uid".to_string()),
         }),
         global_tags: vec![("cluster".to_string(), "test".to_string())],
     })
@@ -28,6 +28,7 @@ fn both_exporters_receive_each_metric() {
     brr_metrics::connection_active_gauge(2).set(5.0);
 
     let rendered = prometheus.render();
+    assert!(!rendered.contains("pod-uid"), "{rendered}");
     for line in [
         "brr_connection_accepted{cluster=\"test\"} 3",
         "brr_connection_active{cluster=\"test\",thread=\"2\"} 5",
@@ -35,7 +36,7 @@ fn both_exporters_receive_each_metric() {
         assert!(rendered.lines().any(|l| l == line), "{line}:\n{rendered}");
     }
     agent.receive_all(&[
-        "connection.accepted:3|c|#cluster:test",
-        "connection.active:5.0|g|#thread:2,cluster:test",
+        "connection.accepted:3|c|#cluster:test,dd.internal.entity_id:pod-uid",
+        "connection.active:5.0|g|#thread:2,cluster:test,dd.internal.entity_id:pod-uid",
     ]);
 }

@@ -247,15 +247,18 @@ fn concurrent_registration_assigns_one_slot_per_name() {
     let shared = CommandShared::default();
     let handles = AccessCountHandles::resolve("concurrent");
     let barrier = std::sync::Barrier::new(THREADS);
-    let assigned: Vec<Vec<usize>> = std::thread::scope(|scope| {
+    let assigned: Vec<Vec<Option<usize>>> = std::thread::scope(|scope| {
         let threads: Vec<_> = (0..THREADS)
             .map(|_| {
                 scope.spawn(|| {
                     (0..names)
                         .map(|i| {
                             barrier.wait();
-                            let slot = shared.register(&format!("ks-{i}"), &handles);
-                            slot.expect("the pool has room").idx()
+                            // No unwrap: a panic here would leave the other
+                            // threads waiting at the barrier.
+                            shared
+                                .register(&format!("ks-{i}"), &handles)
+                                .map(KeyspaceSlot::idx)
                         })
                         .collect()
                 })
@@ -263,7 +266,7 @@ fn concurrent_registration_assigns_one_slot_per_name() {
             .collect();
         threads.into_iter().map(|t| t.join().unwrap()).collect()
     });
-    let in_order: Vec<usize> = (0..names).collect();
+    let in_order: Vec<_> = (0..names).map(Some).collect();
     assert_eq!(assigned, vec![in_order; THREADS]);
     assert_eq!(shared.access_slots.read().unwrap().len(), names);
 }

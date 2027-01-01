@@ -7,6 +7,7 @@ mod agent;
 use agent::Agent;
 use brr_metrics::{DogstatsdInit, MetricsInit, StallMetrics};
 
+/// Without a pod UID, the only tags are the metric's own and the global ones.
 #[test]
 fn dogstatsd_sends_prefixed_tagged_metrics_and_no_distributions() {
     let agent = Agent::start();
@@ -15,7 +16,7 @@ fn dogstatsd_sends_prefixed_tagged_metrics_and_no_distributions() {
         dogstatsd: Some(DogstatsdInit {
             address: agent.address(),
             prefix: Some("brr".to_string()),
-            entity_id: Some("pod-uid".to_string()),
+            entity_id: None,
         }),
         global_tags: vec![("cluster".to_string(), "test".to_string())],
     });
@@ -26,9 +27,9 @@ fn dogstatsd_sends_prefixed_tagged_metrics_and_no_distributions() {
     StallMetrics::new().record_stall(0.25);
 
     let received = agent.receive_all(&[
-        "brr.connection.accepted:3|c|#cluster:test,dd.internal.entity_id:pod-uid",
-        "brr.connection.active:5.0|g|#thread:2,cluster:test,dd.internal.entity_id:pod-uid",
-        "brr.data_plane.stall_duration_seconds:0.25|h|#cluster:test,dd.internal.entity_id:pod-uid",
+        "brr.connection.accepted:3|c|#cluster:test",
+        "brr.connection.active:5.0|g|#thread:2,cluster:test",
+        "brr.data_plane.stall_duration_seconds:0.25|h|#cluster:test",
     ]);
     let distributions: Vec<_> = received.iter().filter(|l| l.contains("|d")).collect();
     assert_eq!(distributions, Vec::<&String>::new());

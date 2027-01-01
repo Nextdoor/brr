@@ -158,8 +158,9 @@ fn underscore_prefix_changes_only_the_name() {
 // ---- Descriptions ----------------------------------------------------
 
 /// Every metric the catalog registers is described once, under the same name
-/// and type, and the reverse. A metric with a new constructor fails here until
-/// the constructor is added below.
+/// and type, and the reverse. The constructors are listed by hand: a described
+/// metric whose constructor is missing below fails, but one that is missing
+/// both its description and its entry here goes unnoticed.
 #[test]
 fn registered_and_described_metrics_are_the_same() {
     let recorder = TestRecorder::default();

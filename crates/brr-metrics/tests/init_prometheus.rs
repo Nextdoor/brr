@@ -81,6 +81,11 @@ fn prometheus_renders_what_workers_and_the_control_plane_record() {
     assert!(value > 0.0, "the timers' durations were published");
 
     // The recorder can only be installed once.
-    let second = std::panic::catch_unwind(|| brr_metrics::init(&config));
-    assert!(second.is_err());
+    let second = std::panic::catch_unwind(|| brr_metrics::init(&config).prometheus.is_some());
+    let panic = second.expect_err("a second init must panic");
+    let message = panic.downcast_ref::<String>().expect("a formatted message");
+    assert!(
+        message.starts_with("failed to install Prometheus recorder"),
+        "{message}"
+    );
 }

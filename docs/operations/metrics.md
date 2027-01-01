@@ -285,9 +285,18 @@ address = "127.0.0.1:8125"   # default
 prefix = "brr"                # optional metric name prefix
 ```
 
-Latency histograms are exported as computed quantile/avg/max gauges (see
-[Command Metrics](#command-metrics)), not as Datadog distributions. Use
+Data-plane latency histograms are exported as computed quantile/avg/max gauges
+(see [Command Metrics](#command-metrics)), not as Datadog distributions. Use
 `as_rate()` in Datadog for cumulative counters.
+
+Four low-rate metrics are sent as DogStatsD histograms instead:
+`brr.content_store.file_duration_seconds`,
+`brr.keyspace.update.phase_duration_seconds`,
+`brr.keyspace.warm.duration_seconds` and
+`brr.data_plane.stall_duration_seconds`. The Datadog agent aggregates each into
+suffixed series, by default `.avg`, `.max`, `.median`, `.95percentile` and
+`.count`, so query those rather than the bare name. The percentiles are per
+agent and cannot be combined into a fleet-wide one.
 
 ### Running Both Simultaneously
 

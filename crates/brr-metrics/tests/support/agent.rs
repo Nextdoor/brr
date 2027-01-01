@@ -2,6 +2,7 @@
 //! DogStatsD exporter sends.
 
 use std::collections::BTreeSet;
+use std::io::ErrorKind;
 use std::net::UdpSocket;
 use std::time::{Duration, Instant};
 
@@ -37,8 +38,13 @@ impl Agent {
                 start.elapsed() < DEADLINE,
                 "wanted {wanted:#?}, received {received:#?}"
             );
-            let Ok(len) = self.socket.recv(&mut packet) else {
-                continue;
+            let len = match self.socket.recv(&mut packet) {
+                Ok(len) => len,
+                // The read timeout, reported as either kind by platform.
+                Err(e) if matches!(e.kind(), ErrorKind::WouldBlock | ErrorKind::TimedOut) => {
+                    continue;
+                }
+                Err(e) => panic!("receive from the exporter: {e}"),
             };
             let text = std::str::from_utf8(&packet[..len]).expect("DogStatsD is text");
             received.extend(text.lines().map(str::to_string));
