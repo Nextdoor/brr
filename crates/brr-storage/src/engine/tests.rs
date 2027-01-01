@@ -255,13 +255,18 @@ fn production_scan_merges_groups_in_key_order_up_to_the_limit() {
     brr_testutil::uring::start(async {
         let groups = vec![sst_group(&dir, "b", 3), sst_group(&dir, "a", 3)];
         let handle = open_snapshot(groups).await.open_handle().await.unwrap();
-        for (limit, expected) in [
-            (0, &[][..]),
-            (4, &["a0", "a1", "a2", "b0"][..]),
-            (6, &["a0", "a1", "a2", "b0", "b1", "b2"][..]),
-            (100, &["a0", "a1", "a2", "b0", "b1", "b2"][..]),
+        for (start, end, limit, expected) in [
+            ("a", "z", 0, &[][..]),
+            ("a", "z", 4, &["a0", "a1", "a2", "b0"][..]),
+            ("a", "z", 6, &["a0", "a1", "a2", "b0", "b1", "b2"][..]),
+            ("a", "z", 100, &["a0", "a1", "a2", "b0", "b1", "b2"][..]),
+            // The end is left out, the start is not.
+            ("a1", "b1", 100, &["a1", "a2", "b0"][..]),
         ] {
-            let found = handle.scan(b"a", b"z", limit).await.unwrap();
+            let found = handle
+                .scan(start.as_bytes(), end.as_bytes(), limit)
+                .await
+                .unwrap();
             let keys: Vec<_> = found
                 .iter()
                 .map(|(key, value)| {
@@ -269,27 +274,30 @@ fn production_scan_merges_groups_in_key_order_up_to_the_limit() {
                     std::str::from_utf8(key).unwrap()
                 })
                 .collect();
-            assert_eq!(keys, expected, "limit {limit}");
+            assert_eq!(keys, expected, "{start}..{end}, limit {limit}");
         }
     });
 }
 
-/// Page through a handle with `limit`, asserting each page advances.
-async fn scan_all(handle: &KeyspaceEngineHandle, limit: usize) -> Vec<Vec<u8>> {
-    let mut keys = Vec::new();
+/// Every page of a scan with `limit`, with the group and position it ends at.
+async fn scan_pages(
+    handle: &KeyspaceEngineHandle,
+    limit: usize,
+) -> (Vec<Vec<Vec<u8>>>, Vec<(u8, u64)>) {
+    let mut pages = Vec::new();
+    let mut ends = Vec::new();
     let mut cursor = KeyspaceScanCursor::START;
     loop {
         let page = handle.scan_positioned(cursor, limit).await.unwrap();
-        assert!(page.keys.len() <= limit, "{} keys", page.keys.len());
-        keys.extend(page.keys);
-        let Some(next) = page.next else { break };
+        pages.push(page.keys);
+        let Some(next) = page.next else {
+            return (pages, ends);
+        };
         assert!(next.to_raw() > cursor.to_raw(), "scan did not advance");
+        let (group, position) = next.into_parts();
+        ends.push((group, position.to_raw()));
         cursor = next;
     }
-    keys.sort();
-    // Resuming is block-granular, so a page may repeat keys but never skip one.
-    keys.dedup();
-    keys
 }
 
 #[test]
@@ -306,10 +314,22 @@ fn positioned_scan_crosses_groups_and_skips_empty_ones() {
         let atomic = open_snapshot(groups()).await;
         let mut progressive = open_snapshot(groups()).await;
         progressive.enable_progressive_scan(&layout(4)).unwrap();
-        for (snapshot, ordinals) in [(atomic, 2), (progressive, 4)] {
+        for (snapshot, ordinals, [a, b]) in [(atomic, 2, [0, 1]), (progressive, 4, [1, 3])] {
             let handle = snapshot.open_handle().await.unwrap();
-            for limit in [1, 2, 3, 4, 6, 100] {
-                assert_eq!(scan_all(&handle, limit).await, expected, "limit {limit}");
+            // Each group is a single block, so pages are exactly full. One that
+            // ends with its group goes on at the start of the group after it.
+            for (limit, expected_ends) in [
+                (1, &[(a, 1), (a, 2), (a + 1, 0), (b, 1), (b, 2)][..]),
+                (2, &[(a, 2), (b, 1)]),
+                (3, &[(a + 1, 0)]),
+                (4, &[(b, 1)]),
+                (6, &[]),
+                (100, &[]),
+            ] {
+                let (pages, ends) = scan_pages(&handle, limit).await;
+                let expected_pages: Vec<_> = expected.chunks(limit).collect();
+                assert_eq!(pages, expected_pages, "limit {limit}");
+                assert_eq!(ends, expected_ends, "limit {limit}");
             }
 
             let at = |group| KeyspaceScanCursor::from_parts(group, ContractEngineScanCursor::START);
