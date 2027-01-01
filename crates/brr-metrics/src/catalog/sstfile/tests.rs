@@ -51,6 +51,10 @@ fn a_failed_read_is_only_counted() {
         published(|| record_block_read(8192, fetch, CacheResult::Miss, false)),
         expected(0, 1, 0.0, 0.0)
     );
+    assert_eq!(
+        published(|| record_block_read(4096, None, CacheResult::Hit, false)),
+        expected(1, 0, 0.0, 0.0)
+    );
 }
 
 /// Counts add up across workers, and neither a second merge nor a second
