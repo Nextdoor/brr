@@ -27,9 +27,9 @@ impl Agent {
         self.socket.local_addr().expect("local address").to_string()
     }
 
-    /// Collect messages until each of `wanted` has arrived verbatim, and return
-    /// everything received. Panics with what did arrive at the deadline.
-    pub fn receive_all(&self, wanted: &[&str]) -> BTreeSet<String> {
+    /// Collect messages until each of `wanted` has arrived verbatim. Panics with
+    /// what did arrive at the deadline.
+    pub fn receive_all(&self, wanted: &[&str]) {
         let start = Instant::now();
         let mut received = BTreeSet::new();
         let mut packet = [0; 65_536];
@@ -49,6 +49,5 @@ impl Agent {
             let text = std::str::from_utf8(&packet[..len]).expect("DogStatsD is text");
             received.extend(text.lines().map(str::to_string));
         }
-        received
     }
 }

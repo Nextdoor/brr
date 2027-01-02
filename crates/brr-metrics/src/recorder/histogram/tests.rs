@@ -25,6 +25,7 @@ fn a_value_is_within_the_documented_error_of_its_bucket() {
     }
 }
 
+/// The limits are the spec's, written out so that moving the constants fails.
 #[test]
 fn values_outside_the_range_saturate() {
     let last = NUM_BUCKETS - 1;
@@ -36,14 +37,17 @@ fn values_outside_the_range_saturate() {
         (f64::NAN, 0),
         (-f64::NAN, 0),
         (f64::MIN_POSITIVE, 0),
-        (MIN_VALUE, 0),
-        (MAX_VALUE, last),
-        (MAX_VALUE * 2.0, last),
+        (1.0e-9, 0),
+        // The next bucket starts at 1.0041e-9.
+        (1.005e-9, 1),
+        (4_294_967_295.0, last - 1),
+        (4_294_967_296.0, last),
+        (8_589_934_592.0, last),
         (f64::INFINITY, last),
     ] {
         assert_eq!(bucket_index(value), index, "{value}");
     }
-    assert!(bucket_index(MAX_VALUE / 2.0) < last);
+    assert_eq!((MIN_VALUE, MAX_VALUE), (1.0e-9, 4_294_967_296.0));
 }
 
 #[test]
