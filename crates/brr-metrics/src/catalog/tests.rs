@@ -118,6 +118,13 @@ fn record_merge_accumulates_and_publish_is_noop_safe() {
     );
 }
 
+/// The spec documents this as how stale data-plane metrics can get, and how long
+/// a new keyspace's counts can be dropped.
+#[test]
+fn workers_drain_every_second() {
+    assert_eq!(data_plane::DRAIN_INTERVAL, Duration::from_secs(1));
+}
+
 /// `KeyspaceMemoryUsage::set` emits one `keyspace.memory_bytes` gauge per
 /// component (index/bloom/dict), each carrying the keyspace label, and a
 /// re-`set` overwrites (gauge, not counter) — the version-swap case.

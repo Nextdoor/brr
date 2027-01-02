@@ -46,7 +46,8 @@ There are exactly two recording paths:
   interval), so no extra batching layer sits in between. The few control-plane
   histograms (`content_store.file_duration_seconds`,
   `keyspace.update.phase_duration_seconds`,
-  `keyspace.warm.duration_seconds`) reach the exporters natively: a
+  `keyspace.warm.duration_seconds`,
+  `data_plane.stall_duration_seconds`) reach the exporters natively: a
   rolling summary in Prometheus, the plain agent-aggregated histogram type in
   DogStatsD (not the premium distribution type).
 - **Data plane: per-worker aggregation.** The hottest metrics never touch the

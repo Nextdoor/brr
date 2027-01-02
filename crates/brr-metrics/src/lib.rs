@@ -332,12 +332,13 @@ fn build_dogstatsd(
     // The hot data-plane latencies arrive pre-summarised as gauges. The only
     // histograms this recorder sees are the low-rate control-plane ones,
     // shipped as the plain (agent-aggregated) histogram type, not the premium
-    // distribution type. Counters and gauges aggregate client-side between
-    // the exporter's own flushes.
+    // distribution type, which is the exporter's default. Counters and gauges
+    // aggregate client-side between the exporter's own flushes.
     let mut builder = DogStatsDBuilder::default()
         .with_remote_address(&config.address)
         .expect("valid DogStatsD address")
-        .with_global_labels(labels);
+        .with_global_labels(labels)
+        .send_histograms_as_distributions(false);
 
     if let Some(ref prefix) = config.prefix {
         builder = builder.set_global_prefix(prefix);
@@ -545,6 +546,9 @@ impl Drop for GaugeGuard {
         self.gauge.decrement(1.0);
     }
 }
+
+#[cfg(test)]
+mod testutil;
 
 #[cfg(test)]
 mod tests;

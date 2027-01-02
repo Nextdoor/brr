@@ -140,3 +140,6 @@ pub(crate) fn describe() {
          zero-copy buffer-release wait.",
     );
 }
+
+#[cfg(test)]
+mod tests;
