@@ -129,7 +129,7 @@ suite_brr-storage() {
 # layer, histograms, and the command timer (on a mock clock: quanta's TSC
 # calibration uses inline assembly). Leak checks stay on.
 suite_brr-metrics() {
-    run_miri brr-metrics 40 "" -p brr-metrics --lib
+    run_miri brr-metrics 41 "" -p brr-metrics --lib
 }
 
 # The server's pure layers: config parsing (including Kubernetes quantities),

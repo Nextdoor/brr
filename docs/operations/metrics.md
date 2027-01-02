@@ -47,7 +47,7 @@ A network thread is stalled when its executor runs a due timer more than
 | Prometheus | Datadog | Type | Labels | Description |
 |-----------|---------|------|--------|-------------|
 | `brr_data_plane_stalls` | `brr.data_plane.stalls` | Counter | — | Every stall, counted by the stalled thread itself when it resumes |
-| `brr_data_plane_stall_duration_seconds` | `brr.data_plane.stall_duration_seconds` | Histogram | — | How long each stall lasted |
+| `brr_data_plane_stall_duration_seconds` | `brr.data_plane.stall_duration_seconds` ([suffixed](#dogstatsd)) | Histogram | — | How long each stall lasted |
 | `brr_data_plane_classified_stalls` | `brr.data_plane.classified_stalls` | Counter | `cause` | Stalls the stall watch caught while they were open, by what the stalled thread did with the time: `cpu_wait` (runnable but not on a CPU — something else held its core), `running` (on a CPU — a long synchronous task, page faults, or memory reclaim in the thread), `blocked` (neither — asleep or waiting inside the kernel). Lower than `stalls` when the watch misses one: stalls just over the threshold are caught only some of the time, and a stall that also freezes the watch can be missed entirely |
 
 ## Command Metrics
@@ -193,14 +193,14 @@ directly by the update pipeline and the warm pass as they run.
 | `brr_keyspace_manifest_age_seconds` | `brr.keyspace.manifest_age_seconds` | Gauge | `keyspace` | Seconds since the keyspace's manifest object was last written, as the manifest listing reports it. `0` once it is no longer listed, or when the listing cannot tell when it was written |
 | `brr_keyspace_manifest_overdue_seconds` | `brr.keyspace.manifest_overdue_seconds` | Gauge | `keyspace` | Seconds the manifest is past the `stale_after_secs` it declares. `0` while it is not, when it declares none, when the listing cannot tell when it was written, and once it is no longer listed |
 | `brr_keyspace_update_result` | `brr.keyspace.update.result` | Counter | `keyspace`, `result`, `reason` | Outcome of every attempted keyspace update (`result=success\|failure`; on failure `reason=download_error\|checksum_mismatch\|sst_open\|slot_routing\|disk_space`) |
-| `brr_keyspace_update_phase_duration_seconds` | `brr.keyspace.update.phase_duration_seconds` | Histogram | `keyspace`, `phase` | Wall-clock time per update phase (`phase=downloading\|ingesting\|activating\|cleanup`), recorded when the phase completes |
+| `brr_keyspace_update_phase_duration_seconds` | `brr.keyspace.update.phase_duration_seconds` ([suffixed](#dogstatsd)) | Histogram | `keyspace`, `phase` | Wall-clock time per update phase (`phase=downloading\|ingesting\|activating\|cleanup`), recorded when the phase completes |
 | `brr_keyspace_update_files_expected` | `brr.keyspace.update.files_expected` | Gauge | `keyspace` | Files the current fetch cycle must download (only files missing from the content store), stamped at cycle start |
 | `brr_keyspace_update_files_done` | `brr.keyspace.update.files_done` | Gauge | `keyspace` | Files fetched, verified, and inserted so far in the current fetch cycle |
 | `brr_keyspace_update_bytes_expected` | `brr.keyspace.update.bytes_expected` | Gauge | `keyspace` | Bytes the current fetch cycle must download, stamped at cycle start |
 | `brr_keyspace_update_bytes_done` | `brr.keyspace.update.bytes_done` | Gauge | `keyspace` | Bytes fetched, verified, and inserted so far in the current fetch cycle |
 | `brr_keyspace_warm_advised_bytes_total` | `brr.keyspace.warm.advised_bytes_total` | Counter | `keyspace` | Bytes of a newly-activated version handed to `posix_fadvise(WILLNEED)` by the post-GC page-cache warm pass. The hint is advisory, so this is bytes *requested*, not bytes that became resident |
 | `brr_keyspace_warm_budget_bytes` | `brr.keyspace.warm.budget_bytes` | Gauge | `keyspace` | Budget stamped when the most recent warm pass starts advising (retained between passes): the larger of GC-released residency and half the available cgroup memory headroom, capped at the new version size |
-| `brr_keyspace_warm_duration_seconds` | `brr.keyspace.warm.duration_seconds` | Histogram | `keyspace` | Wall-clock duration of a completed warm pass. Excludes time queued behind the global rate permit; a cancelled pass records nothing |
+| `brr_keyspace_warm_duration_seconds` | `brr.keyspace.warm.duration_seconds` ([suffixed](#dogstatsd)) | Histogram | `keyspace` | Wall-clock duration of a completed warm pass. Excludes time queued behind the global rate permit; a cancelled pass records nothing |
 | `brr_keyspace_warm_skipped_total` | `brr.keyspace.warm.skipped_total` | Counter | `keyspace`, `reason` | Warm passes not run (`reason=disabled\|direct_io\|not_queried\|no_budget\|cachestat_unavailable\|superseded\|shutdown`) |
 | `brr_keyspace_cleanup_retries_total` | `brr.keyspace.cleanup_retries_total` | Counter | `keyspace` | Failed attempts to delete a keyspace's unused files after an update or removal. Retried every 50 ms, and reconciliation waits until one succeeds, so a steady climb means a stuck shard: check the data volume's permissions and health. A keyspace's series first appears with its first failure, at 1, so `increase()` can miss a single failure |
 | `brr_coordinator_manifest_fetch_failures_total` | `brr.coordinator.manifest_fetch_failures_total` | Counter | `reason` | Manifest fetches that failed (`reason=access_denied\|credentials_unavailable\|expired_token\|object_store\|filesystem\|invalid_location\|other`). A running shard keeps serving its current data and polls again; a starting shard does not serve until a fetch succeeds. `other` is a fallback that no current failure uses |
@@ -295,8 +295,10 @@ Four low-rate metrics are sent as DogStatsD histograms instead:
 `brr.keyspace.warm.duration_seconds` and
 `brr.data_plane.stall_duration_seconds`. The Datadog agent aggregates each into
 suffixed series, by default `.avg`, `.max`, `.median`, `.95percentile` and
-`.count`, so query those rather than the bare name. The percentiles are per
-agent and cannot be combined into a fleet-wide one.
+`.count`, so query those rather than the bare name. `.count` is stored as a
+rate: use `as_count()` for the number of samples. Each percentile covers one
+agent's samples for one flush interval, so they cannot be combined into a
+fleet-wide one.
 
 ### Running Both Simultaneously
 

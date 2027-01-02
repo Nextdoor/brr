@@ -13,6 +13,7 @@ use crate::testutil::{capture, counter, family, series};
     ignore = "registers all 65,536 slots; too slow to interpret, and safe code"
 )]
 fn slot_registry_is_stable_and_reports_exhaustion() {
+    assert_eq!(MAX_KEYSPACES, 65_536, "the limit the spec documents");
     let shared = CommandShared::default();
     let handles = AccessCountHandles::resolve("registry-test");
 
